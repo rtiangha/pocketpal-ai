@@ -571,10 +571,41 @@ index da47b6c..8947b1b 100644
        libsLoaded = true;
        return true;
 diff --git a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
-index 2b1b324..4c5941d 100644
+index 2b1b324..b008728 100644
 --- a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
 +++ b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
-@@ -39,6 +39,8 @@ set(RNLLAMA_VARIANT_MACROS
+@@ -24,6 +24,30 @@ else()
+     message(STATUS "Building rnllama as subdirectory (will be linked to JNI wrapper)")
+ endif()
+ 
++# Build the Hexagon v68 DSP library (libggml-htp-v68.so) from source and
++# install it to bin/, where the syncRNLlamaHtpAssets Gradle task copies it
++# from. The vendored ggml-hexagon CMakeLists (which defines build_htp_skel)
++# is NOT processed by this build — the Hexagon host sources are compiled
++# directly into the variant libraries here — so the DSP library must be
++# built here. Without this, v68 is never produced: bin/ holds only the
++# postinstall prebuilts (v73–v85).
++if(HEXAGON_SDK_ROOT AND HEXAGON_TOOLS_ROOT AND DEFINED ANDROID_ABI)
++    include(ExternalProject)
++    ExternalProject_Add(htp-v68
++        SOURCE_DIR ${RNLLAMA_GGML_HEXAGON_DIR}/htp BUILD_ALWAYS ON
++        CMAKE_ARGS
++            -DCMAKE_BUILD_TYPE=Release
++            -DCMAKE_TOOLCHAIN_FILE=${RNLLAMA_GGML_HEXAGON_DIR}/htp/cmake-toolchain.cmake
++            -DCMAKE_INSTALL_LIBDIR=${RNLLAMA_ROOT_DIR}/bin/${ANDROID_ABI}
++            -DHEXAGON_SDK_ROOT=${HEXAGON_SDK_ROOT}
++            -DHEXAGON_TOOLS_ROOT=${HEXAGON_TOOLS_ROOT}
++            -DHEXAGON_HTP_DEBUG=OFF
++            -DDSP_VERSION=v68
++            -DPython3_EXECUTABLE=${Python3_EXECUTABLE}
++            -DPREBUILT_LIB_DIR="toolv21_v68"
++    )
++endif()
++
+ # --- sources shared by every variant ------------------------------------------
+ # A variant differs from the others only in its CPU flags (-march=...) and in
+ # the macros below. Two groups of sources can tell the difference and are
+@@ -39,6 +63,8 @@ set(RNLLAMA_VARIANT_MACROS
      GGML_CPU_GENERIC
      GGML_USE_HEXAGON
      GGML_USE_OPENCL
@@ -583,7 +614,7 @@ index 2b1b324..4c5941d 100644
      GGML_OPENCL_USE_ADRENO_KERNELS
      GGML_OPENCL_EMBED_KERNELS
      GGML_OPENCL_SOA_Q
-@@ -124,6 +126,12 @@ function(build_rnllama_library target_name arch cpu_flags)
+@@ -124,6 +150,12 @@ function(build_rnllama_library target_name arch cpu_flags)
          set(ENABLE_HEXAGON ON)
      endif ()
  
@@ -596,7 +627,21 @@ index 2b1b324..4c5941d 100644
      if (NOT ${arch} STREQUAL "generic")
          set(SOURCE_FILES_ARCH
              ${RNLLAMA_GGML_CPU_ARCH_DIR}/${arch}/quants.c
-@@ -296,6 +304,11 @@ function(build_rnllama_library target_name arch cpu_flags)
+@@ -178,6 +210,13 @@ function(build_rnllama_library target_name arch cpu_flags)
+         endif()
+ 
+         if (HEXAGON_SDK_AVAILABLE)
++            # The v68 DSP library is built by the htp-v68 ExternalProject
++            # (top level); make this variant wait for it so the library is
++            # actually built as part of the native build.
++            if(TARGET htp-v68)
++                add_dependencies(${target_name} htp-v68)
++            endif()
++
+             # Add host-side hexagon sources
+             target_sources(${variant_objects} PRIVATE
+                 ${RNLLAMA_GGML_HEXAGON_DIR}/ggml-hexagon.cpp
+@@ -296,6 +335,11 @@ function(build_rnllama_library target_name arch cpu_flags)
          )
      endif ()
  
@@ -608,7 +653,7 @@ index 2b1b324..4c5941d 100644
      target_link_options(${target_name} PRIVATE -Wl,--gc-sections)
      # ggml/llama symbols keep upstream names. Bind this library's own references
      # at link time so a second ggml copy in the process (e.g. whisper.rn) can
-@@ -326,6 +339,14 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
+@@ -326,6 +370,14 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
      build_rnllama_library("rnllama_v8_2_i8mm" "arm" "-march=armv8.2-a+i8mm")
      build_rnllama_library("rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv8.2-a+dotprod+i8mm")
      build_rnllama_library("rnllama_v8_2_dotprod_i8mm_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod+i8mm")
