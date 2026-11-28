@@ -5903,10 +5903,10 @@ index 0000000..067537f
 +}
 \ No newline at end of file
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
-index fea5770..5a473d8 100644
+index fea5770..ea11eb3 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
-@@ -97,6 +97,7 @@ function(build_htp_skel V)
+@@ -97,15 +97,37 @@ function(build_htp_skel V)
      set(HTP_PROJECTS ${HTP_PROJECTS} PARENT_SCOPE)
  endfunction()
  
@@ -5914,7 +5914,15 @@ index fea5770..5a473d8 100644
  build_htp_skel(v73)
  build_htp_skel(v75)
  build_htp_skel(v79)
-@@ -106,6 +107,21 @@ build_htp_skel(v85)
+ build_htp_skel(v81)
+ build_htp_skel(v85)
+ 
++# The HTP skel libraries are built by ExternalProject targets, which are not
++# part of the default build and nothing depends on — so they are never built
++# unless something depends on them. Make the ggml-hexagon library depend on
++# them, so a newly added HTP library (e.g. v68) is actually built.
++add_dependencies(${TARGET_NAME} ${HTP_PROJECTS})
++
  # Install Hexagon skels required at runtime
  install(FILES ${HTP_SKELS} TYPE LIB)
  
