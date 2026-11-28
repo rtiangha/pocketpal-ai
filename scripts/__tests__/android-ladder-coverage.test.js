@@ -36,6 +36,8 @@ const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf-8'));
 const NAMED_BETS = {
   rnllama_v8_2_i8mm:
     'rnllama_v8_2, or rnllama_v8 on a device that also lacks fp16',
+  rnllama_x86_64:
+    'rnllama (portable C) — x86_64 is not shipped; reactNativeArchitectures is arm64-v8a only',
 };
 
 /**
