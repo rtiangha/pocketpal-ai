@@ -5881,7 +5881,7 @@ index 0000000..067537f
 +}
 \ No newline at end of file
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
-index fea5770..4039a93 100644
+index fea5770..5a473d8 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
 @@ -97,6 +97,7 @@ function(build_htp_skel V)
@@ -5892,6 +5892,28 @@ index fea5770..4039a93 100644
  build_htp_skel(v73)
  build_htp_skel(v75)
  build_htp_skel(v79)
+@@ -106,6 +107,21 @@ build_htp_skel(v85)
+ # Install Hexagon skels required at runtime
+ install(FILES ${HTP_SKELS} TYPE LIB)
+ 
++# Copy the built HTP libraries to the llama.rn bin/ directory, where the
++# syncRNLlamaHtpAssets Gradle task copies them from. bin/ is otherwise
++# populated only by the postinstall download of prebuilt artifacts, so a
++# newly added HTP library (e.g. v68) built from source would never reach
++# the APK without this. This is a build-time copy (not install()), because
++# the AGP externalNativeBuild does not run the install step.
++if(DEFINED RNLLAMA_ROOT_DIR AND DEFINED ANDROID_ABI)
++    add_custom_target(copy-htp-skels-to-bin ALL
++        COMMAND ${CMAKE_COMMAND} -E make_directory ${RNLLAMA_ROOT_DIR}/bin/${ANDROID_ABI}
++        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HTP_SKELS} ${RNLLAMA_ROOT_DIR}/bin/${ANDROID_ABI}
++        COMMENT "Copying HTP libraries to llama.rn bin/"
++    )
++    add_dependencies(copy-htp-skels-to-bin ${HTP_PROJECTS})
++endif()
++
+ if (CMAKE_SYSTEM_NAME MATCHES Windows AND GGML_HEXAGON_HTP_CERT)
+     file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/arm64"      WINSDK_BIN0_ARM64)
+     file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/x86"        WINSDK_BIN0_X86)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 index 7f90c0d..6423774 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
