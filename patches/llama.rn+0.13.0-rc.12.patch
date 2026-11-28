@@ -1,8 +1,8 @@
 diff --git a/node_modules/llama.rn/android/build.gradle b/node_modules/llama.rn/android/build.gradle
-index 974aa85..52f63af 100644
+index 974aa85..86e4e12 100644
 --- a/node_modules/llama.rn/android/build.gradle
 +++ b/node_modules/llama.rn/android/build.gradle
-@@ -67,6 +67,21 @@ if (appProject != null) {
+@@ -67,6 +67,23 @@ if (appProject != null) {
        }
      }
  
@@ -10,21 +10,23 @@ index 974aa85..52f63af 100644
 +    // native CMake build, which runs after preBuild. The sync copies from
 +    // bin/ at preBuild, so it must pull the CMake build forward; otherwise
 +    // a newly added library is absent from the cached bin/ and missing
-+    // from the APK. Scoped to the CMake tasks already in the task graph,
-+    // so only the variant being built is pulled in.
-+    gradle.taskGraph.whenReady { graph ->
-+      def cmakeTasks = project.tasks.matching { task ->
-+        task.name.startsWith("buildCMake") && graph.hasTask(task)
-+      }
-+      if (!cmakeTasks.empty) {
-+        syncTask.dependsOn(cmakeTasks)
-+      }
++    // from the APK. Declared here at configuration time (not in a
++    // taskGraph.whenReady listener, which is too late to affect the plan
++    // and cannot call dependsOn on the task provider). CI builds release,
++    // so depend on the release CMake task; a debug build pulls the release
++    // native build as well, which is acceptable for now.
++    syncTask.configure {
++      dependsOn(
++        project.tasks.matching {
++          it.name == "buildCMakeRelWithDebInfo[arm64-v8a]"
++        },
++      )
 +    }
 +
      applicationProject.tasks.matching { it.name == "preBuild" }.configureEach {
        dependsOn(syncTask)
      }
-@@ -158,6 +173,19 @@ android {
+@@ -158,6 +175,19 @@ android {
        cmakeArgs += ["-DRNLLAMA_ANDROID_VARIANTS=${rnllamaVariants}"]
      }
  
