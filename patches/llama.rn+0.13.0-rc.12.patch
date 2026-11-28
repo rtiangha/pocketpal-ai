@@ -1,8 +1,30 @@
 diff --git a/node_modules/llama.rn/android/build.gradle b/node_modules/llama.rn/android/build.gradle
-index 974aa85..20567dd 100644
+index 974aa85..52f63af 100644
 --- a/node_modules/llama.rn/android/build.gradle
 +++ b/node_modules/llama.rn/android/build.gradle
-@@ -158,6 +158,19 @@ android {
+@@ -67,6 +67,21 @@ if (appProject != null) {
+       }
+     }
+ 
++    // The HTP libraries are built and installed to bin/ by this module's
++    // native CMake build, which runs after preBuild. The sync copies from
++    // bin/ at preBuild, so it must pull the CMake build forward; otherwise
++    // a newly added library is absent from the cached bin/ and missing
++    // from the APK. Scoped to the CMake tasks already in the task graph,
++    // so only the variant being built is pulled in.
++    gradle.taskGraph.whenReady { graph ->
++      def cmakeTasks = project.tasks.matching { task ->
++        task.name.startsWith("buildCMake") && graph.hasTask(task)
++      }
++      if (!cmakeTasks.empty) {
++        syncTask.dependsOn(cmakeTasks)
++      }
++    }
++
+     applicationProject.tasks.matching { it.name == "preBuild" }.configureEach {
+       dependsOn(syncTask)
+     }
+@@ -158,6 +173,19 @@ android {
        cmakeArgs += ["-DRNLLAMA_ANDROID_VARIANTS=${rnllamaVariants}"]
      }
  
