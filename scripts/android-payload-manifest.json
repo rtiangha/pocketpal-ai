@@ -30,6 +30,7 @@
         "librnllama_jni_v8_2_dotprod_vulkan.so"
       ],
       "requiredAssets": [
+        "assets/ggml-hexagon/libggml-htp-v68.so",
         "assets/ggml-hexagon/libggml-htp-v73.so",
         "assets/ggml-hexagon/libggml-htp-v75.so",
         "assets/ggml-hexagon/libggml-htp-v79.so",

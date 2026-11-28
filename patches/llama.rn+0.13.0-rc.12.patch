@@ -242,10 +242,18 @@ index 0000000..6315268
 +    message(STATUS "rnllama Vulkan backend enabled for ${target_name}")
 +endfunction()
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-index da47b6c..8ed1e0c 100644
+index da47b6c..8947b1b 100644
 --- a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 +++ b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-@@ -33,8 +33,8 @@ public class RNLlama {
+@@ -24,6 +24,7 @@ public class RNLlama {
+   private static final int HTP_FILE_MODE = 0755;
+   private static final String HTP_DIR_NAME = "rnllama-htp";
+   private static final String[] HTP_LIBS = {
++    "libggml-htp-v68.so",
+     "libggml-htp-v73.so",
+     "libggml-htp-v75.so",
+     "libggml-htp-v79.so",
+@@ -33,8 +34,8 @@ public class RNLlama {
    private static final Pattern QUALCOMM_HINT_PATTERN =
      Pattern.compile("(adreno|qcom|qualcomm|snapdragon)", Pattern.CASE_INSENSITIVE);
    private static final Pattern KNOWN_HEXAGON_SOC_PATTERN =
@@ -256,7 +264,7 @@ index da47b6c..8ed1e0c 100644
    private static final Pattern SNAPDRAGON_8_SERIES_NAME_PATTERN =
      Pattern.compile("SNAPDRAGON\\s*8");
    private static final Pattern HEXAGON_CODENAME_PATTERN =
-@@ -171,6 +171,197 @@ public class RNLlama {
+@@ -171,6 +172,197 @@ public class RNLlama {
      }
    }
  
@@ -454,7 +462,7 @@ index da47b6c..8ed1e0c 100644
    public static synchronized boolean loadNative(ReactApplicationContext context) {
      if (libsLoaded) return true;
  
-@@ -193,18 +384,33 @@ public class RNLlama {
+@@ -193,18 +385,33 @@ public class RNLlama {
  
      boolean hasAdreno = hasAdrenoGpuHint();
      boolean hasHexagon = isHexagonSupported();
@@ -489,7 +497,7 @@ index da47b6c..8ed1e0c 100644
          if (!jniLoaded && hasDotProd && hasI8mm) {
            if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm")) {
              jniLoaded = true;
-@@ -258,6 +464,8 @@ public class RNLlama {
+@@ -258,6 +465,8 @@ public class RNLlama {
        }
  
        System.loadLibrary("rnllama");
@@ -5842,6 +5850,23 @@ index fea5770..4039a93 100644
  build_htp_skel(v73)
  build_htp_skel(v75)
  build_htp_skel(v79)
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
+index 7f90c0d..6423774 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -3592,9 +3592,9 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+             GGML_LOG_ERROR("ggml-hex: failed to query HTP version (err %d) defaulting to v73\n", err);
+             opt_arch = 73;
+         } else {
+-            if (opt_arch < 73) {
+-                GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is under supported range, capping at v73\n", opt_arch);
+-                opt_arch = 73;
++            if (opt_arch < 68) {
++                GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is under supported range, capping at v68\n", opt_arch);
++                opt_arch = 68;
+             } else if (opt_arch > 85) {
+                 GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is over supported range, capping at v85\n", opt_arch);
+                 opt_arch = 85;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..4610ace 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
