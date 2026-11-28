@@ -1,8 +1,21 @@
 diff --git a/node_modules/llama.rn/android/build.gradle b/node_modules/llama.rn/android/build.gradle
-index 974aa85..86e4e12 100644
+index 974aa85..4679913 100644
 --- a/node_modules/llama.rn/android/build.gradle
 +++ b/node_modules/llama.rn/android/build.gradle
-@@ -67,6 +67,23 @@ if (appProject != null) {
+@@ -21,6 +21,12 @@ def isRNLlamaBuildFromSource = (project.findProperty("rnllamaBuildFromSource") ?
+ 
+ def appProject = rootProject.allprojects.find { it.plugins.hasPlugin('com.android.application') }
+ 
++// Capture this module's own project. Inside configureHtpSyncTask, `project`
++// resolves to the application project (closure delegation), which would
++// match :app:buildCMake... and create a cycle. This reference always
++// points at the llama.rn module.
++def llamaRnProject = project
++
+ if (appProject != null) {
+   def configureHtpSyncTask = { Project applicationProject ->
+     def assetsRootDir = new File(applicationProject.projectDir, "src/main/assets")
+@@ -67,6 +73,28 @@ if (appProject != null) {
        }
      }
  
@@ -12,12 +25,17 @@ index 974aa85..86e4e12 100644
 +    // a newly added library is absent from the cached bin/ and missing
 +    // from the APK. Declared here at configuration time (not in a
 +    // taskGraph.whenReady listener, which is too late to affect the plan
-+    // and cannot call dependsOn on the task provider). CI builds release,
-+    // so depend on the release CMake task; a debug build pulls the release
++    // and cannot call dependsOn on the task provider). It must be THIS
++    // module's CMake task (:llama.rn:buildCMake...): depending on the
++    // app's :app:buildCMake... creates a cycle, because the app's
++    // configureCMake depends on the app's preBuild, which the sync is part
++    // of. The module's own buildCMake depends only on the module's
++    // preBuild, which does not touch the sync. CI builds release, so
++    // depend on the release CMake task; a debug build pulls the release
 +    // native build as well, which is acceptable for now.
 +    syncTask.configure {
 +      dependsOn(
-+        project.tasks.matching {
++        llamaRnProject.tasks.matching {
 +          it.name == "buildCMakeRelWithDebInfo[arm64-v8a]"
 +        },
 +      )
@@ -26,7 +44,7 @@ index 974aa85..86e4e12 100644
      applicationProject.tasks.matching { it.name == "preBuild" }.configureEach {
        dependsOn(syncTask)
      }
-@@ -158,6 +175,19 @@ android {
+@@ -158,6 +186,19 @@ android {
        cmakeArgs += ["-DRNLLAMA_ANDROID_VARIANTS=${rnllamaVariants}"]
      }
  
