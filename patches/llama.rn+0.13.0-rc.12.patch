@@ -6027,6 +6027,29 @@ index 7f90c0d..6423774 100644
              } else if (opt_arch > 85) {
                  GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is over supported range, capping at v85\n", opt_arch);
                  opt_arch = 85;
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
+index 3eff2a3..e379513 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
+@@ -95,7 +95,17 @@ if (NOT NO_WRAP_MEM_API)
+     set(WRAP_MEMALIGN -Wl,--wrap=memalign)
+ endif()
+ 
+-set(ARCH_FLAGS "-mcpu=${V_ARCH} -m${V_ARCH} -mhvx=${V_ARCH} -mhmx")
++# HMX (Hexagon Matrix Extensions) exists only on arch >= 73. Passing -mhmx
++# for an older arch (e.g. v68) breaks the HVX conversion intrinsics
++# (Q6_Vw_equals_Vsf, Q6_Vsf_equals_Vw, Q6_Vhf_equals_Vh, Q6_Vh_equals_Vhf
++# become undeclared), so only add it for >= 73. The HMX kernels themselves
++# use HVX instructions and still compile without -mhmx; at runtime n_hmx
++# is 0 on v68, so the HVX kernels are used.
++if(V_ARCH GREATER_EQUAL 73)
++    set(ARCH_FLAGS "-mcpu=${V_ARCH} -m${V_ARCH} -mhvx=${V_ARCH} -mhmx")
++else()
++    set(ARCH_FLAGS "-mcpu=${V_ARCH} -m${V_ARCH} -mhvx=${V_ARCH}")
++endif()
+ 
+ set(PIC_SHARED_LD_FLAGS
+     ${ARCH_FLAGS}
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..4610ace 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
