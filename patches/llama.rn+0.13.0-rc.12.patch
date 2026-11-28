@@ -1,5 +1,5 @@
 diff --git a/node_modules/llama.rn/android/build.gradle b/node_modules/llama.rn/android/build.gradle
-index 974aa85..3d45b7b 100644
+index 974aa85..ea3f6fd 100644
 --- a/node_modules/llama.rn/android/build.gradle
 +++ b/node_modules/llama.rn/android/build.gradle
 @@ -21,6 +21,12 @@ def isRNLlamaBuildFromSource = (project.findProperty("rnllamaBuildFromSource") ?
@@ -86,6 +86,17 @@ index 974aa85..3d45b7b 100644
      if (hexagonPresent) {
        println("✅ Hexagon SDK detected — enabling DSP build")
        cmakeArgs += [
+@@ -170,6 +226,10 @@ android {
+ 
+     externalNativeBuild {
+       cmake {
++        // The Hexagon v68 DSP build (htp/CMakeLists.txt) requires CMake
++        // 3.22.2+. The runner's SDK ships 3.22.1, so pin 3.30.5, which
++        // ci.yml installs via sdkmanager ("cmake;3.30.5").
++        version "3.30.5"
+         abiFilters (*reactNativeArchitectures())
+         arguments(*cmakeArgs)
+       }
 diff --git a/node_modules/llama.rn/android/src/main/CMakeLists.txt b/node_modules/llama.rn/android/src/main/CMakeLists.txt
 index f3178fd..ad97421 100644
 --- a/node_modules/llama.rn/android/src/main/CMakeLists.txt

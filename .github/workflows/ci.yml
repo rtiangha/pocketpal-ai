@@ -227,6 +227,15 @@ jobs:
       - name: Set up the Hexagon SDK
         uses: ./.github/actions/setup-hexagon-sdk
 
+      # The Hexagon v68 DSP build (htp/CMakeLists.txt, built by the llama.rn
+      # patch's htp-v68 ExternalProject) requires CMake 3.22.2+. The runner's
+      # SDK ships 3.22.1, so install 3.30.5; the llama.rn build.gradle pins
+      # it (externalNativeBuild.cmake.version "3.30.5").
+      - name: Install CMake 3.30.5 for the Hexagon v68 DSP build
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "cmake;3.30.5"
+          "${ANDROID_HOME}/cmake/3.30.5/bin/cmake" --version
+
       - name: Set up ccache
         uses: ./.github/actions/setup-ccache
 
