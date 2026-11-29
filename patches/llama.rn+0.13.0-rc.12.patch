@@ -6055,10 +6055,10 @@ index 3eff2a3..92a703b 100644
  set(PIC_SHARED_LD_FLAGS
      ${ARCH_FLAGS}
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
-index e87a30d..c815b63 100644
+index e87a30d..3e11dfd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
-@@ -210,6 +210,113 @@ static inline HVX_Vector hvx_vec_i16_from_hf_rnd_sat(HVX_Vector vin) {
+@@ -210,6 +210,123 @@ static inline HVX_Vector hvx_vec_i16_from_hf_rnd_sat(HVX_Vector vin) {
      return Q6_Vh_vround_VwVw_sat(vsf_1, vsf_0);
  }
  
@@ -6073,9 +6073,10 @@ index e87a30d..c815b63 100644
 + * logic from hvx-floor.h. The fp16 pair goes through fp32 using the
 + * v68-compatible helpers above; the int16->int32 widening in
 + * Q6_Vhf_equals_Vh is a small scalar loop (the float conversion stays
-+ * vectorized). Q6_Vh_vpack_VwVw is a standard HVX pack intrinsic, assumed
-+ * present on v68 like the other pack intrinsics used here; the v68 CI
-+ * build is the check for that assumption. */
++ * vectorized). The fp16 -> int16 narrowing uses Q6_Vh_vround_VwVw_sat,
++ * which hvx_vec_i16_from_hf_rnd_sat in this file already uses and so is
++ * confirmed available on v68. (v11 used Q6_Vh_vpack_VwVw for that step;
++ * the v11 CI build proved it is NOT declared for v68.) */
 +
 +#if __HVX_ARCH__ < 73
 +
@@ -6139,13 +6140,22 @@ index e87a30d..c815b63 100644
 +static inline HVX_Vector Q6_Vh_equals_Vhf(HVX_Vector vin)
 +{
 +    /* Truncate fp16 to int16 (toward zero): fp16 -> fp32 pair, truncate
-+     * each half to int32, pack the two int32 halves into one int16 vector.
-+     * The exp use case clamps its input to >= -24, so the packed values
-+     * fit in int16 and the saturating pack never saturates in practice. */
++     * each half to int32, then narrow the two int32 halves to int16.
++     * Narrowing uses Q6_Vh_vround_VwVw_sat, which is already used by
++     * hvx_vec_i16_from_hf_rnd_sat in this file and so is confirmed
++     * available on v68. It rounds fp32 to int16; the truncated integers
++     * are converted back to (integer-valued) fp32 first, so rounding is
++     * a no-op on them. The conversion int32 -> fp32 is exact for values
++     * in int16 range, and the exp use case clamps its input to >= -24,
++     * so the values fit in int16 and the saturating pack never saturates
++     * in practice. (v11 used Q6_Vh_vpack_VwVw here; the v11 CI build
++     * proved that intrinsic is NOT declared for v68.) */
 +    HVX_VectorPair p = hvx_vec_f16_to_f32(vin);
 +    HVX_Vector lo_i32 = Q6_Vw_equals_Vsf(Q6_V_lo_W(p));
 +    HVX_Vector hi_i32 = Q6_Vw_equals_Vsf(Q6_V_hi_W(p));
-+    return Q6_Vh_vpack_VwVw(hi_i32, lo_i32);
++    HVX_Vector lo_f32 = Q6_Vsf_equals_Vw(lo_i32);
++    HVX_Vector hi_f32 = Q6_Vsf_equals_Vw(hi_i32);
++    return Q6_Vh_vround_VwVw_sat(hi_f32, lo_f32);
 +}
 +
 +static inline HVX_Vector Q6_Vhf_equals_Vh(HVX_Vector vin)
