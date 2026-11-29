@@ -6028,10 +6028,10 @@ index 7f90c0d..6423774 100644
                  GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is over supported range, capping at v85\n", opt_arch);
                  opt_arch = 85;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
-index 3eff2a3..92a703b 100644
+index 3eff2a3..28d889a 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
-@@ -95,7 +95,21 @@ if (NOT NO_WRAP_MEM_API)
+@@ -95,10 +95,36 @@ if (NOT NO_WRAP_MEM_API)
      set(WRAP_MEMALIGN -Wl,--wrap=memalign)
  endif()
  
@@ -6054,6 +6054,21 @@ index 3eff2a3..92a703b 100644
  
  set(PIC_SHARED_LD_FLAGS
      ${ARCH_FLAGS}
++    # The HMX matmul kernels contain inline asm with mx* instructions
++    # (mxmem, mxmem2, mxclracc.hf in hmx-utils.h). The build uses LTO
++    # (-flto), so the inline asm is only assembled at link time, and the
++    # LTO link rejects mx* instructions unless -mhmx is passed. The
++    # compile flags deliberately omit -mhmx for arch < 73 (it would break
++    # the HVX conversion intrinsics), so pass -mhmx here, at link time
++    # only. The HMX code is dead on arch < 73 at runtime (n_hmx is 0, and
++    # every HMX dispatch is guarded by htp_session_n_hmx(sess) == 0), so
++    # the assembled HMX instructions are never executed on v68; they only
++    # need to assemble. For arch >= 73 -mhmx is already in ARCH_FLAGS,
++    # so this is a harmless duplicate there.
++    -mhmx
+     -G0
+     -fpic
+     -Wl,-Bsymbolic
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 index e87a30d..3e11dfd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
