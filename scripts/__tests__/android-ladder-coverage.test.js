@@ -127,9 +127,9 @@ describe('the parse itself', () => {
     ['library', librarySites],
     ['JNI wrapper', jniSites],
   ])('finds the expected %s call sites', (_label, sites) => {
-    expect(sites).toHaveLength(10);
+    expect(sites).toHaveLength(11);
     expect(sites.filter(site => site.abi === null)).toHaveLength(1);
-    expect(sites.filter(site => site.abi === 'arm64-v8a')).toHaveLength(8);
+    expect(sites.filter(site => site.abi === 'arm64-v8a')).toHaveLength(9);
     expect(sites.filter(site => site.abi === 'x86_64')).toHaveLength(1);
   });
 });
