@@ -6028,47 +6028,35 @@ index 7f90c0d..6423774 100644
                  GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is over supported range, capping at v85\n", opt_arch);
                  opt_arch = 85;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
-index 3eff2a3..28d889a 100644
+index 3eff2a3..1e4cff9 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
-@@ -95,10 +95,36 @@ if (NOT NO_WRAP_MEM_API)
+@@ -95,6 +95,25 @@ if (NOT NO_WRAP_MEM_API)
      set(WRAP_MEMALIGN -Wl,--wrap=memalign)
  endif()
  
--set(ARCH_FLAGS "-mcpu=${V_ARCH} -m${V_ARCH} -mhvx=${V_ARCH} -mhmx")
-+# HMX (Hexagon Matrix Extensions) exists only on arch >= 73, so only pass
-+# -mhmx for >= 73. (Correction to the v10 note: -mhmx was not what broke the
-+# HVX conversion intrinsics. Those four intrinsics -- Q6_Vw_equals_Vsf,
-+# Q6_Vsf_equals_Vw, Q6_Vhf_equals_Vh, Q6_Vh_equals_Vhf -- are declared in the
-+# Hexagon headers only for __HVX_ARCH__ >= 73, so they are undeclared on v68
-+# with or without -mhmx. The v68 fallbacks for them live in hvx-base.h.)
-+# V_ARCH carries the "v" prefix ("v68", "v73"), and CMake's numeric
-+# comparison parses a non-numeric string as 0, so strip the "v" first --
-+# otherwise "v73" would also compare as 0 and wrongly lose -mhmx.
-+string(REGEX REPLACE "^v" "" _V_ARCH_NUM "${V_ARCH}")
-+if(_V_ARCH_NUM GREATER_EQUAL 73)
-+    set(ARCH_FLAGS "-mcpu=${V_ARCH} -m${V_ARCH} -mhvx=${V_ARCH} -mhmx")
-+else()
-+    set(ARCH_FLAGS "-mcpu=${V_ARCH} -m${V_ARCH} -mhvx=${V_ARCH}")
-+endif()
++# -mhmx is passed for ALL archs, including v68. (This reverts the v10
++# conditional, which dropped -mhmx for arch < 73. That conditional was
++# based on a wrong diagnosis: -mhmx was not what broke the HVX
++# conversion intrinsics. The four intrinsics Q6_Vw_equals_Vsf,
++# Q6_Vsf_equals_Vw, Q6_Vhf_equals_Vh, Q6_Vh_equals_Vhf are declared in
++# the Hexagon headers only for __HVX_ARCH__ >= 73, so they are
++# undeclared on v68 with or without -mhmx; the v68 fallbacks for them
++# live in hvx-base.h. The real reason -mhmx must be here: the build
++# uses LTO (-flto), and the HMX matmul kernels contain inline asm with
++# mx* instructions (mxmem, mxmem2, mxclracc.hf in hmx-utils.h). LTO
++# bakes the target features into the bitcode at COMPILE time, so a
++# link-time-only -mhmx (v13) does not reach it -- the v13 CI build
++# proved that: the link command had -mhmx and LTO still rejected the
++# mx* instructions. Passing -mhmx at compile time puts HMX in the
++# bitcode's target features, so the LTO link accepts the inline asm.
++# The HMX code is dead on arch < 73 at runtime (n_hmx is 0, and every
++# HMX dispatch is guarded by htp_session_n_hmx(sess) == 0), so the
++# assembled HMX instructions are never executed on v68; they only need
++# to assemble.)
+ set(ARCH_FLAGS "-mcpu=${V_ARCH} -m${V_ARCH} -mhvx=${V_ARCH} -mhmx")
  
  set(PIC_SHARED_LD_FLAGS
-     ${ARCH_FLAGS}
-+    # The HMX matmul kernels contain inline asm with mx* instructions
-+    # (mxmem, mxmem2, mxclracc.hf in hmx-utils.h). The build uses LTO
-+    # (-flto), so the inline asm is only assembled at link time, and the
-+    # LTO link rejects mx* instructions unless -mhmx is passed. The
-+    # compile flags deliberately omit -mhmx for arch < 73 (it would break
-+    # the HVX conversion intrinsics), so pass -mhmx here, at link time
-+    # only. The HMX code is dead on arch < 73 at runtime (n_hmx is 0, and
-+    # every HMX dispatch is guarded by htp_session_n_hmx(sess) == 0), so
-+    # the assembled HMX instructions are never executed on v68; they only
-+    # need to assemble. For arch >= 73 -mhmx is already in ARCH_FLAGS,
-+    # so this is a harmless duplicate there.
-+    -mhmx
-     -G0
-     -fpic
-     -Wl,-Bsymbolic
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 index e87a30d..3e11dfd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
