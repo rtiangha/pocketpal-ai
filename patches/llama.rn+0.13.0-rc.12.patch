@@ -6083,7 +6083,7 @@ index 3eff2a3..1e4cff9 100644
  
  set(PIC_SHARED_LD_FLAGS
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..8682510 100644
+index 28d0611..3084c7e 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -191,6 +191,17 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
@@ -6157,22 +6157,28 @@ index 28d0611..8682510 100644
      } else {
          desc->done = 1;
      }
-@@ -311,7 +346,15 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -310,9 +345,21 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+     // Wait for desc to complete
      if (!desc->done) {
          // FARF(ALWAYS, "dma-poll: idx %u dst %p src %p", r->pop_idx, ddata.dst, ddata.src);
-         while (!desc->done) {
 +#if __HVX_ARCH__ < 73
-+            // DIAGNOSTIC (v68): dmpoll() faults with Bad VA 0xFEC01000 on
-+            // Hexagon 780 (v68) — plain spin to test whether dmpoll itself
-+            // is the problem. Not a fix; a bare spin hammers the bus.
-+            // Remove once the dmpoll fault is understood.
-+            // (desc is volatile, so this re-reads done each iteration.)
++        // DIAGNOSTIC (v68): dmwait() instead of polling desc->done.
++        // dmwait stalls until the DMA engine is idle. If it returns,
++        // the engine completed the transfer and the hang was done-flag
++        // visibility (cache) — proceed regardless of what desc->done
++        // reads. If it faults, the DMA status interface is
++        // inaccessible on v68 (like dmpoll). If it hangs, the engine
++        // truly is not completing transfers. Remove once the DMA
++        // stall is understood.
++        (void) dmwait();
 +#else
+         while (!desc->done) {
              dmpoll();
-+#endif
          }
++#endif
      }
  
+     htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 index e87a30d..3e11dfd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
