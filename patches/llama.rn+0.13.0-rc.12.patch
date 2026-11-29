@@ -6083,7 +6083,7 @@ index 3eff2a3..1e4cff9 100644
  
  set(PIC_SHARED_LD_FLAGS
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..b1e0bd9 100644
+index 28d0611..8682510 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -191,6 +191,17 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
@@ -6129,7 +6129,23 @@ index 28d0611..b1e0bd9 100644
      dma_descriptor_2d * desc = &r->desc[r->push_idx];
  
      desc->next           = NULL;
-@@ -278,6 +300,11 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -249,7 +271,15 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+     desc->row_size       = row_size;
+ 
+ #if __HVX_ARCH__ < 75
++#if __HVX_ARCH__ < 73
++    // DIAGNOSTIC (v68): the SDK's type1 descriptor uses word 1 bits
++    // 0-23 as `length`. ggml leaves it 0 (reserved0) for 2D. The v68
++    // DMA engine may need it set to the total transfer size. v73+
++    // evidently ignores it. Remove once the DMA stall is understood.
++    desc->reserved0      = (uint32_t) (row_size * nrows) & 0x00FFFFFFu;
++#else
+     desc->reserved0      = 0;
++#endif
+     desc->desc_type      = 0; // 2d (16-bit) mode
+     desc->nrows          = nrows;
+     desc->src_offset     = 0;
+@@ -278,6 +308,11 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      if (nrows) {
          dmlink(r->tail, desc);
          r->tail = desc;
@@ -6141,7 +6157,7 @@ index 28d0611..b1e0bd9 100644
      } else {
          desc->done = 1;
      }
-@@ -311,7 +338,15 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -311,7 +346,15 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
      if (!desc->done) {
          // FARF(ALWAYS, "dma-poll: idx %u dst %p src %p", r->pop_idx, ddata.dst, ddata.src);
          while (!desc->done) {
