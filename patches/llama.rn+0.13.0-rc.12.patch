@@ -317,7 +317,7 @@ index 0000000..6315268
 +    message(STATUS "rnllama Vulkan backend enabled for ${target_name}")
 +endfunction()
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-index da47b6c..8947b1b 100644
+index da47b6c..4d2f7ab 100644
 --- a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 +++ b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 @@ -24,6 +24,7 @@ public class RNLlama {
@@ -537,7 +537,7 @@ index da47b6c..8947b1b 100644
    public static synchronized boolean loadNative(ReactApplicationContext context) {
      if (libsLoaded) return true;
  
-@@ -193,18 +385,33 @@ public class RNLlama {
+@@ -193,18 +385,45 @@ public class RNLlama {
  
      boolean hasAdreno = hasAdrenoGpuHint();
      boolean hasHexagon = isHexagonSupported();
@@ -569,10 +569,22 @@ index da47b6c..8947b1b 100644
 +          }
 +        }
 +
++        // Hexagon-only (no OpenCL): the hexagon_opencl variant links
++        // OpenCL, and on devices whose system libOpenCL lacks
++        // clCreateBufferWithProperties its dlopen fails, losing Hexagon
++        // with it (S21, Nov 28). This variant has no OpenCL dependency,
++        // so it loads where the combined one cannot.
++        if (!jniLoaded && hasDotProd && hasHexagon && hasAdreno) {
++          if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_hexagon")) {
++            jniLoaded = true;
++            loadedLib = "rnllama_jni_v8_2_dotprod_hexagon";
++          }
++        }
++
          if (!jniLoaded && hasDotProd && hasI8mm) {
            if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm")) {
              jniLoaded = true;
-@@ -258,6 +465,8 @@ public class RNLlama {
+@@ -258,6 +477,8 @@ public class RNLlama {
        }
  
        System.loadLibrary("rnllama");
@@ -582,7 +594,7 @@ index da47b6c..8947b1b 100644
        libsLoaded = true;
        return true;
 diff --git a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
-index 2b1b324..ec2c88c 100644
+index 2b1b324..c24fc41 100644
 --- a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
 +++ b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
 @@ -24,6 +24,40 @@ else()
@@ -674,7 +686,7 @@ index 2b1b324..ec2c88c 100644
      target_link_options(${target_name} PRIVATE -Wl,--gc-sections)
      # ggml/llama symbols keep upstream names. Bind this library's own references
      # at link time so a second ggml copy in the process (e.g. whisper.rn) can
-@@ -326,6 +380,14 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
+@@ -326,6 +380,22 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
      build_rnllama_library("rnllama_v8_2_i8mm" "arm" "-march=armv8.2-a+i8mm")
      build_rnllama_library("rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv8.2-a+dotprod+i8mm")
      build_rnllama_library("rnllama_v8_2_dotprod_i8mm_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod+i8mm")
@@ -683,6 +695,14 @@ index 2b1b324..ec2c88c 100644
 +    # on hasI8mm, so it never loads there, and RNLlama already tries this
 +    # non-i8mm name as a fallback. Same backends, no i8mm instructions.
 +    build_rnllama_library("rnllama_v8_2_dotprod_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod")
++    # Hexagon-only (no OpenCL). The hexagon_opencl variant links OpenCL,
++    # and on some devices the system libOpenCL does not export
++    # clCreateBufferWithProperties (OpenCL 2.0+), so dlopen of the whole
++    # library fails and Hexagon is lost with it (seen on the S21, Nov 28).
++    # This variant enables Hexagon (name contains _hexagon) but not
++    # OpenCL (name does not end in _opencl), so it loads where the
++    # system OpenCL is too old. RNLlama tries it after hexagon_opencl.
++    build_rnllama_library("rnllama_v8_2_dotprod_hexagon" "arm" "-march=armv8.2-a+dotprod")
 +    # Vulkan + custom (Turnip) driver loading via libadrenotools. Selected at runtime only
 +    # when the user turned the Turnip driver on (see RNLlama.java).
 +    build_rnllama_library("rnllama_v8_2_dotprod_vulkan" "arm" "-march=armv8.2-a+dotprod")
