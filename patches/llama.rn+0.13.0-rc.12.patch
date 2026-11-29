@@ -6083,7 +6083,7 @@ index 3eff2a3..1e4cff9 100644
  
  set(PIC_SHARED_LD_FLAGS
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-index 11d52a9..bfeac74 100644
+index 11d52a9..3c5e1cc 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 @@ -3,6 +3,7 @@
@@ -6103,7 +6103,7 @@ index 11d52a9..bfeac74 100644
      r->desc      = (dma_descriptor_2d *) ((uintptr_t) ptr + offset_desc);
      r->data      = (dma_data *) ((uintptr_t) ptr + offset_data);
      r->tail      = &r->desc[capacity - 1];
-@@ -69,6 +72,51 @@ size_t dma_queue_alignof(void) {
+@@ -69,6 +72,53 @@ size_t dma_queue_alignof(void) {
      return HEX_L2_LINE_SIZE;
  }
  
@@ -6120,7 +6120,7 @@ index 11d52a9..bfeac74 100644
 + * chunk i in the first. */
 +#define DMA_COPY_STACK_SIZE (8192)
 +
-+static void * dma_copy_thread(void * arg) {
++static void dma_copy_thread(void * arg) {
 +    dma_queue * q = (dma_queue *) arg;
 +    dma_ring * r = q->ring0;
 +
@@ -6141,21 +6141,23 @@ index 11d52a9..bfeac74 100644
 +                }
 +            }
 +            /* Make the copy visible before signalling done. */
-+            asm volatile(" release(%0):at" : : "r"(&r->desc[r->copy_idx].done) : "memory");
++            asm volatile(" release(%0):at" : : "r"(&r->desc[r->copy_idx]) : "memory");
 +            r->desc[r->copy_idx].done = 1;
 +            r->copy_idx = (r->copy_idx + 1) & r->idx_mask;
 +        } else {
-+            qurt_thread_yield();
++            /* Idle: plain spin (qurt_thread_yield is not declared in
++             * this QURT version). The thread almost always has work
++             * during inference; the idle spin is a known limitation. */
 +        }
 +    }
-+    return NULL;
++    return;
 +}
 +#endif
 +
  dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace * trace) {
      size_t total_size = dma_queue_sizeof(capacity);
      memset(ptr, 0, total_size);
-@@ -84,12 +132,58 @@ dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace
+@@ -84,12 +134,58 @@ dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace
      q->ring1 = dma_ring_init((void *) ((uintptr_t) ptr + offset_r1), DMA_FALLBACK_CAPACITY, trace);
      q->alias = false;
  
@@ -6215,7 +6217,7 @@ index 11d52a9..bfeac74 100644
  }
  
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..256d8c8 100644
+index 28d0611..f922946 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -7,6 +7,7 @@
@@ -6325,17 +6327,15 @@ index 28d0611..256d8c8 100644
      } else {
          desc->done = 1;
      }
-@@ -310,9 +368,19 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -310,9 +368,17 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
      // Wait for desc to complete
      if (!desc->done) {
          // FARF(ALWAYS, "dma-poll: idx %u dst %p src %p", r->pop_idx, ddata.dst, ddata.src);
 +#if __HVX_ARCH__ < 73
 +        // v25 (v68): plain spin on desc->done. The copy thread sets
 +        // it when the transfer completes. No dmpoll/dmwait — both
-+        // fault on the DMA status interface on v68. Yield while
-+        // waiting so the copy thread gets CPU time.
++        // fault on the DMA status interface on v68.
 +        while (!desc->done) {
-+            qurt_thread_yield();
 +        }
 +#else
          while (!desc->done) {
