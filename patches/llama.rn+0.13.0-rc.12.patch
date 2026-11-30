@@ -6036,7 +6036,7 @@ index fea5770..ea11eb3 100644
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/arm64"      WINSDK_BIN0_ARM64)
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/x86"        WINSDK_BIN0_X86)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index 7f90c0d..9e5379b 100644
+index 7f90c0d..4bfad25 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 @@ -7,6 +7,10 @@
@@ -6050,8 +6050,57 @@ index 7f90c0d..9e5379b 100644
  #include <atomic>
  #include <memory>
  #include <chrono>
-@@ -256,17 +260,68 @@ static void ggml_hexagon_dump_batch_prof(const char * sess_name, const htp_opbat
+@@ -254,19 +258,117 @@ static void ggml_hexagon_dump_batch_prof(const char * sess_name, const htp_opbat
+                    sess_name, rsp.n_ops, evt_str, rsp.usecs, (unsigned long long) batch_cycles, (unsigned long long) rsp.cycles_start, batch_mhz);
+ }
  
++// v33 (v68): per-batch DMA summary from the DSP copy counters
++// carried in rsp (main.c sums them from the DMA queues). The
++// counters are cumulative; the host takes per-batch deltas.
++// Logged with __android_log_print under the "RNLlama" tag (the
++// tag that appears in logcat). No trace buffer is used:
++// opt_profile stays 0 (v27), so the trace buffer is NOT
++// allocated — v30/v31's opt_profile=3 is suspected of
++// corrupting the output (Qwen2.5-0.5B replied "etCode" on v31).
++// copy_frac = copy_cycles / batch_cycles: high means the
++// pipeline is DMA/copy-bound, low means compute-bound. The
++// first line or two (model load) will show a high copy_frac
++// because loading IS mostly copying weights in; the
++// steady-state inference lines are the measurement.
++static void ggml_hexagon_dump_dma_summary(const char * sess_name, const htp_opbatch_rsp & rsp) {
++    static uint64_t prev_copy_cycles = 0;
++    static uint64_t prev_copy_bytes  = 0;
++    static uint32_t prev_copy_count  = 0;
++
++    uint64_t copy_cycles = rsp.copy_cycles - prev_copy_cycles;
++    uint64_t copy_bytes  = rsp.copy_bytes  - prev_copy_bytes;
++    uint32_t copy_count  = rsp.copy_count  - prev_copy_count;
++    prev_copy_cycles = rsp.copy_cycles;
++    prev_copy_bytes  = rsp.copy_bytes;
++    prev_copy_count  = rsp.copy_count;
++
++    uint64_t batch_cycles = rsp.cycles_stop - rsp.cycles_start;
++    uint32_t copy_frac = batch_cycles ? (uint32_t) ((copy_cycles * 100) / batch_cycles) : 0;
++#ifdef __ANDROID__
++    __android_log_print(ANDROID_LOG_INFO, "RNLlama",
++                        "ggml-hex: %s dma-summary: dma_cycles %llu dma_count %u dma_bytes %llu batch_cycles %llu dma_frac %u%%",
++                        sess_name,
++                        (unsigned long long) copy_cycles,
++                        (unsigned) copy_count,
++                        (unsigned long long) copy_bytes,
++                        (unsigned long long) batch_cycles,
++                        (unsigned) copy_frac);
++#else
++    GGML_LOG_INFO("ggml-hex: %s dma-summary: dma_cycles %llu dma_count %u dma_bytes %llu batch_cycles %llu dma_frac %u%%\n",
++                  sess_name,
++                  (unsigned long long) copy_cycles,
++                  (unsigned) copy_count,
++                  (unsigned long long) copy_bytes,
++                  (unsigned long long) batch_cycles,
++                  (unsigned) copy_frac);
++#endif
++}
++
  static void ggml_hexagon_dump_trace_events(const char * sess_name, const htp_opbatch_rsp & rsp,
                                             const htp_trace_desc * trace_events, uint32_t n_threads, uint32_t n_traces) {
 +    // v32 INSTRUMENT (v68): compact DMA summary instead of dumping
@@ -6123,13 +6172,18 @@ index 7f90c0d..9e5379b 100644
      }
  }
  
-@@ -1736,9 +1791,14 @@ struct ggml_hexagon_opqueue {
+@@ -1736,9 +1838,19 @@ struct ggml_hexagon_opqueue {
  
              ggml_hexagon_dump_batch_prof(shm_buf->sess->c_name(), rsp);
  
 -            for (uint32_t i = 0; i < rsp.n_ops; i++) {
 -                ggml_hexagon_dump_op_prof(shm_buf->sess->c_name(), ops[i], pd[i]);
 -            }
++            // v33: per-batch DMA summary from the DSP copy counters
++            // in rsp (no trace buffer). One line per batch, on the
++            // RNLlama tag, so it is visible in a normal logcat grep.
++            ggml_hexagon_dump_dma_summary(shm_buf->sess->c_name(), rsp);
++
 +            // v32: per-op profile dumps suppressed (one line per op per
 +            // batch floods the log). The batch prof line above and the
 +            // DMA summary below are the compact per-batch output.
@@ -6141,7 +6195,7 @@ index 7f90c0d..9e5379b 100644
  
              ggml_hexagon_dump_trace_events(shm_buf->sess->c_name(), rsp, trace_events, shm_buf->sess->n_threads, n_traces);
          }
-@@ -3592,9 +3652,9 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3592,9 +3704,9 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
              GGML_LOG_ERROR("ggml-hex: failed to query HTP version (err %d) defaulting to v73\n", err);
              opt_arch = 73;
          } else {
@@ -6154,12 +6208,12 @@ index 7f90c0d..9e5379b 100644
              } else if (opt_arch > 85) {
                  GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is over supported range, capping at v85\n", opt_arch);
                  opt_arch = 85;
-@@ -3623,7 +3683,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3623,7 +3735,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      opt_oppoll    = str_oppoll   ? strtoul(str_oppoll,  NULL, 0)          : opt_oppoll;
      opt_opfusion  = str_opfusion ? atoi(str_opfusion)                     : opt_opfusion;
      opt_rt_repack = str_rt_repack ? atoi(str_rt_repack)                   : opt_rt_repack;
 -    opt_profile   = str_profile  ? atoi(str_profile)                      : 0;
-+    opt_profile   = str_profile  ? atoi(str_profile)                      : 3; // v32: default to trace mode so the DMA summary runs without an env var
++    opt_profile   = str_profile  ? atoi(str_profile)                      : 0; // v33: back to 0 (v27). No trace buffer; the dma-summary reads the DSP copy counters from rsp instead.
      opt_etm       = str_etm      ? atoi(str_etm)                          : 0;
      if (str_power_mode) {
          int m = htp_power_mode_from_str(str_power_mode);
@@ -6194,10 +6248,13 @@ index 3eff2a3..1e4cff9 100644
  
  set(PIC_SHARED_LD_FLAGS
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-index 11d52a9..175b15f 100644
+index 11d52a9..557208b 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-@@ -3,6 +3,7 @@
+@@ -1,8 +1,10 @@
+ #include "dma-queue.h"
++#include "hex-utils.h"
+ 
  #include <stdbool.h>
  #include <stdlib.h>
  #include <string.h>
@@ -6205,7 +6262,7 @@ index 11d52a9..175b15f 100644
  
  #pragma clang diagnostic ignored "-Wunused-function"
  
-@@ -48,6 +49,8 @@ static inline dma_ring * dma_ring_init(void * ptr, size_t capacity, struct htp_t
+@@ -48,6 +50,8 @@ static inline dma_ring * dma_ring_init(void * ptr, size_t capacity, struct htp_t
      r->idx_mask  = capacity - 1;
      r->push_idx  = 0;
      r->pop_idx   = 0;
@@ -6214,7 +6271,7 @@ index 11d52a9..175b15f 100644
      r->desc      = (dma_descriptor_2d *) ((uintptr_t) ptr + offset_desc);
      r->data      = (dma_data *) ((uintptr_t) ptr + offset_data);
      r->tail      = &r->desc[capacity - 1];
-@@ -69,6 +72,60 @@ size_t dma_queue_alignof(void) {
+@@ -69,6 +73,74 @@ size_t dma_queue_alignof(void) {
      return HEX_L2_LINE_SIZE;
  }
  
@@ -6245,16 +6302,30 @@ index 11d52a9..175b15f 100644
 +            /* Read the descriptor through a volatile pointer so the
 +             * producer's writes are observed, not a cached copy. */
 +            volatile dma_descriptor_2d * desc = (volatile dma_descriptor_2d *) &r->desc[r->copy_idx];
++            /* v33: time the memcpy with the DSP cycle counter and
++             * accumulate it in the queue counters (shared memory).
++             * The host reads these after each batch via rsp and
++             * logs the per-batch dma-summary. This replaces the
++             * v30/v31 trace-buffer approach (opt_profile=3), which
++             * is suspected of corrupting the output. */
++            uint64_t t0 = hex_get_cycles();
++            uint64_t nbytes = 0;
 +            if (desc->desc_size == 0) {
 +                volatile dma_descriptor_1d * d1 = (volatile dma_descriptor_1d *) desc;
 +                memcpy((void *) (uintptr_t) d1->dst, (const void *) (uintptr_t) d1->src, d1->size);
++                nbytes = d1->size;
 +            } else {
 +                uint8_t * d = (uint8_t *) (uintptr_t) desc->dst;
 +                const uint8_t * s = (const uint8_t *) (uintptr_t) desc->src;
 +                for (uint32_t i = 0; i < desc->nrows; i++) {
 +                    memcpy(d + i * desc->dst_stride, s + i * desc->src_stride, desc->row_size);
 +                }
++                nbytes = (uint64_t) desc->row_size * desc->nrows;
 +            }
++            uint64_t t1 = hex_get_cycles();
++            q->copy_cycles += (t1 - t0);
++            q->copy_bytes  += nbytes;
++            q->copy_count++;
 +            /* v27 ORDERING: the release fence makes the copied data
 +             * visible before signalling done (it pairs with the pop's
 +             * acquire fence). It replaces the v26 `release` asm,
@@ -6275,7 +6346,7 @@ index 11d52a9..175b15f 100644
  dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace * trace) {
      size_t total_size = dma_queue_sizeof(capacity);
      memset(ptr, 0, total_size);
-@@ -84,12 +141,58 @@ dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace
+@@ -84,12 +156,58 @@ dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace
      q->ring1 = dma_ring_init((void *) ((uintptr_t) ptr + offset_r1), DMA_FALLBACK_CAPACITY, trace);
      q->alias = false;
  
@@ -6335,7 +6406,7 @@ index 11d52a9..175b15f 100644
  }
  
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..efe2291 100644
+index 28d0611..b34d063 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -4,9 +4,11 @@
@@ -6359,7 +6430,7 @@ index 28d0611..efe2291 100644
      uint32_t            capacity;
      uint32_t            idx_mask;
      struct htp_thread_trace * trace;
-@@ -136,6 +140,12 @@ struct dma_queue_s {
+@@ -136,6 +140,24 @@ struct dma_queue_s {
      dma_ring *          ring0;     // Main descriptor ring state
      dma_ring *          ring1;     // Secondary fallback descriptor ring state
      bool                alias;     // When set, dma_queue_delete will not free the ring
@@ -6369,10 +6440,22 @@ index 28d0611..efe2291 100644
 +    volatile bool       copy_stop;
 +    void *              copy_stack;
 +    bool                copy_thread_running;
++    // v33 (v68): copy-thread utilisation counters, for the
++    // host-side dma-summary. Written by the DSP copy thread
++    // (hex_get_cycles around each memcpy), read by the host
++    // after each batch via rsp (see main.c). Cumulative totals;
++    // the host takes per-batch deltas. These live in the queue
++    // block in shared DDR, so no FARF and no trace buffer is
++    // needed to read them. opt_profile stays 0 (v27) so the
++    // trace buffer is NOT allocated (v30/v31's opt_profile=3
++    // is suspected of corrupting the output on Qwen2.5-0.5B).
++    uint64_t            copy_cycles; // DSP cycles spent in memcpy
++    uint64_t            copy_bytes;  // bytes copied
++    uint32_t            copy_count;  // descriptors copied
  };
  
  size_t      dma_queue_sizeof(size_t capacity);
-@@ -206,10 +216,38 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -206,10 +228,38 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
          desc->src_bypass = 1;
          desc->dst_bypass = 1;
          desc->order      = 0;
@@ -6411,7 +6494,7 @@ index 28d0611..efe2291 100644
      } else {
          desc->desc_size = 0;
          desc->done      = 1;
-@@ -249,7 +287,15 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -249,7 +299,15 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      desc->row_size       = row_size;
  
  #if __HVX_ARCH__ < 75
@@ -6427,7 +6510,7 @@ index 28d0611..efe2291 100644
      desc->desc_type      = 0; // 2d (16-bit) mode
      desc->nrows          = nrows;
      desc->src_offset     = 0;
-@@ -276,8 +322,26 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,8 +334,26 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6454,7 +6537,7 @@ index 28d0611..efe2291 100644
      } else {
          desc->done = 1;
      }
-@@ -310,9 +374,23 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -310,9 +386,23 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
      // Wait for desc to complete
      if (!desc->done) {
          // FARF(ALWAYS, "dma-poll: idx %u dst %p src %p", r->pop_idx, ddata.dst, ddata.src);
@@ -6478,6 +6561,25 @@ index 28d0611..efe2291 100644
      }
  
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/htp-ops.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/htp-ops.h
+index 2cb49c0..3bd5206 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/htp-ops.h
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/htp-ops.h
+@@ -306,6 +306,14 @@ struct htp_opbatch_rsp {
+     uint32_t n_ops;          // Number of op profile descriptors
+     uint32_t usecs;          // Number of usec
+     uint32_t n_traces[HTP_OP_MAX_NTHREADS];
++    // v33 (v68): aggregate DSP copy time for this batch, summed
++    // over all DMA queues by main.c from the queue counters
++    // (dma-queue.h). Cumulative totals; the host takes per-batch
++    // deltas. Carried in rsp so no trace buffer or FARF channel
++    // is needed. 0 when the copy thread never ran.
++    uint64_t copy_cycles;    // DSP cycles spent in DMA memcpy
++    uint64_t copy_bytes;     // bytes copied by the DMA bypass
++    uint32_t copy_count;     // DMA descriptors copied
+     // struct htp_prof_desc profs[];  -- dspqueue buf 0
+ };
+ 
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 index e87a30d..3e11dfd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
@@ -6606,6 +6708,40 @@ index e87a30d..3e11dfd 100644
  #if __HVX_ARCH__ < 79
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
+index 712e898..7331f9d 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
+@@ -1421,6 +1421,29 @@ static void process_opbatch(struct htp_context * ctx, const struct htp_opbatch_r
+     rsp.cycles_start = batch_prof.cycles_start;
+     rsp.cycles_stop  = batch_prof.cycles_stop;
+ 
++    /* v33 (v68): aggregate the DSP copy-thread counters from all
++     * DMA queues into rsp, for the host-side dma-summary. The
++     * counters are cumulative (the copy thread only adds); the
++     * host takes per-batch deltas. No reset here: at batch end
++     * the copy thread is idle (all descriptors for this batch
++     * are done), so the sums are stable for this batch. */
++    {
++        uint64_t tot_cycles = 0;
++        uint64_t tot_bytes  = 0;
++        uint32_t tot_count  = 0;
++        for (int i = 0; i < ctx->n_threads; i++) {
++            dma_queue * dq = ctx->dma[i];
++            if (dq) {
++                tot_cycles += dq->copy_cycles;
++                tot_bytes  += dq->copy_bytes;
++                tot_count  += dq->copy_count;
++            }
++        }
++        rsp.copy_cycles = tot_cycles;
++        rsp.copy_bytes  = tot_bytes;
++        rsp.copy_count  = tot_count;
++    }
++
+     if (ctx->profiler == HTP_PROF_TRACE) {
+         for (uint32_t t = 0; t < ctx->n_threads; t++) {
+             rsp.n_traces[t] = ctx->trace[t].count;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..4610ace 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
