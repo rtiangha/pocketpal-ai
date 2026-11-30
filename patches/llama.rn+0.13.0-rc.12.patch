@@ -6083,7 +6083,7 @@ index 3eff2a3..1e4cff9 100644
  
  set(PIC_SHARED_LD_FLAGS
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-index 11d52a9..d07924f 100644
+index 11d52a9..4acf359 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 @@ -48,6 +48,7 @@ static inline dma_ring * dma_ring_init(void * ptr, size_t capacity, struct htp_t
@@ -6094,7 +6094,7 @@ index 11d52a9..d07924f 100644
      r->desc      = (dma_descriptor_2d *) ((uintptr_t) ptr + offset_desc);
      r->data      = (dma_data *) ((uintptr_t) ptr + offset_data);
      r->tail      = &r->desc[capacity - 1];
-@@ -82,8 +83,24 @@ dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace
+@@ -82,8 +83,28 @@ dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace
  
      q->ring0 = dma_ring_init((void *) ((uintptr_t) ptr + offset_r0), capacity, trace);
      q->ring1 = dma_ring_init((void *) ((uintptr_t) ptr + offset_r1), DMA_FALLBACK_CAPACITY, trace);
@@ -6115,6 +6115,10 @@ index 11d52a9..d07924f 100644
 +    // instead of a mysterious fault later in dmpoll.
 +    unsigned int dma_status = dmpause() & DM0_STATUS_MASK;
 +    assert(dma_status == DM0_STATUS_IDLE);
++    // Release builds define NDEBUG, which compiles the assert out; the
++    // (void) cast keeps dma_status from tripping -Werror=unused-variable.
++    // dmpause() itself must stay outside the assert so it always runs.
++    (void) dma_status;
 +
      FARF(HIGH, "dma-queue: capacity %u, unified memory size %zu\n", (unsigned) capacity, total_size);
  
