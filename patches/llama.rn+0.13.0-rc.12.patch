@@ -6124,7 +6124,7 @@ index 11d52a9..4acf359 100644
  
      return q;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..6806654 100644
+index 28d0611..8093204 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6231,7 +6231,7 @@ index 28d0611..6806654 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -307,12 +358,19 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,12 +358,30 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6252,8 +6252,19 @@ index 28d0611..6806654 100644
 +    // set. With v37's dmstart-once the engine runs and sets done.
 +    // Trade-off: without dmpoll a DMA error surfaces as a hang, not a
 +    // crash (dmpoll's exception reporting is lost).
++    //
++    // v41: the descriptor lives in cached heap memory (memalign, main.c),
++    // and the DMA engine writes done=1 to DDR. The core's L1 may hold a
++    // stale done=0, so a bare volatile read can spin forever even after
++    // the engine finished. Invalidate the descriptor's cache line before
++    // each read (same pattern as htp_fence_read in htp-fence.h:
++    // Q6_dccleaninva_A + syncht, then read), so we re-fetch done from
++    // DDR. The line is clean here (the release in dmstart/dmlink already
++    // flushed the descriptor writes), so the clean half of dccleaninva
++    // writes nothing back and cannot overwrite the engine's done=1.
 +    while (!desc->done) {
-+        // spin
++        Q6_dccleaninva_A((void *) desc);
++        asm volatile ("syncht" : : : "memory");
      }
  
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
