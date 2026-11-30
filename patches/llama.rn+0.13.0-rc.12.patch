@@ -6082,11 +6082,42 @@ index 3eff2a3..1e4cff9 100644
  set(ARCH_FLAGS "-mcpu=${V_ARCH} -m${V_ARCH} -mhvx=${V_ARCH} -mhmx")
  
  set(PIC_SHARED_LD_FLAGS
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
+index 11d52a9..eead98d 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
+@@ -48,6 +48,7 @@ static inline dma_ring * dma_ring_init(void * ptr, size_t capacity, struct htp_t
+     r->idx_mask  = capacity - 1;
+     r->push_idx  = 0;
+     r->pop_idx   = 0;
++    r->started   = false;
+     r->desc      = (dma_descriptor_2d *) ((uintptr_t) ptr + offset_desc);
+     r->data      = (dma_data *) ((uintptr_t) ptr + offset_data);
+     r->tail      = &r->desc[capacity - 1];
+@@ -82,6 +83,10 @@ dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace
+ 
+     q->ring0 = dma_ring_init((void *) ((uintptr_t) ptr + offset_r0), capacity, trace);
+     q->ring1 = dma_ring_init((void *) ((uintptr_t) ptr + offset_r1), DMA_FALLBACK_CAPACITY, trace);
++    // The fallback ring never starts the engine itself: it borrows ring0's
++    // tail and always dmlinks onto the already-running chain. Only ring0's
++    // first push calls dmstart.
++    q->ring1->started = true;
+     q->alias = false;
+ 
+     FARF(HIGH, "dma-queue: capacity %u, unified memory size %zu\n", (unsigned) capacity, total_size);
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..7369c68 100644
+index 28d0611..e38ab5d 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-@@ -203,8 +203,22 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -126,6 +126,7 @@ struct dma_ring_s {
+     uint32_t            pop_idx;
+     uint32_t            capacity;
+     uint32_t            idx_mask;
++    bool                started;   // DMA engine started on this ring (dmstart called once)
+     struct htp_thread_trace * trace;
+ };
+ 
+@@ -203,12 +204,35 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
@@ -6109,7 +6140,21 @@ index 28d0611..7369c68 100644
          desc->order      = 0;
          desc->done       = 0;
  
-@@ -236,8 +250,15 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+-        dmlink(r->tail, desc);
++        // First descriptor on this ring starts the DMA engine (Qualcomm
++        // UserDMA: dmstart once, then dmlink all subsequent descriptors).
++        // dmlink alone never starts an idle engine, which is why the stock
++        // code faulted in dmpoll: the engine was never running.
++        if (!r->started) {
++            dmstart(desc);
++            r->started = true;
++        } else {
++            dmlink(r->tail, desc);
++        }
+         r->tail = (dma_descriptor_2d *) desc;
+     } else {
+         desc->desc_size = 0;
+@@ -236,8 +260,15 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      desc->next           = NULL;
      desc->reserved1      = 0;
      desc->desc_size      = 1; // 2d mode
@@ -6125,6 +6170,22 @@ index 28d0611..7369c68 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
+@@ -276,7 +307,14 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+     htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
+ 
+     if (nrows) {
+-        dmlink(r->tail, desc);
++        // First descriptor on this ring starts the DMA engine (Qualcomm
++        // UserDMA: dmstart once, then dmlink all subsequent descriptors).
++        if (!r->started) {
++            dmstart(desc);
++            r->started = true;
++        } else {
++            dmlink(r->tail, desc);
++        }
+         r->tail = desc;
+     } else {
+         desc->done = 1;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 index e87a30d..3e11dfd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
