@@ -6124,7 +6124,7 @@ index 11d52a9..4acf359 100644
  
      return q;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..a4293f0 100644
+index 28d0611..6806654 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6231,6 +6231,32 @@ index 28d0611..a4293f0 100644
          r->tail = desc;
      } else {
          desc->done = 1;
+@@ -307,12 +358,19 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+ 
+     volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
+ 
+-    // Wait for desc to complete
+-    if (!desc->done) {
+-        // FARF(ALWAYS, "dma-poll: idx %u dst %p src %p", r->pop_idx, ddata.dst, ddata.src);
+-        while (!desc->done) {
+-            dmpoll();
+-        }
++    // Wait for desc to complete. Plain volatile spin on the descriptor's
++    // done bit — deliberately NO dmpoll() here. v37/v39 proved dmpoll
++    // faults on this platform (Bad VA 0xFEC06000 / 0xFEC0A800, error
++    // 0x428, Fault PC 0x20066104 in op_unary): the DMA status register
++    // is not accessible from this protection domain, even after dmpause
++    // + dmstart. The done bit lives in descriptor memory, so a volatile
++    // read touches no register. v17's plain spin hung only because there
++    // was no dmstart then — the engine was never started, so done never
++    // set. With v37's dmstart-once the engine runs and sets done.
++    // Trade-off: without dmpoll a DMA error surfaces as a hang, not a
++    // crash (dmpoll's exception reporting is lost).
++    while (!desc->done) {
++        // spin
+     }
+ 
+     htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 index e87a30d..3e11dfd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
