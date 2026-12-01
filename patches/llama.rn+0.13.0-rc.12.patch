@@ -6164,7 +6164,7 @@ index 11d52a9..4acf359 100644
  
      return q;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..30859f7 100644
+index 28d0611..ba9a22b 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6281,7 +6281,7 @@ index 28d0611..30859f7 100644
 +            // pop=1 with the same correct descriptor — so the link was never
 +            // in memory to flush: `dmlink` evidently does NOT write
 +            // tail->next into memory on v68 (it only programs engine state,
-+            which the engine then does not honour), leaving tail->next NULL
++            // which the engine then does not honour), leaving tail->next NULL
 +            // from when the tail was pushed, so the engine stops after the
 +            // tail. Write the link here so the chain exists in memory, issue
 +            // dmlink as well (engine state), then flush the tail so the
