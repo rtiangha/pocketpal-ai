@@ -6124,7 +6124,7 @@ index 11d52a9..4acf359 100644
  
      return q;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..8093204 100644
+index 28d0611..d953bd0 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6162,7 +6162,7 @@ index 28d0611..8093204 100644
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -203,12 +217,35 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -203,12 +217,45 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
@@ -6186,6 +6186,16 @@ index 28d0611..8093204 100644
          desc->done       = 0;
  
 -        dmlink(r->tail, desc);
++        // v44: flush the descriptor to DDR before telling the engine about
++        // it. The descriptor lives in cached heap memory; the `release` in
++        // dmstart/dmlink orders the stores but does not write the dirty
++        // cache line back, so the engine (which reads via the non-coherent
++        // AXI slave port) can see a stale/zeroed descriptor and never
++        // complete the transfer. Q6_dccleaninva_A writes the line back (and
++        // invalidates it, so the later done-bit read re-fetches from DDR).
++        Q6_dccleaninva_A((void *) desc);
++        asm volatile ("syncht" ::: "memory");
++
 +        // First descriptor on this ring starts the DMA engine (Qualcomm
 +        // UserDMA: dmstart once, then dmlink all subsequent descriptors).
 +        // dmlink alone never starts an idle engine, which is why the stock
@@ -6199,7 +6209,7 @@ index 28d0611..8093204 100644
          r->tail = (dma_descriptor_2d *) desc;
      } else {
          desc->desc_size = 0;
-@@ -236,8 +273,15 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -236,8 +283,15 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      desc->next           = NULL;
      desc->reserved1      = 0;
      desc->desc_size      = 1; // 2d mode
@@ -6215,11 +6225,18 @@ index 28d0611..8093204 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +320,14 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +330,21 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
 -        dmlink(r->tail, desc);
++        // v44: flush the descriptor to DDR before telling the engine about
++        // it (see the 1D push — same reasoning: `release` orders but does
++        // not write the dirty cache line back, and the engine reads via the
++        // non-coherent AXI slave port).
++        Q6_dccleaninva_A((void *) desc);
++        asm volatile ("syncht" ::: "memory");
++
 +        // First descriptor on this ring starts the DMA engine (Qualcomm
 +        // UserDMA: dmstart once, then dmlink all subsequent descriptors).
 +        if (!r->started) {
@@ -6231,7 +6248,7 @@ index 28d0611..8093204 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -307,12 +358,30 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,12 +375,30 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
