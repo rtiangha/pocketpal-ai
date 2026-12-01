@@ -6397,10 +6397,10 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..aa6fa59 100644
+index 712e898..a6b05c6 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -442,6 +442,28 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +442,40 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -6413,7 +6413,15 @@ index 712e898..aa6fa59 100644
 +// This matches Qualcomm's UserDMA: init() = dmpause + assert IDLE in the
 +// constructor, and the destructor calls init() to stop the engine.
 +static void dma_engine_init_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
-+    (void) n; (void) i; (void) data;
++    (void) n; (void) data;
++    // v43: only the real worker threads (i >= 1) pause their engine. i == 0
++    // is the calling thread (the FastRPC handler here, htp_main_thread during
++    // compute) — its engine is not one of the DMA engines doing the work, and
++    // pausing it is at best redundant, at worst wrong for a thread that never
++    // uses DMA. The barrier still counts this thread as done.
++    if (i == 0) {
++        return;
++    }
 +    unsigned int status = dmpause() & DM0_STATUS_MASK;
 +    if (status != DM0_STATUS_IDLE) {
 +        FARF(ERROR, "dma-engine: thread %u engine status %u (not IDLE)", th->tid, status);
@@ -6421,15 +6429,19 @@ index 712e898..aa6fa59 100644
 +}
 +
 +static void dma_engine_close_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
-+    (void) n; (void) i; (void) data;
++    (void) n; (void) data;
 +    (void) th;
++    // v43: see dma_engine_init_task — only workers (i >= 1) stop their engine.
++    if (i == 0) {
++        return;
++    }
 +    (void) dmpause(); // stop this thread's DMA engine
 +}
 +
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +707,13 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +719,22 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -6438,18 +6450,30 @@ index 712e898..aa6fa59 100644
 +    // ERROR state from a previous session cannot poison this session's first
 +    // dmstart. The dmpause in dma_queue_init runs on the main thread and does
 +    // not reach the workers.
++    // v43: work_queue_run assumes the workers are already awake and polling
++    // (it only bumps seqn, it never wakes the futex). Fresh from
++    // work_queue_init the workers are asleep on the futex (active == 0), so
++    // a bare work_queue_run here hangs forever waiting for the barrier — and
++    // that hang stalls the session probe in the backend registry, which hides
++    // the HTP device from getBackendDevicesInfo and leaves Settings on CPU
++    // with no selector. Wake the workers first, suspend them after.
++    work_queue_wakeup(ctx->hvx_queue);
 +    work_queue_run(ctx->hvx_queue, dma_engine_init_task, NULL, ctx->n_hvx);
++    work_queue_suspend(ctx->hvx_queue);
 +
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +771,11 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +792,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
 +    // v42: stop each worker thread's own DMA engine before the workers are
 +    // joined. Must run before work_queue_free — after it there is no worker
 +    // thread left to pause its engine. Matches UserDMA's destructor.
++    // v43: wake the workers first, as for the init task — work_queue_run does
++    // not wake them itself, and at stop time they may be asleep on the futex.
++    work_queue_wakeup(ctx->hvx_queue);
 +    work_queue_run(ctx->hvx_queue, dma_engine_close_task, NULL, ctx->n_hvx);
 +
      work_queue_free(ctx->hvx_queue);
