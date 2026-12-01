@@ -6123,7 +6123,7 @@ index 3eff2a3..1e4cff9 100644
  
  set(PIC_SHARED_LD_FLAGS
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-index 11d52a9..4acf359 100644
+index 11d52a9..9849ed5 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 @@ -48,6 +48,7 @@ static inline dma_ring * dma_ring_init(void * ptr, size_t capacity, struct htp_t
@@ -6163,8 +6163,32 @@ index 11d52a9..4acf359 100644
      FARF(HIGH, "dma-queue: capacity %u, unified memory size %zu\n", (unsigned) capacity, total_size);
  
      return q;
+@@ -120,6 +141,11 @@ bool dma_queue_push_fallback_2d(dma_queue * q, dma_data ddata, size_t dst_stride
+         return false;
+     }
+ 
++    // v51 (serial dmstart): ring1 shares the per-thread DMA engine with
++    // ring0, so a ring1 chunk may only be dmstart'd once the engine has
++    // finished ring0's work. Wait for ring0 to go idle first.
++    dma_ring_wait_engine_idle(r0);
++
+     r1->tail = r0->tail;
+ 
+     size_t rem_rows    = nrows;
+@@ -152,6 +178,11 @@ bool dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst_stride
+         return false;
+     }
+ 
++    // v51 (serial dmstart): ring1 shares the per-thread DMA engine with
++    // ring0, so a ring1 chunk may only be dmstart'd once the engine has
++    // finished ring0's work. Wait for ring0 to go idle first.
++    dma_ring_wait_engine_idle(r0);
++
+     r1->tail = r0->tail;
+ 
+     dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..ba9a22b 100644
+index 28d0611..6ae5be7 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6202,13 +6226,50 @@ index 28d0611..ba9a22b 100644
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +196,29 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +196,66 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
 +// v45 (§2): forward declaration — the push functions drain via dma_ring_pop,
 +// which is defined below them.
 +static inline dma_data dma_ring_pop(dma_ring * r);
++
++// v51 (serial dmstart): wait until the DMA engine is idle on this ring.
++// v50 proved the engine does not follow `next` from memory on v68 even when
++// written explicitly in C and flushed (v49/v50), and `dmlink` engine state is
++// not honoured either — every thread still hung at pop=1 (first dmlink). So
++// there is no chaining: each descriptor is started individually with dmstart,
++// and only once the engine has finished the previous one. Scan backwards
++// from push_idx-1 to pop_idx for a descriptor with done==0 (a dummy has
++// done==1, so it is skipped); spin on it with the v41 cache invalidate until
++// done==1. At most one descriptor is in-flight at a time in serial mode
++// (each push waits before dmstarting, and pop_nowait now waits too, so no
++// descriptor is ever popped while in-flight), and descriptors complete in
++// order, so once the most recent in-flight one is done the engine is idle.
++// If every un-popped descriptor is done (or the ring is empty), return at
++// once. Called by the pushes before dmstart, and by the fallback before
++// ring1 work (ring1 shares the engine with ring0).
++static inline void dma_ring_wait_engine_idle(dma_ring * r) {
++    uint32_t idx = r->push_idx;
++    while (idx != r->pop_idx) {
++        idx = (idx - 1) & r->idx_mask;
++        volatile dma_descriptor_2d * d = &r->desc[idx];
++        if (!d->done) {
++            unsigned int spin_iters = 0;
++            while (!d->done) {
++                Q6_dccleaninva_A((void *) d);
++                asm volatile ("syncht" : : : "memory");
++                if (++spin_iters == 10000000u) {
++                    const volatile uint32_t * raw = (const volatile uint32_t *) d;
++                    FARF(ERROR, "dma-push-wait-timeout: ring push=%u pop=%u desc %x %x %x %x %x %x %x %x",
++                        r->push_idx, r->pop_idx,
++                        raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]);
++                }
++            }
++            return;
++        }
++    }
++}
 +
  static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t size) {
  #if __HVX_ARCH__ > 79
@@ -6234,7 +6295,7 @@ index 28d0611..ba9a22b 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -203,12 +230,59 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -203,12 +267,46 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
@@ -6268,34 +6329,21 @@ index 28d0611..ba9a22b 100644
 +        Q6_dccleaninva_A((void *) desc);
 +        asm volatile ("syncht" ::: "memory");
 +
-+        // First descriptor on this ring starts the DMA engine (Qualcomm
-+        // UserDMA: dmstart once, then dmlink all subsequent descriptors).
-+        // dmlink alone never starts an idle engine, which is why the stock
-+        // code faulted in dmpoll: the engine was never running.
-+        if (!r->started) {
-+            dmstart(desc);
-+            r->started = true;
-+        } else {
-+            // v49: write the tail's `next` explicitly in C. v48 flushed the
-+            // tail after dmlink, but the v48 on-device test still hung at
-+            // pop=1 with the same correct descriptor — so the link was never
-+            // in memory to flush: `dmlink` evidently does NOT write
-+            // tail->next into memory on v68 (it only programs engine state,
-+            // which the engine then does not honour), leaving tail->next NULL
-+            // from when the tail was pushed, so the engine stops after the
-+            // tail. Write the link here so the chain exists in memory, issue
-+            // dmlink as well (engine state), then flush the tail so the
-+            // written `next` reaches DDR. Flush before r->tail is
-+            // reassigned below.
-+            r->tail->next = (void *) desc;
-+            dmlink(r->tail, desc);
-+            Q6_dccleaninva_A((void *) r->tail);
-+            asm volatile ("syncht" ::: "memory");
-+        }
++        // v51 (serial dmstart): no chaining. v50 proved the engine does not
++        // follow `next` from memory on v68 even when written explicitly in C
++        // and flushed (v49/v50), and `dmlink` engine state is not honoured
++        // either — every thread still hung at pop=1 (first dmlink). So each
++        // descriptor is started individually with dmstart, after the engine
++        // has finished the previous one. Wait for the engine to go idle,
++        // then dmstart this descriptor. No dmlink, no tail->next. `tail` is
++        // still updated (the fallback syncs it) but nothing follows it now.
++        dma_ring_wait_engine_idle(r);
++        dmstart(desc);
++        r->started = true;
          r->tail = (dma_descriptor_2d *) desc;
      } else {
          desc->desc_size = 0;
-@@ -227,17 +301,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +325,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6328,7 +6376,7 @@ index 28d0611..ba9a22b 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +363,27 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +387,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6340,24 +6388,17 @@ index 28d0611..ba9a22b 100644
 +        Q6_dccleaninva_A((void *) desc);
 +        asm volatile ("syncht" ::: "memory");
 +
-+        // First descriptor on this ring starts the DMA engine (Qualcomm
-+        // UserDMA: dmstart once, then dmlink all subsequent descriptors).
-+        if (!r->started) {
-+            dmstart(desc);
-+            r->started = true;
-+        } else {
-+            // v49: write the tail's `next` explicitly in C (see the 1D push
-+            // — v48's flush alone did not fix the link, so the link must be
-+            // written to memory here, not left to `dmlink`).
-+            r->tail->next = (void *) desc;
-+            dmlink(r->tail, desc);
-+            Q6_dccleaninva_A((void *) r->tail);
-+            asm volatile ("syncht" ::: "memory");
-+        }
++        // v51 (serial dmstart): no chaining (see the 1D push — v50 proved
++        // the engine does not follow `next` from memory on v68, and `dmlink`
++        // engine state is not honoured). Wait for the engine to go idle,
++        // then dmstart this descriptor. No dmlink, no tail->next.
++        dma_ring_wait_engine_idle(r);
++        dmstart(desc);
++        r->started = true;
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -307,11 +414,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +431,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6413,6 +6454,32 @@ index 28d0611..ba9a22b 100644
          }
      }
  
+@@ -330,6 +493,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+ 
+     ddata = r->data[r->pop_idx];
+ 
++    // v51 (serial dmstart): pop_nowait now waits for the head to complete,
++    // like the blocking pop. In the chained design a pushed descriptor was
++    // started by the chain, so pop_nowait could consume its slot while the
++    // transfer ran in the background (prefetch overlap). With no chaining, a
++    // descriptor is only started by its own push, and a later push waits for
++    // it — so a descriptor popped while still in-flight would be orphaned:
++    // the next push's idle-wait scans only un-popped descriptors and would
++    // miss the orphaned one, then dmstart while the engine is still running
++    // it. Waiting here keeps every in-flight descriptor un-popped (and
++    // therefore visible to the push's idle-wait) until it completes. The
++    // prefetch still transfers the data, just synchronously — the overlap is
++    // lost, but correctness comes first; pipelining can be restored once
++    // serial dmstart is proven.
++    volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
++    while (!desc->done) {
++        Q6_dccleaninva_A((void *) desc);
++        asm volatile ("syncht" : : : "memory");
++    }
++
+     htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
+ 
+     r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 index e87a30d..3e11dfd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
