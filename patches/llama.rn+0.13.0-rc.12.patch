@@ -322,7 +322,7 @@ index 0000000..6315268
 +    message(STATUS "rnllama Vulkan backend enabled for ${target_name}")
 +endfunction()
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-index da47b6c..4d2f7ab 100644
+index da47b6c..8e733db 100644
 --- a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 +++ b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 @@ -24,6 +24,7 @@ public class RNLlama {
@@ -344,7 +344,47 @@ index da47b6c..4d2f7ab 100644
    private static final Pattern SNAPDRAGON_8_SERIES_NAME_PATTERN =
      Pattern.compile("SNAPDRAGON\\s*8");
    private static final Pattern HEXAGON_CODENAME_PATTERN =
-@@ -171,6 +172,197 @@ public class RNLlama {
+@@ -147,6 +148,30 @@ public class RNLlama {
+     return true;
+   }
+ 
++  // v47: enable FARF (DSP) logging by writing the .farf config the FastRPC
++  // runtime looks for. FARF is the logging mechanism the Qualcomm reference
++  // uses (hexagon-mlir HexagonCommon.h: HEXAGON_PRINT -> FARF on DSP, printf
++  // on host) and the one the ggml-hexagon DSP code already uses everywhere,
++  // but its output only reaches logcat when a <package>.farf file exists.
++  // The reference creates it with `echo 0x1f > <name>.farf` (0x1f = all
++  // levels except DEBUG); the FastRPC runtime looks for <package>.farf in
++  // the ADSP library path, i.e. this htpDir. Written alongside the HTP libs
++  // so it exists before the DSP session starts. Without it, FARF calls
++  // (including the v46 dma-pop-timeout diagnostic) are silent. FARF logs
++  // appear in logcat under the adsprpc tag.
++  private static void ensureFarfConfig(android.content.Context context, File htpDir) {
++    String farfName = context.getPackageName() + ".farf";
++    File farfFile = new File(htpDir, farfName);
++    try (FileOutputStream out = new FileOutputStream(farfFile)) {
++      out.write("0x1f\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
++      out.flush();
++      farfFile.setReadable(true, false);
++      Log.d(NAME, "Wrote FARF config: " + farfName);
++    } catch (Exception e) {
++      Log.w(NAME, "Failed to write FARF config " + farfName, e);
++    }
++  }
++
+   private static void extractHtpLibrariesFromAssets(android.content.Context context) {
+     File htpDir = resolveHtpDirectory(context);
+     if (htpDir == null) {
+@@ -161,6 +186,8 @@ public class RNLlama {
+       return;
+     }
+ 
++    ensureFarfConfig(context, htpDir);
++
+     try {
+       String htpLibPath = htpDir.getAbsolutePath();
+       android.system.Os.setenv("ADSP_LIBRARY_PATH", htpLibPath, true);
+@@ -171,6 +198,197 @@ public class RNLlama {
      }
    }
  
@@ -542,7 +582,7 @@ index da47b6c..4d2f7ab 100644
    public static synchronized boolean loadNative(ReactApplicationContext context) {
      if (libsLoaded) return true;
  
-@@ -193,18 +385,45 @@ public class RNLlama {
+@@ -193,18 +411,45 @@ public class RNLlama {
  
      boolean hasAdreno = hasAdrenoGpuHint();
      boolean hasHexagon = isHexagonSupported();
@@ -589,7 +629,7 @@ index da47b6c..4d2f7ab 100644
          if (!jniLoaded && hasDotProd && hasI8mm) {
            if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm")) {
              jniLoaded = true;
-@@ -258,6 +477,8 @@ public class RNLlama {
+@@ -258,6 +503,8 @@ public class RNLlama {
        }
  
        System.loadLibrary("rnllama");
