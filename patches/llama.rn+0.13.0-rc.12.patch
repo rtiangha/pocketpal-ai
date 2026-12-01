@@ -6396,6 +6396,65 @@ index e87a30d..3e11dfd 100644
  #if __HVX_ARCH__ < 79
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
+index 712e898..aa6fa59 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
+@@ -442,6 +442,28 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+ 
+ #undef HTP_POWER_PROFILE_ENTRY
+ 
++// Per-thread DMA engine lifecycle (v42). dmpause()/dmstart()/dmlink() act on
++// the CALLING thread's DMA engine, so init and close must run on each worker
++// thread itself — the dmpause in dma_queue_init runs on the main thread (before
++// the workers exist) and only pauses the main thread's (unused) engine, and a
++// dmpause in dma_queue_free would likewise miss the workers. These tasks are
++// dispatched through the work queue so every worker pauses its own engine.
++// This matches Qualcomm's UserDMA: init() = dmpause + assert IDLE in the
++// constructor, and the destructor calls init() to stop the engine.
++static void dma_engine_init_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
++    (void) n; (void) i; (void) data;
++    unsigned int status = dmpause() & DM0_STATUS_MASK;
++    if (status != DM0_STATUS_IDLE) {
++        FARF(ERROR, "dma-engine: thread %u engine status %u (not IDLE)", th->tid, status);
++    }
++}
++
++static void dma_engine_close_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
++    (void) n; (void) i; (void) data;
++    (void) th;
++    (void) dmpause(); // stop this thread's DMA engine
++}
++
+ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
+     struct htp_handle * h = (struct htp_handle *) handle;
+     if (!h) {
+@@ -685,6 +707,13 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+     void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
+     ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
+ 
++    // v42: pause each worker thread's own DMA engine (dmpause acts on the
++    // calling thread's engine) and confirm it is IDLE, so a leftover RUN or
++    // ERROR state from a previous session cannot poison this session's first
++    // dmstart. The dmpause in dma_queue_init runs on the main thread and does
++    // not reach the workers.
++    work_queue_run(ctx->hvx_queue, dma_engine_init_task, NULL, ctx->n_hvx);
++
+     ctx->hmx_enabled = n_hmx;
+     ctx->hmx_queue   = NULL;
+     if (n_hmx) {
+@@ -742,6 +771,11 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+         return err;
+     }
+ 
++    // v42: stop each worker thread's own DMA engine before the workers are
++    // joined. Must run before work_queue_free — after it there is no worker
++    // thread left to pause its engine. Matches UserDMA's destructor.
++    work_queue_run(ctx->hvx_queue, dma_engine_close_task, NULL, ctx->n_hvx);
++
+     work_queue_free(ctx->hvx_queue);
+ 
+     for (int i = 0; i < ctx->n_threads; i++) {
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..4610ace 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
