@@ -6164,7 +6164,7 @@ index 11d52a9..4acf359 100644
  
      return q;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..2a9a1e5 100644
+index 28d0611..30859f7 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6234,7 +6234,7 @@ index 28d0611..2a9a1e5 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -203,12 +230,57 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -203,12 +230,59 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
@@ -6276,24 +6276,26 @@ index 28d0611..2a9a1e5 100644
 +            dmstart(desc);
 +            r->started = true;
 +        } else {
++            // v49: write the tail's `next` explicitly in C. v48 flushed the
++            // tail after dmlink, but the v48 on-device test still hung at
++            // pop=1 with the same correct descriptor — so the link was never
++            // in memory to flush: `dmlink` evidently does NOT write
++            // tail->next into memory on v68 (it only programs engine state,
++            which the engine then does not honour), leaving tail->next NULL
++            // from when the tail was pushed, so the engine stops after the
++            // tail. Write the link here so the chain exists in memory, issue
++            // dmlink as well (engine state), then flush the tail so the
++            // written `next` reaches DDR. Flush before r->tail is
++            // reassigned below.
++            r->tail->next = (void *) desc;
 +            dmlink(r->tail, desc);
-+            // v48: flush the TAIL descriptor after dmlink. dmlink updates
-+            // the tail's `next` pointer so the engine follows the chain to
-+            // this descriptor, but that update lands in the core's cache and
-+            // the engine reads via the non-coherent AXI port — without a
-+            // flush it sees the stale NULL and thinks the chain ends after
-+            // the tail. v47 diagnostic proved this: all 4 threads completed
-+            // descriptor 0 (dmstart works, descriptor correct) but hung on
-+            // descriptor 1 (pop=1, push=4, correct descriptor, done never
-+            // set). The v44 flush covers the NEW descriptor; this covers the
-+            // tail's link. Flush before r->tail is reassigned below.
 +            Q6_dccleaninva_A((void *) r->tail);
 +            asm volatile ("syncht" ::: "memory");
 +        }
          r->tail = (dma_descriptor_2d *) desc;
      } else {
          desc->desc_size = 0;
-@@ -227,17 +299,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +301,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6326,7 +6328,7 @@ index 28d0611..2a9a1e5 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +361,26 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +363,27 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6344,17 +6346,18 @@ index 28d0611..2a9a1e5 100644
 +            dmstart(desc);
 +            r->started = true;
 +        } else {
++            // v49: write the tail's `next` explicitly in C (see the 1D push
++            // — v48's flush alone did not fix the link, so the link must be
++            // written to memory here, not left to `dmlink`).
++            r->tail->next = (void *) desc;
 +            dmlink(r->tail, desc);
-+            // v48: flush the TAIL descriptor after dmlink (see the 1D push
-+            // — same reasoning: the tail's `next` must reach DDR or the
-+            // engine thinks the chain ends after the tail).
 +            Q6_dccleaninva_A((void *) r->tail);
 +            asm volatile ("syncht" ::: "memory");
 +        }
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -307,11 +411,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +414,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
