@@ -6124,18 +6124,10 @@ index 11d52a9..4acf359 100644
  
      return q;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..4015c33 100644
+index 28d0611..ec3daf2 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-@@ -7,6 +7,7 @@
- #include <stdbool.h>
- #include <stdint.h>
- #include <string.h>
-+#include <android/log.h> // v45: dma-pop-timeout diagnostic
- #include "hex-utils.h"
- 
- #include "htp-trace.h"
-@@ -117,6 +118,13 @@ typedef struct {
+@@ -117,6 +117,13 @@ typedef struct {
  
  #define DMA_FALLBACK_CAPACITY  16u            // descriptors in secondary fallback ring
  
@@ -6149,7 +6141,7 @@ index 28d0611..4015c33 100644
  typedef struct dma_ring_s dma_ring;
  struct dma_ring_s {
      dma_descriptor_2d * desc;      // descriptor pointers
-@@ -126,6 +134,7 @@ struct dma_ring_s {
+@@ -126,6 +133,7 @@ struct dma_ring_s {
      uint32_t            pop_idx;
      uint32_t            capacity;
      uint32_t            idx_mask;
@@ -6157,7 +6149,7 @@ index 28d0611..4015c33 100644
      struct htp_thread_trace * trace;
  };
  
-@@ -174,6 +183,12 @@ static inline unsigned int dmwait(void) {
+@@ -174,6 +182,12 @@ static inline unsigned int dmwait(void) {
      return ret;
  }
  
@@ -6170,7 +6162,7 @@ index 28d0611..4015c33 100644
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +197,29 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +196,29 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
@@ -6202,7 +6194,7 @@ index 28d0611..4015c33 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -203,12 +231,45 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -203,12 +230,45 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
@@ -6249,7 +6241,7 @@ index 28d0611..4015c33 100644
          r->tail = (dma_descriptor_2d *) desc;
      } else {
          desc->desc_size = 0;
-@@ -227,17 +288,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +287,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6282,7 +6274,7 @@ index 28d0611..4015c33 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +350,21 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +349,21 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6305,7 +6297,7 @@ index 28d0611..4015c33 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -307,11 +395,43 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +394,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6336,20 +6328,27 @@ index 28d0611..4015c33 100644
 +    // flushed the descriptor writes), so the clean half of dccleaninva
 +    // writes nothing back and cannot overwrite the engine's done=1.
 +    // v45 diagnostic: if done never sets, log the descriptor (raw 32 bytes)
-+    // and ring state once so the hang can be diagnosed from logcat. The DMA
-+    // engine has no readable status on this platform (dmpoll faults), so the
-+    // descriptor is the only window into what the engine was told to do.
-+    // Log-only; the spin continues unchanged.
++    // and ring state once so the hang can be diagnosed. The DMA engine has
++    // no readable status on this platform (dmpoll faults), so the descriptor
++    // is the only window into what the engine was told to do. Log-only; the
++    // spin continues unchanged.
++    // v46: the v45 version used __android_log_print, which does not compile
++    // here — dma-queue.h is DSP code (Hexagon compiler), and android/log.h
++    // is an Android/NDK header that does not exist in the DSP toolchain
++    // (fatal error: 'android/log.h' file not found, breaking the htp-v68
++    // DSP build). FARF is the DSP-native logging API (HAP_farf.h is already
++    // included). Note: FARF does not currently reach logcat on this setup
++    // (no com.pocketpalai.farf config), so this line is only visible if FARF
++    // is enabled — the §2/§3 fixes are the testable part of this version.
 +    unsigned int spin_iters = 0;
 +    while (!desc->done) {
 +        Q6_dccleaninva_A((void *) desc);
 +        asm volatile ("syncht" : : : "memory");
 +        if (++spin_iters == 10000000u) {
 +            const volatile uint32_t * raw = (const volatile uint32_t *) desc;
-+            __android_log_print(ANDROID_LOG_ERROR, "RNLlama",
-+                "dma-pop-timeout: ring push=%u pop=%u started=%d want src=0x%llx dst=0x%llx desc words %08x %08x %08x %08x %08x %08x %08x %08x",
++            FARF(ERROR, "dma-pop-timeout: ring push=%u pop=%u started=%d want src=%x dst=%x desc %x %x %x %x %x %x %x %x",
 +                r->push_idx, r->pop_idx, (int) r->started,
-+                (unsigned long long) ddata.src, (unsigned long long) ddata.dst,
++                (unsigned int) ddata.src, (unsigned int) ddata.dst,
 +                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]);
          }
      }
