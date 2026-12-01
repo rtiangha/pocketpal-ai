@@ -6188,7 +6188,7 @@ index 11d52a9..9849ed5 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..6ae5be7 100644
+index 28d0611..27ca276 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6295,7 +6295,7 @@ index 28d0611..6ae5be7 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -203,12 +267,46 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -203,12 +267,66 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
@@ -6338,12 +6338,32 @@ index 28d0611..6ae5be7 100644
 +        // then dmstart this descriptor. No dmlink, no tail->next. `tail` is
 +        // still updated (the fallback syncs it) but nothing follows it now.
 +        dma_ring_wait_engine_idle(r);
++        // v52: ensure the engine is truly IDLE before dmstart. v51 showed
++        // done==1 is not sufficient: descriptors 0 and 1 completed, but the
++        // 3rd dmstart never ran (push=3 pop=0, waiting on descriptor 2).
++        // The done bit is set when the transfer finishes, but the engine may
++        // not have returned to IDLE yet; a dmstart issued while it is still
++        // in RUN state is ignored. dmpause() returns the engine status (DM0
++        // bits[1:0]: IDLE=0, RUN=1, ERROR=2) and pauses it, so spin on
++        // dmpause until it reports IDLE, then dmstart. Log the status if it
++        // stays non-IDLE, so a stuck engine is visible.
++        {
++            unsigned int pause_iters = 0;
++            unsigned int st = 0;
++            while (((st = dmpause()) & DM0_STATUS_MASK) != DM0_STATUS_IDLE) {
++                if (++pause_iters == 10000000u) {
++                    FARF(ERROR, "dma-pause-timeout: ring push=%u pop=%u status=%u",
++                        r->push_idx, r->pop_idx, st & DM0_STATUS_MASK);
++                    break;
++                }
++            }
++        }
 +        dmstart(desc);
 +        r->started = true;
          r->tail = (dma_descriptor_2d *) desc;
      } else {
          desc->desc_size = 0;
-@@ -227,17 +325,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +345,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6376,7 +6396,7 @@ index 28d0611..6ae5be7 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +387,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +407,34 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6393,12 +6413,26 @@ index 28d0611..6ae5be7 100644
 +        // engine state is not honoured). Wait for the engine to go idle,
 +        // then dmstart this descriptor. No dmlink, no tail->next.
 +        dma_ring_wait_engine_idle(r);
++        // v52: ensure the engine is truly IDLE before dmstart (see the 1D
++        // push — v51's 3rd dmstart never ran because done==1 does not mean
++        // the engine has returned to IDLE). Spin on dmpause until IDLE.
++        {
++            unsigned int pause_iters = 0;
++            unsigned int st = 0;
++            while (((st = dmpause()) & DM0_STATUS_MASK) != DM0_STATUS_IDLE) {
++                if (++pause_iters == 10000000u) {
++                    FARF(ERROR, "dma-pause-timeout: ring push=%u pop=%u status=%u",
++                        r->push_idx, r->pop_idx, st & DM0_STATUS_MASK);
++                    break;
++                }
++            }
++        }
 +        dmstart(desc);
 +        r->started = true;
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -307,11 +431,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +465,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6454,7 +6488,7 @@ index 28d0611..6ae5be7 100644
          }
      }
  
-@@ -330,6 +493,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +527,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
