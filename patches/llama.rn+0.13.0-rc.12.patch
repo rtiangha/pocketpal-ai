@@ -6749,7 +6749,7 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..2e7d30d 100644
+index 712e898..c2936a2 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -18,6 +18,7 @@
@@ -6760,7 +6760,7 @@ index 712e898..2e7d30d 100644
  #include <stdatomic.h>
  
  #include "htp-thread.h"
-@@ -442,6 +443,315 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +443,357 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -6948,6 +6948,31 @@ index 712e898..2e7d30d 100644
 +                     tsrc[0], tsrc[1], tsrc[2], tsrc[3], tsrc[4], tsrc[5], tsrc[6], tsrc[7], tsrc[8], tsrc[9], tsrc[10], tsrc[11], tsrc[12], tsrc[13], tsrc[14], tsrc[15],
 +                     tdst[0], tdst[1], tdst[2], tdst[3], tdst[4], tdst[5], tdst[6], tdst[7], tdst[8], tdst[9], tdst[10], tdst[11], tdst[12], tdst[13], tdst[14], tdst[15]);
 +            }
++            // v66: synchronisation test. v65 match counts vary run-to-run
++            // and thread-to-thread (17/1/81), which points to a timing
++            // race: the done bit may be set before the engine's writes are
++            // fully visible in DDR, so the CPU reads a partially-written
++            // dst. Re-read dst after a bounded delay + a second invalidate
++            // and log the second match count. If it is higher (or 256),
++            // the data was still arriving — timing/visibility confirmed.
++            // If it is unchanged, the partial copy is a fixed engine
++            // behaviour, not timing. Runs only on mismatch, so a clean
++            // match stays a single line.
++            if (!match) {
++                unsigned int dspin = 0;
++                while (dspin++ < 1000000u) {
++                    asm volatile ("syncht" ::: "memory");
++                }
++                qurt_mem_cache_clean((qurt_addr_t) tdst, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++                asm volatile ("syncht" ::: "memory");
++                int nmatch2 = 0;
++                for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++                    if (tdst[k] == tsrc[k]) {
++                        nmatch2++;
++                    }
++                }
++                FARF(ALWAYS, "dma-selftest: thread %u re-read after delay: %d/%d bytes match data %s", th->tid, nmatch2, DMA_SELFTEST_SIZE, nmatch2 == DMA_SELFTEST_SIZE ? "match" : "MISMATCH");
++            }
 +            dma_queue_pop(th->dma_q); // clean the ring for the ops
 +        } else {
 +            unsigned int eng = dmpause() & DM0_STATUS_MASK;
@@ -6957,6 +6982,17 @@ index 712e898..2e7d30d 100644
 +            // even a trivial DDR->DDR transfer.
 +        }
 +
++        // v67: DISABLED. The VTCM legs (v62 read-back and v60 round-trip)
++        // both FAIL (done=0, eng=1) and leave a stuck descriptor in the
++        // ring with the engine at RUN. The device-enumeration JSI call
++        // (getBackendDevicesInfo) hangs and Settings shows CPU only, and
++        // the self-test (added v56) is the prime suspect for wedging the
++        // engine/session. This is an A/B test: with both VTCM legs off,
++        // only the DDR->DDR test runs and no stuck descriptor is left.
++        // If Settings enumerates again and Hexagon appears, the VTCM leg
++        // was the cause. If it still hangs, the block is elsewhere.
++        // Re-enable by removing the #if 0 / #endif guards.
++#if 0
 +        // v62: VTCM->DDR read-back, completion only, in isolation from
 +        // any op. v61 crashed the DSP: its scalar store to VTCM
 +        // (vtcm_scratch2[k] = 0x5A+k) faulted (Fault PC 0x20104AB4,
@@ -7000,7 +7036,12 @@ index 712e898..2e7d30d 100644
 +                FARF(ERROR, "dma-selftest-vtcm-read: thread %u SKIP (no VTCM base/size)", th->tid);
 +            }
 +        }
++#endif // v67: VTCM read-back disabled (see above)
 +
++        // v67: v60 round-trip disabled for the same reason as v62 (see
++        // above). Its leg-1 (DDR->VTCM) also FAILs and leaves a stuck
++        // descriptor. Only the DDR->DDR test runs in v67.
++#if 0
 +        // v60: DDR->VTCM->DDR round-trip, in isolation from any op. The
 +        // DDR->DDR test (v56/v57/v59) proved the engine reports done=1 but
 +        // moves no bytes (dst all zeros, 1/256 match). The op hangs on its
@@ -7060,6 +7101,7 @@ index 712e898..2e7d30d 100644
 +                FARF(ERROR, "dma-selftest-vtcm: thread %u SKIP (no VTCM base/size)", th->tid);
 +            }
 +        }
++#endif // v67: v60 round-trip disabled (see above)
 +    }
 +}
 +
@@ -7076,7 +7118,7 @@ index 712e898..2e7d30d 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +995,36 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +1037,36 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -7113,7 +7155,7 @@ index 712e898..2e7d30d 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1082,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1124,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
