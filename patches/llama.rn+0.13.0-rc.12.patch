@@ -6749,10 +6749,10 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..a6a7370 100644
+index 712e898..92f28e1 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -442,6 +442,132 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +442,220 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -6773,9 +6773,37 @@ index 712e898..a6a7370 100644
 +#define DMA_SELFTEST_MAX_THREADS 8
 +static uint8_t dma_selftest_src[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
 +static uint8_t dma_selftest_dst[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
++// v60: second DDR destination for the VTCM round-trip (VTCM -> DDR).
++static uint8_t dma_selftest_dst2[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
++
++// v60: bounded single 1D transfer on a worker's ring. Captures the slot
++// from ring0->push_idx BEFORE the push (the descriptor lands at
++// desc[push_idx]), then spins on that slot's done bit (10M max). Returns
++// true if done set. Does NOT pop — the caller pops on success so the ring
++// stays clean, and leaves a stuck descriptor in place on failure (same as
++// the DDR->DDR test). The caller must check the return and must not assume
++// the descriptor is at slot 0: after the DDR->DDR test the ring is no
++// longer fresh.
++static bool dma_selftest_push_wait(dma_queue * q, dma_data ddata, size_t size) {
++    dma_ring * r0 = q->ring0;
++    uint32_t slot = r0->push_idx;
++    if (!dma_queue_push(q, ddata, size, size, size, 1)) {
++        return false;
++    }
++    dma_descriptor_1d * tdesc = (dma_descriptor_1d *) &r0->desc[slot];
++    unsigned int spin = 0;
++    while (!tdesc->done) {
++        Q6_dccleaninva_A((void *) tdesc);
++        asm volatile ("syncht" ::: "memory");
++        if (++spin == 10000000u) {
++            break;
++        }
++    }
++    return tdesc->done != 0;
++}
 +
 +static void dma_engine_init_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
-+    (void) n; (void) data;
++    (void) n;
 +    // v43: only the real worker threads (i >= 1) pause their engine. i == 0
 +    // is the calling thread (the FastRPC handler here, htp_main_thread during
 +    // compute) — its engine is not one of the DMA engines doing the work, and
@@ -6869,6 +6897,66 @@ index 712e898..a6a7370 100644
 +            // before, but the FAIL line proves the engine cannot complete
 +            // even a trivial DDR->DDR transfer.
 +        }
++
++        // v60: DDR->VTCM->DDR round-trip, in isolation from any op. The
++        // DDR->DDR test (v56/v57/v59) proved the engine reports done=1 but
++        // moves no bytes (dst all zeros, 1/256 match). The op hangs on its
++        // first real DDR->VTCM transfer (eng=1). This test asks whether a
++        // VTCM transfer works at all outside the op: DDR src (pattern) ->
++        // VTCM scratch -> DDR dst2, then memcmp dst2 vs src. The CPU
++        // cannot read VTCM directly, so the data comes back through a
++        // second DMA transfer. VTCM scratch is the last 256 bytes of the
++        // VTCM region (least likely to collide with op layouts, which
++        // start low); the test runs before any op, and the ops overwrite
++        // whatever VTCM they use. The ctx arrives as the work-queue data
++        // (htp_iface_start passes ctx, not NULL).
++        {
++            struct htp_context * sctx = (struct htp_context *) data;
++            if (sctx && sctx->vtcm_base && sctx->vtcm_size >= DMA_SELFTEST_SIZE) {
++                uint8_t * vtcm_scratch = sctx->vtcm_base + sctx->vtcm_size - DMA_SELFTEST_SIZE;
++                uint8_t * tsrc2 = dma_selftest_src[i];
++                uint8_t * tdst2 = dma_selftest_dst2[i];
++                for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++                    tdst2[k] = 0;
++                }
++                // Leg 1: DDR src -> VTCM scratch.
++                bool done1 = dma_selftest_push_wait(th->dma_q, dma_make_data(vtcm_scratch, tsrc2), DMA_SELFTEST_SIZE);
++                if (!done1) {
++                    unsigned int eng = dmpause() & DM0_STATUS_MASK;
++                    FARF(ERROR, "dma-selftest-vtcm: thread %u FAIL leg1 DDR->VTCM done=0 after 10M spins eng=%u", th->tid, eng);
++                } else {
++                    dma_queue_pop(th->dma_q); // clean the ring before leg 2
++                    // Leg 2: VTCM scratch -> DDR dst2.
++                    bool done2 = dma_selftest_push_wait(th->dma_q, dma_make_data(tdst2, vtcm_scratch), DMA_SELFTEST_SIZE);
++                    if (!done2) {
++                        unsigned int eng = dmpause() & DM0_STATUS_MASK;
++                        FARF(ERROR, "dma-selftest-vtcm: thread %u FAIL leg2 VTCM->DDR done=0 after 10M spins eng=%u", th->tid, eng);
++                    } else {
++                        dma_queue_pop(th->dma_q);
++                        for (uintptr_t p = (uintptr_t) tdst2; p < (uintptr_t) tdst2 + DMA_SELFTEST_SIZE; p += 128) {
++                            Q6_dccleaninva_A((void *) p);
++                        }
++                        asm volatile ("syncht" ::: "memory");
++                        int match = (memcmp(tdst2, tsrc2, DMA_SELFTEST_SIZE) == 0);
++                        FARF(ALWAYS, "dma-selftest-vtcm: thread %u PASS done=1 data %s", th->tid, match ? "match" : "MISMATCH");
++                        if (!match) {
++                            int nmatch = 0;
++                            for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++                                if (tdst2[k] == tsrc2[k]) {
++                                    nmatch++;
++                                }
++                            }
++                            FARF(ALWAYS, "dma-selftest-vtcm: thread %u MISMATCH detail: %d/%d bytes match src[0..15]=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x dst2[0..15]=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
++                                 th->tid, nmatch, DMA_SELFTEST_SIZE,
++                                 tsrc2[0], tsrc2[1], tsrc2[2], tsrc2[3], tsrc2[4], tsrc2[5], tsrc2[6], tsrc2[7], tsrc2[8], tsrc2[9], tsrc2[10], tsrc2[11], tsrc2[12], tsrc2[13], tsrc2[14], tsrc2[15],
++                                 tdst2[0], tdst2[1], tdst2[2], tdst2[3], tdst2[4], tdst2[5], tdst2[6], tdst2[7], tdst2[8], tdst2[9], tdst2[10], tdst2[11], tdst2[12], tdst2[13], tdst2[14], tdst2[15]);
++                        }
++                    }
++                }
++            } else {
++                FARF(ERROR, "dma-selftest-vtcm: thread %u SKIP (no VTCM base/size)", th->tid);
++            }
++        }
 +    }
 +}
 +
@@ -6885,7 +6973,7 @@ index 712e898..a6a7370 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +811,22 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +899,22 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -6902,13 +6990,13 @@ index 712e898..a6a7370 100644
 +    // the HTP device from getBackendDevicesInfo and leaves Settings on CPU
 +    // with no selector. Wake the workers first, suspend them after.
 +    work_queue_wakeup(ctx->hvx_queue);
-+    work_queue_run(ctx->hvx_queue, dma_engine_init_task, NULL, ctx->n_hvx);
++    work_queue_run(ctx->hvx_queue, dma_engine_init_task, ctx, ctx->n_hvx);
 +    work_queue_suspend(ctx->hvx_queue);
 +
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +884,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +972,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
