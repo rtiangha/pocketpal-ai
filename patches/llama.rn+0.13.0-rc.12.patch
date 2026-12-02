@@ -6269,7 +6269,7 @@ index 11d52a9..9849ed5 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..ba55db9 100644
+index 28d0611..8c3667f 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6294,24 +6294,7 @@ index 28d0611..ba55db9 100644
      struct htp_thread_trace * trace;
  };
  
-@@ -136,6 +144,16 @@ struct dma_queue_s {
-     dma_ring *          ring0;     // Main descriptor ring state
-     dma_ring *          ring1;     // Secondary fallback descriptor ring state
-     bool                alias;     // When set, dma_queue_delete will not free the ring
-+#if __HVX_ARCH__ < 73
-+    // v70/v71: VTCM window (set by main.c after vtcm_alloc; 0 means
-+    // unset). v70 gated the memcpy bypass on this range; v71 bypasses
-+    // every transfer, so the window is no longer consulted by the
-+    // bypass — it is kept because main.c still hands it to the queues
-+    // and dma_queue_addr_is_vtcm still uses it.
-+    dma_addr_t          vtcm_base;        // VTCM window base (0 if unset)
-+    size_t              vtcm_size;        // VTCM window size in bytes
-+    uint32_t            bypass_count;     // transfers routed to memcpy
-+#endif
- };
- 
- size_t      dma_queue_sizeof(size_t capacity);
-@@ -153,8 +171,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
+@@ -153,8 +161,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
  // TODO: technically we don't need these and could use Q6_dmstart/wait/etc instead
  // but those do not seem to always compiler properly.
  static inline void dmstart(void * next) {
@@ -6322,7 +6305,7 @@ index 28d0611..ba55db9 100644
  }
  
  static inline void dmlink(void * cur, void * next) {
-@@ -174,6 +192,12 @@ static inline unsigned int dmwait(void) {
+@@ -174,6 +182,12 @@ static inline unsigned int dmwait(void) {
      return ret;
  }
  
@@ -6335,7 +6318,7 @@ index 28d0611..ba55db9 100644
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +206,76 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +196,76 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
@@ -6414,7 +6397,7 @@ index 28d0611..ba55db9 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -203,12 +287,70 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -203,12 +277,70 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
@@ -6486,7 +6469,7 @@ index 28d0611..ba55db9 100644
          r->tail = (dma_descriptor_2d *) desc;
      } else {
          desc->desc_size = 0;
-@@ -227,17 +369,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +359,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6519,7 +6502,7 @@ index 28d0611..ba55db9 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +431,34 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +421,34 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6555,7 +6538,28 @@ index 28d0611..ba55db9 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -307,11 +489,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -288,6 +460,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+ 
+ #if __HVX_ARCH__ < 75
+ static inline bool dma_ring_push_single_contig(dma_ring * r, dma_data ddata, size_t size) {
++    // v72 (D7): route contiguous transfers as 2D, matching the >= 75 branch
++    // and the old (pre-#24954) engine, which issued a contiguous transfer as
++    // a 2D descriptor whenever its fields fit in 16 bits. The new code's 1D
++    // preference exists only on < 75, and every observed v68 failure is a 1D
++    // descriptor (VTCM loads word1 0x10000c00, 48 KB DDR->DDR word1
++    // 0x1000c000, self-test partial DDR->DDR 17/1/81). The 2D descriptor's
++    // row_size/strides are 16-bit on < 75 (desc_type 0 = 2d 16-bit mode), so
++    // only route to 2D when the size fits in 16 bits; a larger contiguous
++    // transfer keeps the 1D path (24-bit size), exactly as the old code did
++    // (it fell through to 1D when a field exceeded 16 bits). Without the
++    // guard the 16-bit row_size field would silently truncate the transfer.
++    if (size <= DMA_MAX_SIZE_16B) {
++        return dma_ring_push_single_2d(r, ddata, size, size, size, 1);
++    }
+     return dma_ring_push_single_1d(r, ddata, size);
+ }
+ #else
+@@ -307,11 +493,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6611,7 +6615,7 @@ index 28d0611..ba55db9 100644
          }
      }
  
-@@ -330,6 +551,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +555,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
@@ -6637,73 +6641,6 @@ index 28d0611..ba55db9 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-@@ -386,7 +626,66 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
-     return dma_ring_capacity(q->ring0);
- }
- 
-+#if __HVX_ARCH__ < 73
-+// v70: is this address inside the VTCM window? Uses the range main.c stored
-+// in the queue (the actual HAP pointer). If the queue never got a range
-+// (e.g. an alias queue), falls back to 0xFEC00000, the HAP-assigned VTCM base
-+// on this platform (stable with cached mode); DDR never reaches that high.
-+// v71: retained, but the bypass no longer gates on it — every transfer is
-+// copied with memcpy, VTCM or not.
-+static inline bool dma_queue_addr_is_vtcm(dma_queue * q, dma_addr_t addr) {
-+    if (q->vtcm_base != 0) {
-+        return addr >= q->vtcm_base && addr < q->vtcm_base + (dma_addr_t) q->vtcm_size;
-+    }
-+    return addr >= 0xFEC00000u;
-+}
-+#endif
-+
- static inline bool dma_queue_push(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows) {
-+#if __HVX_ARCH__ < 73
-+    /* v71: bypass around the DMA engine for ALL transfers. v70 routed only
-+     * VTCM transfers to memcpy and proved that works (4 dma-vtcm-bypass
-+     * lines, no DSP crash, op reached push=11 pop=10 vs push=4 pop=1) —
-+     * but the hang moved to a DDR->DDR transfer the bypass correctly did
-+     * not touch: dma-pop-timeout, ring push=11 pop=10, want src=0x20240000
-+     * dst=0x80800000, a 48 KB DDR->DDR copy the engine never completed
-+     * (v70 log hexagon-v70_0_texi.log). The self-test's 256-byte DDR->DDR
-+     * "completes" with partial data (17/1/81), so the engine is not
-+     * trustworthy for DDR->DDR either. On v68 every transfer is therefore
-+     * copied here with plain scalar memcpy instead of being handed to the
-+     * engine. This is the v27 copy-thread mechanism (word-sized memcpy, no
-+     * cache maintenance on VTCM), restored inline in push — v27 ran it
-+     * on-device for multi-turn chat with no DSP crash, and v70 proved the
-+     * memcpy-to-VTCM half is safe. It deliberately does NOT do what v61
-+     * did: v61's byte-store loop plus Q6_dccleaninva_A on VTCM addresses
-+     * crashed the DSP instantly (Fault PC 0x20104AB4, error 0x7103), so
-+     * this path uses only memcpy and never issues a cache op on a VTCM
-+     * address. The copy is synchronous in push, on the op's own worker
-+     * thread, so there is no cross-thread handoff and no fence is needed.
-+     * Completion follows the dummy-descriptor pattern: the transfer is
-+     * recorded as a done=1 descriptor, so pop returns this ddata without
-+     * touching the engine and the push/pop contract is unchanged.
-+     * Workaround, not a fix. */
-+    {
-+        if (nrows != 0) {
-+            uint8_t * d = (uint8_t *) (uintptr_t) ddata.dst;
-+            const uint8_t * s = (const uint8_t *) (uintptr_t) ddata.src;
-+            if (nrows == 1 || ((row_size == src_stride) && (row_size == dst_stride))) {
-+                memcpy(d, s, row_size * nrows);
-+            } else {
-+                for (size_t i = 0; i < nrows; i++) {
-+                    memcpy(d + i * dst_stride, s + i * src_stride, row_size);
-+                }
-+            }
-+        }
-+        if (q->bypass_count == 0) {
-+            FARF(ALWAYS, "dma-bypass: first transfer routed to memcpy (src=%x dst=%x rows=%u)", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
-+        }
-+        q->bypass_count++;
-+        return dma_ring_push_single_1d(q->ring0, ddata, 0);
-+    }
-+#endif
-+
-     if (__builtin_expect(nrows == 0, 0)) {
-         return dma_ring_push_single_1d(q->ring0, ddata, 0);
-     }
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 index e87a30d..3e11dfd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
@@ -6833,7 +6770,7 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..c3466cd 100644
+index 712e898..2f3f45a 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -18,6 +18,7 @@
@@ -6844,225 +6781,10 @@ index 712e898..c3466cd 100644
  #include <stdatomic.h>
  
  #include "htp-thread.h"
-@@ -121,6 +122,69 @@ static inline void htp_munmap(uint64_t va, uint64_t size, uint32_t flags) {
- #endif
- }
+@@ -442,6 +443,246 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
-+struct htp_power_profile {
-+    boolean  dcvs_enable;
-+    uint32_t bus_min_corner;
-+    uint32_t bus_max_corner;
-+    uint32_t bus_target_corner;
-+    uint32_t core_min_corner;
-+    uint32_t core_max_corner;
-+    uint32_t core_target_corner;
-+    boolean  sleep_disable;
-+    uint32_t hmx_min_corner;    // only used when __HVX_ARCH__ >= 75
-+    uint32_t hmx_max_corner;
-+    uint32_t hmx_target_corner;
-+    uint32_t hmx_perf_mode;
-+};
-+
-+#define HTP_POWER_PROFILE_ENTRY(min_c, max_c, hmx_c) \
-+    { \
-+        .dcvs_enable        = TRUE, \
-+        .bus_min_corner     = (min_c), \
-+        .bus_max_corner     = (max_c), \
-+        .bus_target_corner  = (max_c), \
-+        .core_min_corner    = (min_c), \
-+        .core_max_corner    = (max_c), \
-+        .core_target_corner = (max_c), \
-+        .sleep_disable      = TRUE, \
-+        .hmx_min_corner     = (hmx_c), \
-+        .hmx_max_corner     = (hmx_c), \
-+        .hmx_target_corner  = (hmx_c), \
-+        .hmx_perf_mode      = HAP_CLK_PERF_HIGH, \
-+    }
-+
-+static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] = {
-+    [HTP_POWER_MODE_LOW_POWER_SAVER] =
-+        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_SVS2, HAP_DCVS_VCORNER_SVS2, HAP_DCVS_EXP_VCORNER_MIN_SVS),
-+    [HTP_POWER_MODE_POWER_SAVER] =
-+        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_SVS, HAP_DCVS_VCORNER_SVS_PLUS, HAP_DCVS_EXP_VCORNER_SVS),
-+    [HTP_POWER_MODE_HIGH_POWER_SAVER] =
-+        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_SVS_PLUS, HAP_DCVS_VCORNER_NOM, HAP_DCVS_EXP_VCORNER_SVS_L2),
-+    [HTP_POWER_MODE_LOW_BALANCED] =
-+        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_NOM, HAP_DCVS_VCORNER_NOM_PLUS, HAP_DCVS_EXP_VCORNER_NOM),
-+    [HTP_POWER_MODE_BALANCED] =
-+        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_NOM_PLUS, HAP_DCVS_VCORNER_TURBO, HAP_DCVS_EXP_VCORNER_NOM_L1),
-+    [HTP_POWER_MODE_HIGH_PERFORMANCE] =
-+        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_TURBO, HAP_DCVS_VCORNER_TURBO_PLUS, HAP_DCVS_EXP_VCORNER_TUR_L2),
-+    [HTP_POWER_MODE_SUSTAINED_HIGH_PERFORMANCE] =
-+        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_NOM_PLUS, HAP_DCVS_VCORNER_TURBO_PLUS, HAP_DCVS_EXP_VCORNER_TUR_L2),
-+    [HTP_POWER_MODE_BURST] = {
-+        .dcvs_enable        = FALSE,
-+        .bus_min_corner     = HAP_DCVS_VCORNER_MAX,
-+        .bus_max_corner     = HAP_DCVS_VCORNER_MAX,
-+        .bus_target_corner  = HAP_DCVS_VCORNER_MAX,
-+        .core_min_corner    = HAP_DCVS_VCORNER_MAX,
-+        .core_max_corner    = HAP_DCVS_VCORNER_MAX,
-+        .core_target_corner = HAP_DCVS_VCORNER_MAX,
-+        .sleep_disable      = TRUE,
-+        .hmx_min_corner     = HAP_DCVS_EXP_VCORNER_MAX,
-+        .hmx_max_corner     = HAP_DCVS_EXP_VCORNER_MAX,
-+        .hmx_target_corner  = HAP_DCVS_EXP_VCORNER_MAX,
-+        .hmx_perf_mode      = HAP_CLK_PERF_HIGH,
-+    },
-+};
-+
-+#undef HTP_POWER_PROFILE_ENTRY
- AEEResult htp_iface_open(const char * uri, remote_handle64 * handle) {
-     (void) uri;
-     struct htp_handle * h = calloc(1, sizeof(*h));
-@@ -128,6 +192,115 @@ AEEResult htp_iface_open(const char * uri, remote_handle64 * handle) {
-         return AEE_ENOMEMORY;
-     }
+ #undef HTP_POWER_PROFILE_ENTRY
  
-+    // v69: power setup moved here from htp_iface_start, restoring the
-+    // pre-#24954 ordering (power before queue import / VTCM alloc / DMA
-+    // queue setup). The hypothesis is the DSP needs power and clocks stable
-+    // before VTCM is allocated and the DMA queues are laid out. Uses the
-+    // BURST profile (HTP_POWER_MODE_BURST), which is the default
-+    // opt_power_mode in ggml-hexagon.cpp and the profile the v67/v68 logs
-+    // show in use (power-mode 7). The host still passes power_mode to
-+    // htp_iface_start, but it is ignored for now (retained for ABI).
-+    // HAP_power_set context: the parent passed the ctx; here there is no
-+    // ctx yet (it lives in the unified block created in start), so the
-+    // handle h is passed instead.
-+    int err;
-+    const struct htp_power_profile * pwr = &htp_power_profiles[HTP_POWER_MODE_BURST];
-+    FARF(ALWAYS, "power-mode %u : dcvs-enable %d bus[%u,%u,%u] core[%u,%u,%u] sleep-disable %d hmx[%u,%u,%u]",
-+         (unsigned) HTP_POWER_MODE_BURST, (int) pwr->dcvs_enable,
-+         (unsigned) pwr->bus_min_corner, (unsigned) pwr->bus_max_corner, (unsigned) pwr->bus_target_corner,
-+         (unsigned) pwr->core_min_corner, (unsigned) pwr->core_max_corner, (unsigned) pwr->core_target_corner,
-+         (int) pwr->sleep_disable,
-+         (unsigned) pwr->hmx_min_corner, (unsigned) pwr->hmx_max_corner, (unsigned) pwr->hmx_target_corner);
-+
-+    HAP_setFARFRuntimeLoggingParams(0xffff, NULL, 0);
-+
-+    // Set client class
-+    {
-+        HAP_power_request_t request;
-+        memset(&request, 0, sizeof(HAP_power_request_t));
-+        request.type    = HAP_power_set_apptype;
-+        request.apptype = HAP_POWER_COMPUTE_CLIENT_CLASS;
-+
-+        if ((err = HAP_power_set((void *) h, &request)) != 0) {
-+            free(h);
-+            return err;
-+        }
-+    }
-+
-+    // DCVS setup
-+    {
-+        HAP_power_request_t request;
-+        memset(&request, 0, sizeof(request));
-+
-+        request.type                              = HAP_power_set_DCVS_v3;
-+        request.dcvs_v3.set_dcvs_enable           = TRUE;
-+        request.dcvs_v3.dcvs_enable               = pwr->dcvs_enable;
-+        request.dcvs_v3.set_bus_params            = TRUE;
-+        request.dcvs_v3.bus_params.min_corner     = pwr->bus_min_corner;
-+        request.dcvs_v3.bus_params.max_corner     = pwr->bus_max_corner;
-+        request.dcvs_v3.bus_params.target_corner  = pwr->bus_target_corner;
-+        request.dcvs_v3.set_core_params           = TRUE;
-+        request.dcvs_v3.core_params.min_corner    = pwr->core_min_corner;
-+        request.dcvs_v3.core_params.max_corner    = pwr->core_max_corner;
-+        request.dcvs_v3.core_params.target_corner = pwr->core_target_corner;
-+        request.dcvs_v3.set_sleep_disable         = TRUE;
-+        request.dcvs_v3.sleep_disable             = pwr->sleep_disable;
-+
-+#if (__HEXAGON_ARCH__ >= 79)
-+        HAP_set_dcvs_v3_protected_bus_corners(&request, 1);
-+#endif
-+        if ((err = HAP_power_set((void *) h, &request)) != 0) {
-+            free(h);
-+            return err;
-+        }
-+
-+        memset(&request, 0, sizeof(request));
-+        request.type         = HAP_power_set_HVX;
-+        request.hvx.power_up = TRUE;
-+        if ((err = HAP_power_set((void *) h, &request)) != 0) {
-+            free(h);
-+            return err;
-+        }
-+    }
-+
-+#if __HVX_ARCH__ >= 75
-+    {
-+        // Power on HMX and set HMX clock
-+        HAP_power_request_t request;
-+        memset(&request, 0, sizeof(HAP_power_request_t));
-+        request.type = HAP_power_set_HMX_v2;
-+        request.hmx_v2.set_power     = TRUE;
-+        request.hmx_v2.power_up      = TRUE;
-+        request.hmx_v2.set_clock     = TRUE;
-+        request.hmx_v2.target_corner = pwr->hmx_target_corner;
-+        request.hmx_v2.min_corner    = pwr->hmx_min_corner;
-+        request.hmx_v2.max_corner    = pwr->hmx_max_corner;
-+        request.hmx_v2.perf_mode     = pwr->hmx_perf_mode;
-+        FARF(ALWAYS, "Setting HMX clock\n");
-+        err = HAP_power_set((void *) h, &request);
-+        if (err != AEE_SUCCESS) {
-+            FARF(ERROR, "ggml-hex: error setting HMX clock.");
-+            free(h);
-+            return err;
-+        }
-+    }
-+#else
-+    {
-+        // Power on HMX
-+        HAP_power_request_t request;
-+        memset(&request, 0, sizeof(HAP_power_request_t));
-+        request.type         = HAP_power_set_HMX;
-+        request.hmx.power_up = TRUE;
-+        FARF(ALWAYS, "Powering HMX on\n");
-+        err = HAP_power_set((void *) h, &request);
-+        if (err != AEE_SUCCESS) {
-+            FARF(ERROR, "ggml-hex: error powering on HMX.");
-+            free(h);
-+            return err;
-+        }
-+    }
-+#endif
-+
-     *handle = (remote_handle64) h;
-     return AEE_SUCCESS;
- }
-@@ -378,69 +551,246 @@ static void htp_error_callback(dspqueue_t queue, int error, void * context);
- // Non-BURST modes leave DCVS enabled and keep the HTP awake.
- // BURST pins all corners to MAX and disables DCVS.
- // Corner constants are from HAP_power.h (HAP_dcvs_voltage_corner_t / HAP_dcvs_exp_vcorner_t).
--struct htp_power_profile {
--    boolean  dcvs_enable;
--    uint32_t bus_min_corner;
--    uint32_t bus_max_corner;
--    uint32_t bus_target_corner;
--    uint32_t core_min_corner;
--    uint32_t core_max_corner;
--    uint32_t core_target_corner;
--    boolean  sleep_disable;
--    uint32_t hmx_min_corner;    // only used when __HVX_ARCH__ >= 75
--    uint32_t hmx_max_corner;
--    uint32_t hmx_target_corner;
--    uint32_t hmx_perf_mode;
--};
- 
--#define HTP_POWER_PROFILE_ENTRY(min_c, max_c, hmx_c) \
--    { \
--        .dcvs_enable        = TRUE, \
--        .bus_min_corner     = (min_c), \
--        .bus_max_corner     = (max_c), \
--        .bus_target_corner  = (max_c), \
--        .core_min_corner    = (min_c), \
--        .core_max_corner    = (max_c), \
--        .core_target_corner = (max_c), \
--        .sleep_disable      = TRUE, \
--        .hmx_min_corner     = (hmx_c), \
--        .hmx_max_corner     = (hmx_c), \
--        .hmx_target_corner  = (hmx_c), \
--        .hmx_perf_mode      = HAP_CLK_PERF_HIGH, \
 +// Per-thread DMA engine lifecycle (v42). dmpause()/dmstart()/dmlink() act on
 +// the CALLING thread's DMA engine, so init and close must run on each worker
 +// thread itself — the dmpause in dma_queue_init runs on the main thread (before
@@ -7116,40 +6838,10 @@ index 712e898..c3466cd 100644
 +        if (++spin == 10000000u) {
 +            break;
 +        }
-     }
++    }
 +    return tdesc->done != 0;
 +}
- 
--static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] = {
--    [HTP_POWER_MODE_LOW_POWER_SAVER] =
--        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_SVS2, HAP_DCVS_VCORNER_SVS2, HAP_DCVS_EXP_VCORNER_MIN_SVS),
--    [HTP_POWER_MODE_POWER_SAVER] =
--        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_SVS, HAP_DCVS_VCORNER_SVS_PLUS, HAP_DCVS_EXP_VCORNER_SVS),
--    [HTP_POWER_MODE_HIGH_POWER_SAVER] =
--        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_SVS_PLUS, HAP_DCVS_VCORNER_NOM, HAP_DCVS_EXP_VCORNER_SVS_L2),
--    [HTP_POWER_MODE_LOW_BALANCED] =
--        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_NOM, HAP_DCVS_VCORNER_NOM_PLUS, HAP_DCVS_EXP_VCORNER_NOM),
--    [HTP_POWER_MODE_BALANCED] =
--        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_NOM_PLUS, HAP_DCVS_VCORNER_TURBO, HAP_DCVS_EXP_VCORNER_NOM_L1),
--    [HTP_POWER_MODE_HIGH_PERFORMANCE] =
--        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_TURBO, HAP_DCVS_VCORNER_TURBO_PLUS, HAP_DCVS_EXP_VCORNER_TUR_L2),
--    [HTP_POWER_MODE_SUSTAINED_HIGH_PERFORMANCE] =
--        HTP_POWER_PROFILE_ENTRY(HAP_DCVS_VCORNER_NOM_PLUS, HAP_DCVS_VCORNER_TURBO_PLUS, HAP_DCVS_EXP_VCORNER_TUR_L2),
--    [HTP_POWER_MODE_BURST] = {
--        .dcvs_enable        = FALSE,
--        .bus_min_corner     = HAP_DCVS_VCORNER_MAX,
--        .bus_max_corner     = HAP_DCVS_VCORNER_MAX,
--        .bus_target_corner  = HAP_DCVS_VCORNER_MAX,
--        .core_min_corner    = HAP_DCVS_VCORNER_MAX,
--        .core_max_corner    = HAP_DCVS_VCORNER_MAX,
--        .core_target_corner = HAP_DCVS_VCORNER_MAX,
--        .sleep_disable      = TRUE,
--        .hmx_min_corner     = HAP_DCVS_EXP_VCORNER_MAX,
--        .hmx_max_corner     = HAP_DCVS_EXP_VCORNER_MAX,
--        .hmx_target_corner  = HAP_DCVS_EXP_VCORNER_MAX,
--        .hmx_perf_mode      = HAP_CLK_PERF_HIGH,
--    },
--};
++
 +static void dma_engine_init_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
 +    (void) n;
 +    // v43: only the real worker threads (i >= 1) pause their engine. i == 0
@@ -7310,8 +7002,7 @@ index 712e898..c3466cd 100644
 +            // before, but the FAIL line proves the engine cannot complete
 +            // even a trivial DDR->DDR transfer.
 +        }
- 
--#undef HTP_POWER_PROFILE_ENTRY
++
 +        // v68: the VTCM self-test legs (v62 read-back, v60 round-trip) are
 +        // REMOVED, not just disabled. v67 proved they wedge the engine:
 +        // both FAIL (done=0, eng=1) and leave a stuck descriptor with the
@@ -7333,147 +7024,11 @@ index 712e898..c3466cd 100644
 +    }
 +    (void) dmpause(); // stop this thread's DMA engine
 +}
- 
++
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
-@@ -448,17 +798,12 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
-         return AEE_EBADPARM;
-     }
- 
--    if (power_mode >= HTP_POWER_MODE_COUNT) {
--        FARF(ERROR, "invalid power-mode %u, falling back to burst", (unsigned) power_mode);
--        power_mode = HTP_POWER_MODE_BURST;
--    }
--    const struct htp_power_profile * pwr = &htp_power_profiles[power_mode];
--    FARF(ALWAYS, "power-mode %u : dcvs-enable %d bus[%u,%u,%u] core[%u,%u,%u] sleep-disable %d hmx[%u,%u,%u]",
--         (unsigned) power_mode, (int) pwr->dcvs_enable,
--         (unsigned) pwr->bus_min_corner, (unsigned) pwr->bus_max_corner, (unsigned) pwr->bus_target_corner,
--         (unsigned) pwr->core_min_corner, (unsigned) pwr->core_max_corner, (unsigned) pwr->core_target_corner,
--         (int) pwr->sleep_disable,
--         (unsigned) pwr->hmx_min_corner, (unsigned) pwr->hmx_max_corner, (unsigned) pwr->hmx_target_corner);
-+    // v69: power setup moved to htp_iface_open (restoring the pre-#24954
-+    // ordering: power before queue import / VTCM alloc / DMA queue setup).
-+    // power_mode is retained in the signature for ABI compatibility with
-+    // the host, which still passes it; it is ignored for now. open uses
-+    // the BURST profile (the default opt_power_mode).
-+    (void) power_mode;
- 
-     if (h->ctx) {
-         FARF(ERROR, "Queue already open");
-@@ -574,95 +919,6 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
-         return AEE_ENOMEMORY;
-     }
- 
--    HAP_setFARFRuntimeLoggingParams(0xffff, NULL, 0);
--
--    // Set client class
--    {
--        HAP_power_request_t request;
--        memset(&request, 0, sizeof(HAP_power_request_t));
--        request.type    = HAP_power_set_apptype;
--        request.apptype = HAP_POWER_COMPUTE_CLIENT_CLASS;
--
--        if ((err = HAP_power_set((void *) ctx, &request)) != 0) {
--            htp_iface_stop(handle);
--            return err;
--        }
--    }
--
--    // DCVS setup
--    {
--        HAP_power_request_t request;
--        memset(&request, 0, sizeof(request));
--
--        request.type                              = HAP_power_set_DCVS_v3;
--        request.dcvs_v3.set_dcvs_enable           = TRUE;
--        request.dcvs_v3.dcvs_enable               = pwr->dcvs_enable;
--        request.dcvs_v3.set_bus_params            = TRUE;
--        request.dcvs_v3.bus_params.min_corner     = pwr->bus_min_corner;
--        request.dcvs_v3.bus_params.max_corner     = pwr->bus_max_corner;
--        request.dcvs_v3.bus_params.target_corner  = pwr->bus_target_corner;
--        request.dcvs_v3.set_core_params           = TRUE;
--        request.dcvs_v3.core_params.min_corner    = pwr->core_min_corner;
--        request.dcvs_v3.core_params.max_corner    = pwr->core_max_corner;
--        request.dcvs_v3.core_params.target_corner = pwr->core_target_corner;
--        request.dcvs_v3.set_sleep_disable         = TRUE;
--        request.dcvs_v3.sleep_disable             = pwr->sleep_disable;
--
--#if (__HEXAGON_ARCH__ >= 79)
--        HAP_set_dcvs_v3_protected_bus_corners(&request, 1);
--#endif
--        if ((err = HAP_power_set((void *) ctx, &request)) != 0) {
--            htp_iface_stop(handle);
--            return err;
--        }
--
--        memset(&request, 0, sizeof(request));
--        request.type         = HAP_power_set_HVX;
--        request.hvx.power_up = TRUE;
--        if ((err = HAP_power_set((void *) ctx, &request)) != 0) {
--            htp_iface_stop(handle);
--            return err;
--        }
--    }
--
--#if __HVX_ARCH__ >= 75
--    {
--        // Power on HMX and set HMX clock
--        HAP_power_request_t request;
--        memset(&request, 0, sizeof(HAP_power_request_t));
--        request.type = HAP_power_set_HMX_v2;
--        request.hmx_v2.set_power     = TRUE;
--        request.hmx_v2.power_up      = TRUE;
--        request.hmx_v2.set_clock     = TRUE;
--        request.hmx_v2.target_corner = pwr->hmx_target_corner;
--        request.hmx_v2.min_corner    = pwr->hmx_min_corner;
--        request.hmx_v2.max_corner    = pwr->hmx_max_corner;
--        request.hmx_v2.perf_mode     = pwr->hmx_perf_mode;
--        FARF(ALWAYS, "Setting HMX clock\n");
--        err = HAP_power_set((void *) ctx, &request);
--        if (err != AEE_SUCCESS) {
--            FARF(ERROR, "ggml-hex: error setting HMX clock.");
--            htp_iface_stop(handle);
--            return err;
--        }
--    }
--#else
--    {
--        // Power on HMX
--        HAP_power_request_t request;
--        memset(&request, 0, sizeof(HAP_power_request_t));
--        request.type         = HAP_power_set_HMX;
--        request.hmx.power_up = TRUE;
--        FARF(ALWAYS, "Powering HMX on\n");
--        err = HAP_power_set((void *) ctx, &request);
--        if (err != AEE_SUCCESS) {
--            FARF(ERROR, "ggml-hex: error powering on HMX.");
--            htp_iface_stop(handle);
--            return err;
--        }
--    }
--#endif
--
-     ctx->n_threads = n_threads;
-     ctx->n_hvx     = n_hvx;
-     ctx->n_hvx_div = init_fastdiv_values(ctx->n_hvx);
-@@ -677,6 +933,16 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
-         dma_ptr_curr += size_dma_q;
-     }
- 
-+#if __HVX_ARCH__ < 73
-+    // v70: hand the VTCM window to every DMA queue so dma_queue_push can
-+    // route VTCM transfers to the memcpy bypass instead of the engine.
-+    // vtcm_alloc ran above, so ctx->vtcm_base/size are the real HAP values.
-+    for (int i = 0; i < ctx->n_threads; i++) {
-+        ctx->dma[i]->vtcm_base = (dma_addr_t) (uintptr_t) ctx->vtcm_base;
-+        ctx->dma[i]->vtcm_size = ctx->vtcm_size;
-+    }
-+#endif
-+
-     ctx->ddr_spad_size = HTP_DDR_SPAD_SIZE;
-     ctx->ddr_spad_base = memalign(128, ctx->ddr_spad_size);
- 
-@@ -685,6 +951,36 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+     if (!h) {
+@@ -685,6 +926,36 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -7510,7 +7065,7 @@ index 712e898..c3466cd 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1038,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1013,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
