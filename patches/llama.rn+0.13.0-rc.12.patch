@@ -6749,10 +6749,10 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..3135a43 100644
+index 712e898..570212a 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -442,6 +442,287 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +442,266 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -6775,7 +6775,7 @@ index 712e898..3135a43 100644
 +static uint8_t dma_selftest_dst[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
 +// v60: second DDR destination for the VTCM round-trip (VTCM -> DDR).
 +static uint8_t dma_selftest_dst2[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
-+// v61: third DDR destination for the VTCM->DDR read-back test.
++// v62: third DDR destination for the VTCM->DDR read-back test.
 +static uint8_t dma_selftest_dst3[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
 +
 +// v60: bounded single 1D transfer on a worker's ring. Captures the slot
@@ -6900,24 +6900,23 @@ index 712e898..3135a43 100644
 +            // even a trivial DDR->DDR transfer.
 +        }
 +
-+        // v61: VTCM->DDR read-back, in isolation from any op. The v60
-+        // round-trip proved a DDR->VTCM transfer stalls in isolation
-+        // (leg1 FAIL, eng=1). This test asks the reverse question: can
-+        // the engine READ VTCM at all? The scalar core writes a distinct
-+        // pattern (0x5A+k) directly into a VTCM scratch via vtcm_base,
-+        // flushes it (so the DMA engine, which reads via AXI and bypasses
-+        // the CPU cache, sees the store), then DMA's VTCM->DDR into a
-+        // third DDR buffer and compares. If the read-back works, the
-+        // engine can read VTCM but not write it — the fault is the VTCM
-+        // write path. If it also stalls, the engine cannot access VTCM
-+        // in either direction. Runs BEFORE the v60 round-trip:
++        // v62: VTCM->DDR read-back, completion only, in isolation from
++        // any op. v61 crashed the DSP: its scalar store to VTCM
++        // (vtcm_scratch2[k] = 0x5A+k) faulted (Fault PC 0x20104AB4,
++        // error 0x7103, work-queue:1) — the scalar core cannot write
++        // VTCM directly via vtcm_base; the ops access VTCM through HVX,
++        // not scalar stores. So v62 does NOT preload VTCM. It DMA's
++        // whatever is in the VTCM scratch (vtcm_size - 512, the 256 bytes
++        // just before the v60 scratch) back to DDR dst3 and checks
++        // completion only. No memcmp (the contents are uninitialised).
++        // done=1 = the engine CAN read VTCM (the fault is the write path);
++        // done=0 = the engine cannot access VTCM in either direction.
++        // The first 16 bytes of dst3 are logged so we can see what came
++        // back (all zeros = VTCM was zero/unwritten; garbage = the read
++        // returned real VTCM contents). Runs BEFORE the v60 round-trip:
 +        // dma_ring_wait_engine_idle spins forever on a stuck descriptor,
-+        // so if the v60 leg 1 failed first it would wedge this test's
-+        // push. The DDR->DDR test pops its descriptor on PASS (done=1),
-+        // so the ring is clean here. Uses a different VTCM scratch
-+        // (vtcm_size - 512, the 256 bytes just before the v60 scratch)
-+        // and a distinct pattern (0x5A+k) so a wrong-region read is
-+        // recognisable.
++        // so if this test fails it wedges the v60 leg-1 push — acceptable,
++        // v60's answer is already known.
 +        {
 +            struct htp_context * sctx = (struct htp_context *) data;
 +            if (sctx && sctx->vtcm_base && sctx->vtcm_size >= 2 * DMA_SELFTEST_SIZE) {
@@ -6925,15 +6924,8 @@ index 712e898..3135a43 100644
 +                uint8_t * tdst3 = dma_selftest_dst3[i];
 +                for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
 +                    tdst3[k] = 0;
-+                    vtcm_scratch2[k] = (uint8_t) (0x5A + k);
 +                }
-+                // Flush the VTCM scratch so the DMA engine (AXI,
-+                // non-coherent) sees the scalar store, not stale VTCM.
-+                for (uintptr_t p = (uintptr_t) vtcm_scratch2; p < (uintptr_t) vtcm_scratch2 + DMA_SELFTEST_SIZE; p += 128) {
-+                    Q6_dccleaninva_A((void *) p);
-+                }
-+                asm volatile ("syncht" ::: "memory");
-+                // VTCM scratch2 -> DDR dst3.
++                // VTCM scratch2 -> DDR dst3. No scalar store to VTCM.
 +                bool done3 = dma_selftest_push_wait(th->dma_q, dma_make_data(tdst3, vtcm_scratch2), DMA_SELFTEST_SIZE);
 +                if (!done3) {
 +                    unsigned int eng = dmpause() & DM0_STATUS_MASK;
@@ -6944,21 +6936,8 @@ index 712e898..3135a43 100644
 +                        Q6_dccleaninva_A((void *) p);
 +                    }
 +                    asm volatile ("syncht" ::: "memory");
-+                    int match = 1;
-+                    int nmatch = 0;
-+                    for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
-+                        uint8_t expect = (uint8_t) (0x5A + k);
-+                        if (tdst3[k] == expect) {
-+                            nmatch++;
-+                        } else {
-+                            match = 0;
-+                        }
-+                    }
-+                    FARF(ALWAYS, "dma-selftest-vtcm-read: thread %u PASS done=1 data %s", th->tid, match ? "match" : "MISMATCH");
-+                    if (!match) {
-+                        FARF(ALWAYS, "dma-selftest-vtcm-read: thread %u MISMATCH detail: %d/%d bytes match dst3[0..15]=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x (expected 0x5A+k: 5a 5b 5c 5d 5e 5f 60 61 62 63 64 65 66 67 68 69)", th->tid, nmatch, DMA_SELFTEST_SIZE,
-+                             tdst3[0], tdst3[1], tdst3[2], tdst3[3], tdst3[4], tdst3[5], tdst3[6], tdst3[7], tdst3[8], tdst3[9], tdst3[10], tdst3[11], tdst3[12], tdst3[13], tdst3[14], tdst3[15]);
-+                    }
++                    FARF(ALWAYS, "dma-selftest-vtcm-read: thread %u PASS done=1 (completion only) dst3[0..15]=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x", th->tid,
++                         tdst3[0], tdst3[1], tdst3[2], tdst3[3], tdst3[4], tdst3[5], tdst3[6], tdst3[7], tdst3[8], tdst3[9], tdst3[10], tdst3[11], tdst3[12], tdst3[13], tdst3[14], tdst3[15]);
 +                }
 +            } else {
 +                FARF(ERROR, "dma-selftest-vtcm-read: thread %u SKIP (no VTCM base/size)", th->tid);
@@ -7040,7 +7019,7 @@ index 712e898..3135a43 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +966,22 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +945,22 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -7063,7 +7042,7 @@ index 712e898..3135a43 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1039,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1018,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
