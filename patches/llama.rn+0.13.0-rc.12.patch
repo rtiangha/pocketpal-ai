@@ -6188,7 +6188,7 @@ index 11d52a9..9849ed5 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..3132d45 100644
+index 28d0611..02d7af6 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6316,22 +6316,27 @@ index 28d0611..3132d45 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -203,12 +277,66 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -203,12 +277,71 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
 +#if __HVX_ARCH__ < 73
-+        /* v36: dstbypass = 0 when the destination is VTCM,
-+         * srcbypass = 1. dmpoll/dmwait were introduced at V68, so
-+         * they should work on this platform — the v16 fault may be
-+         * a missing configuration rather than a broken instruction,
-+         * and the bypass bits are the most likely candidate. With
-+         * dstbypass = 1 the DMA writes bypass the cache, so the
-+         * compute may read stale data (or the engine may not
-+         * complete cleanly). dstbypass = 0 routes the write
-+         * through the cache. v73+ unchanged. */
++        /* v54: dstbypass back to 1 (pristine) for the test. v36 set it to
++         * 0 on the hypothesis that bypassing the cache on a VTCM write
++         * lets the compute read stale data (or stops the engine
++         * completing cleanly). But v53 proved the engine stalls
++         * mid-transfer with dstbypass = 0: eng=1 (RUN) on descriptor 2,
++         * never finishing a 3072-byte DDR->VTCM copy that descriptors 0
++         * and 1 completed. A plausible mechanism is that dstbypass = 0
++         * makes the engine route the VTCM write through the cache, and
++         * it waits on a cache operation for VTCM that never completes
++         * (VTCM is a scratchpad, not normal cached memory). Pristine
++         * 1/1 was never tested with the dmpoll fix + serial dmstart, so
++         * this version tests it. If the transfer completes but the
++         * reply is wrong, the stale-data half of the v36 hypothesis is
++         * real and the fix is cache handling, not bypass. v73+ unchanged. */
 +        desc->src_bypass = 1;
-+        desc->dst_bypass = 0;
++        desc->dst_bypass = 1;
 +#else
          desc->src_bypass = 1;
          desc->dst_bypass = 1;
@@ -6384,7 +6389,7 @@ index 28d0611..3132d45 100644
          r->tail = (dma_descriptor_2d *) desc;
      } else {
          desc->desc_size = 0;
-@@ -227,17 +355,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +360,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6406,18 +6411,18 @@ index 28d0611..3132d45 100644
      desc->reserved1      = 0;
      desc->desc_size      = 1; // 2d mode
 +#if __HVX_ARCH__ < 73
-+    /* v36: dstbypass = 0 when the destination is VTCM,
-+     * srcbypass = 1. See the 1D push — same reasoning. */
-+    desc->src_bypass     = 1;
-+    desc->dst_bypass     = 0;
-+#else
++    /* v54: dstbypass back to 1 (pristine). See the 1D push — v53 proved
++     * the engine stalls mid-transfer with dstbypass = 0 (eng=1). */
      desc->src_bypass     = 1;
      desc->dst_bypass     = 1;
++#else
++    desc->src_bypass     = 1;
++    desc->dst_bypass     = 1;
 +#endif
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +417,34 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +422,34 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6453,7 +6458,7 @@ index 28d0611..3132d45 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -307,11 +475,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +480,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6509,7 +6514,7 @@ index 28d0611..3132d45 100644
          }
      }
  
-@@ -330,6 +537,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +542,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
