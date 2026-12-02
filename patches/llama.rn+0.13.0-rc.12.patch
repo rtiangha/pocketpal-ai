@@ -6749,7 +6749,7 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..d37e8c7 100644
+index 712e898..2e7d30d 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -18,6 +18,7 @@
@@ -6760,7 +6760,7 @@ index 712e898..d37e8c7 100644
  #include <stdatomic.h>
  
  #include "htp-thread.h"
-@@ -442,6 +443,301 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +443,315 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -6785,6 +6785,15 @@ index 712e898..d37e8c7 100644
 +static uint8_t dma_selftest_dst2[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
 +// v62: third DDR destination for the VTCM->DDR read-back test.
 +static uint8_t dma_selftest_dst3[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
++// v65: pre-allocated (single-threaded) malloc'd buffers for the DDR->DDR
++// self-test. v64 malloc'd inside the parallel init task and the DSP's
++// malloc proved not thread-safe: threads 2 and 3 got the SAME dst address
++// (00E1DB00 in run 1, 00E1DC10 in run 2), corrupting their results. These
++// are allocated once in htp_iface_start (single thread) before the init
++// tasks run, so each worker gets its own distinct pair. NULL until
++// allocated; the init task falls back to the static buffers if so.
++static uint8_t * dma_selftest_msrc[DMA_SELFTEST_MAX_THREADS];
++static uint8_t * dma_selftest_mdst[DMA_SELFTEST_MAX_THREADS];
 +
 +// v60: bounded single 1D transfer on a worker's ring. Captures the slot
 +// from ring0->push_idx BEFORE the push (the descriptor lands at
@@ -6860,10 +6869,15 @@ index 712e898..d37e8c7 100644
 +        // uses it as its source). The malloc'd buffers are intentionally
 +        // not freed: if the transfer stalls, the engine may still
 +        // reference them.
-+        uint8_t * tsrc = (uint8_t *) malloc(DMA_SELFTEST_SIZE);
-+        uint8_t * tdst = (uint8_t *) malloc(DMA_SELFTEST_SIZE);
++        // v65: use the pre-allocated malloc'd buffers (allocated once in
++        // htp_iface_start, single thread). v64 malloc'd here, inside the
++        // parallel init task, and two workers got the same dst block.
++        // Fall back to the static buffers if the pre-allocation failed.
++        // The address log below distinguishes the two cases.
++        uint8_t * tsrc = dma_selftest_msrc[i];
++        uint8_t * tdst = dma_selftest_mdst[i];
 +        if (!tsrc || !tdst) {
-+            FARF(ERROR, "dma-selftest: thread %u malloc failed, using static buffers", th->tid);
++            FARF(ERROR, "dma-selftest: thread %u pre-alloc missing, using static buffers", th->tid);
 +            tsrc = dma_selftest_src[i];
 +            tdst = dma_selftest_dst[i];
 +        }
@@ -7062,7 +7076,7 @@ index 712e898..d37e8c7 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +981,22 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +995,36 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -7078,6 +7092,20 @@ index 712e898..d37e8c7 100644
 +    // that hang stalls the session probe in the backend registry, which hides
 +    // the HTP device from getBackendDevicesInfo and leaves Settings on CPU
 +    // with no selector. Wake the workers first, suspend them after.
++    // v65: pre-allocate the DDR->DDR self-test's malloc'd buffers here
++    // (single thread). v64 malloc'd inside the parallel init task and two
++    // workers got the same dst block. Allocate once per slot (guarded by
++    // NULL so a second session reuses them instead of leaking); on
++    // failure the init task falls back to the static buffers.
++    for (int i = 0; i < DMA_SELFTEST_MAX_THREADS; i++) {
++        if (!dma_selftest_msrc[i]) {
++            dma_selftest_msrc[i] = (uint8_t *) malloc(DMA_SELFTEST_SIZE);
++        }
++        if (!dma_selftest_mdst[i]) {
++            dma_selftest_mdst[i] = (uint8_t *) malloc(DMA_SELFTEST_SIZE);
++        }
++    }
++
 +    work_queue_wakeup(ctx->hvx_queue);
 +    work_queue_run(ctx->hvx_queue, dma_engine_init_task, ctx, ctx->n_hvx);
 +    work_queue_suspend(ctx->hvx_queue);
@@ -7085,7 +7113,7 @@ index 712e898..d37e8c7 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1054,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1082,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
