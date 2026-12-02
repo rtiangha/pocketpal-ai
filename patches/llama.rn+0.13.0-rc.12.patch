@@ -6668,10 +6668,10 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..a6b05c6 100644
+index 712e898..34b505c 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -442,6 +442,40 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +442,114 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -6683,6 +6683,16 @@ index 712e898..a6b05c6 100644
 +// dispatched through the work queue so every worker pauses its own engine.
 +// This matches Qualcomm's UserDMA: init() = dmpause + assert IDLE in the
 +// constructor, and the destructor calls init() to stop the engine.
++// v56: DMA engine self-test buffers — one 256-byte src/dst pair per worker
++// slot (indexed by the work-queue slot i). Static (.data) so they live in
++// DDR. The test is DDR->DDR, so it does not touch VTCM and cannot corrupt
++// op data. Each worker uses its own pair, so the parallel init tasks do
++// not race.
++#define DMA_SELFTEST_SIZE 256
++#define DMA_SELFTEST_MAX_THREADS 8
++static uint8_t dma_selftest_src[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
++static uint8_t dma_selftest_dst[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
++
 +static void dma_engine_init_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
 +    (void) n; (void) data;
 +    // v43: only the real worker threads (i >= 1) pause their engine. i == 0
@@ -6696,6 +6706,70 @@ index 712e898..a6b05c6 100644
 +    unsigned int status = dmpause() & DM0_STATUS_MASK;
 +    if (status != DM0_STATUS_IDLE) {
 +        FARF(ERROR, "dma-engine: thread %u engine status %u (not IDLE)", th->tid, status);
++    }
++
++    // v56: DMA engine self-test. Correction to the v51-v55 reading: the
++    // "descriptors 0 and 1 completed" conclusion was wrong. In op_unary's
++    // prefetch loop each iteration pushes a dst writeback with nrows=0
++    // (a dummy: done=1 immediately, no engine) and a src0 load (real).
++    // So the hang at push=3 pop=0 is on the FIRST real transfer (slot 1),
++    // not the third — the engine has never completed a real transfer on
++    // v68 in serial mode (and the same re-reading applies to the v47-v50
++    // pop=1 hang: slot 0 is a dummy, slot 1 is the first real transfer).
++    // Bypass is fully ruled out (dst 0/1, src 1/0 all stall at eng=1).
++    // This test asks the one question that decides the next step: can
++    // this worker's engine complete ANY transfer? A trivial 256-byte
++    // DDR->DDR copy with a known pattern, on the worker's own ring,
++    // before any op runs. If it FAILS, the engine/configuration is
++    // fundamentally unable to complete a transfer on v68, and the fix
++    // is in engine setup (not the descriptor, bypass, or start order).
++    // If it PASSES, the engine works for DDR->DDR and the problem is
++    // VTCM-specific (or op-specific). Bounded wait — it must never hang
++    // the init if the engine is broken.
++    if (i < DMA_SELFTEST_MAX_THREADS && th->dma_q) {
++        uint8_t * tsrc = dma_selftest_src[i];
++        uint8_t * tdst = dma_selftest_dst[i];
++        for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++            tsrc[k] = (uint8_t) (0xA5 + k);
++            tdst[k] = 0;
++        }
++        // Flush src to DDR so the engine (non-coherent AXI) reads the
++        // pattern, not a stale cache line. 128-byte cache lines.
++        for (uintptr_t p = (uintptr_t) tsrc; p < (uintptr_t) tsrc + DMA_SELFTEST_SIZE; p += 128) {
++            Q6_dccleaninva_A((void *) p);
++        }
++        asm volatile ("syncht" ::: "memory");
++        // Push a 1D DDR->DDR transfer. The ring is fresh, so the push's
++        // idle-wait returns at once and dmstart runs.
++        dma_queue_push(th->dma_q, dma_make_data(tdst, tsrc),
++                       DMA_SELFTEST_SIZE, DMA_SELFTEST_SIZE, DMA_SELFTEST_SIZE, 1);
++        // Bounded wait for done — do NOT use dma_queue_pop here, it spins
++        // forever. Read the descriptor's done bit directly (slot 0).
++        dma_descriptor_1d * tdesc = (dma_descriptor_1d *) &th->dma_q->ring0->desc[0];
++        unsigned int spin = 0;
++        while (!tdesc->done) {
++            Q6_dccleaninva_A((void *) tdesc);
++            asm volatile ("syncht" ::: "memory");
++            if (++spin == 10000000u) {
++                break;
++            }
++        }
++        if (tdesc->done) {
++            // Invalidate dst so the CPU re-reads it from DDR, then compare.
++            for (uintptr_t p = (uintptr_t) tdst; p < (uintptr_t) tdst + DMA_SELFTEST_SIZE; p += 128) {
++                Q6_dccleaninva_A((void *) p);
++            }
++            asm volatile ("syncht" ::: "memory");
++            int match = (memcmp(tdst, tsrc, DMA_SELFTEST_SIZE) == 0);
++            FARF(ALWAYS, "dma-selftest: thread %u PASS done=1 data %s", th->tid, match ? "match" : "MISMATCH");
++            dma_queue_pop(th->dma_q); // clean the ring for the ops
++        } else {
++            unsigned int eng = dmpause() & DM0_STATUS_MASK;
++            FARF(ERROR, "dma-selftest: thread %u FAIL done=0 after 10M spins eng=%u", th->tid, eng);
++            // Leave the stuck descriptor in the ring. The op will hang as
++            // before, but the FAIL line proves the engine cannot complete
++            // even a trivial DDR->DDR transfer.
++        }
 +    }
 +}
 +
@@ -6712,7 +6786,7 @@ index 712e898..a6b05c6 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +719,22 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +793,22 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -6735,7 +6809,7 @@ index 712e898..a6b05c6 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +792,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +866,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
