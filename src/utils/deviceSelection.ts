@@ -44,6 +44,13 @@ export async function getAvailableDevices(): Promise<
 > {
   try {
     const devices = await getBackendDevicesInfo();
+    // TEMPORARY DIAGNOSTIC (device-debug): log the raw native device list.
+    // Remove before merging; this is only to see what the native call
+    // actually returns on the S21.
+    console.log(
+      '[device-debug] getBackendDevicesInfo returned:',
+      JSON.stringify(devices),
+    );
     return devices || [];
   } catch (error) {
     console.warn('Failed to get backend devices info:', error);
@@ -249,6 +256,17 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
   const gpuDev = devices.find(d => d.type === 'gpu' || isVulkanGpu(d));
   const vulkanLoaded = gpuDev?.deviceName?.startsWith('Vulkan') ?? false;
 
+  // TEMPORARY DIAGNOSTIC (device-debug): log what the JS side derived from
+  // the native list. Remove before merging.
+  console.log(
+    '[device-debug] getDeviceOptions devices:',
+    JSON.stringify(devices),
+    'hexagonDevice:',
+    hexagonDevice?.deviceName ?? null,
+    'vulkanLoaded:',
+    vulkanLoaded,
+  );
+
   // Option 1: CPU (always available, recommended for reliability)
   // CPU supports all flash attention types
   options.push({
@@ -377,6 +395,13 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
       requiresRestart: true,
     });
   }
+
+  // TEMPORARY DIAGNOSTIC (device-debug): log the final option ids.
+  // Remove before merging.
+  console.log(
+    '[device-debug] getDeviceOptions final ids:',
+    options.map(o => o.id).join(','),
+  );
 
   return options;
 }
