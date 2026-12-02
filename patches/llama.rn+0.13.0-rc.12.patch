@@ -2195,7 +2195,7 @@ index 2234853..f3205fe 100644
      void startGenerationTiming();
      void updateGenerationTiming();
 diff --git a/node_modules/llama.rn/cpp/rn-llama.cpp b/node_modules/llama.rn/cpp/rn-llama.cpp
-index 24b402e..0d4b2a6 100644
+index 24b402e..61e0180 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.cpp
 +++ b/node_modules/llama.rn/cpp/rn-llama.cpp
 @@ -170,6 +170,28 @@ void install_ggml_abort_handler() {
@@ -2241,7 +2241,23 @@ index 24b402e..0d4b2a6 100644
      // Disable parallel mode first (cleans up slot_manager)
      disableParallelMode();
  
-@@ -620,6 +649,7 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -582,6 +611,15 @@ bool llama_rn_context::loadModel(common_params &params_)
+     draft_model.reset();
+     params = params_;
+ 
++    // v57: log the model path at load start so every run is self-identifying
++    // in logcat. loadModel previously only printed the path on failure
++    // ("unable to load model"), so a hang during load left no record of
++    // which model was being loaded — and a model-load error could not be
++    // attributed to the right file when several models are in play. This
++    // prints before common_init_from_params, so it appears even if the
++    // load hangs or fails inside it. Tag is RNLlama (LOG_INFO).
++    LOG_INFO("Loading model: %s", params_.model.path.c_str());
++
+     // common_init_from_params() now creates its threadpools directly, so CPU
+     // defaults must be resolved just as the upstream CLI parser resolves them.
+     // In particular, n_threads_batch=-1 means "inherit n_threads"; passing -1
+@@ -620,6 +658,7 @@ bool llama_rn_context::loadModel(common_params &params_)
              if (llama_vocab_is_eog(vocab, t)) eog_tokens.push_back(t);
          }
      }
@@ -2249,7 +2265,7 @@ index 24b402e..0d4b2a6 100644
  
      // Load the draft model for embedded MTP drafts and for classic standalone draft models
      // (draft-simple) alike. Gating this on MTP alone silently disabled speculation for
-@@ -772,7 +802,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
+@@ -772,7 +811,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
          cparams.ctx_other = ctx;
      }
  
