@@ -75,6 +75,11 @@ class MainApplication : Application(), ReactApplication {
     // sees them.
     Os.setenv("GGML_HEXAGON_NHMX", "0", true)
     Os.setenv("GGML_HEXAGON_MM_SELECT", "1", true)
+    // Upstream #1125: Hexagon host buffers off, so models load on
+    // Snapdragon 8 Gen 2. The S21 does not need it (it loads with host
+    // buffers on), but the fork tried HOSTBUF=0 in v84 and it changed
+    // nothing for the v68 hang — it only removed the host-buffer address.
+    Os.setenv("GGML_HEXAGON_HOSTBUF", "0", true)
     SoLoader.init(this, OpenSourceMergedSoMapping)
     // Needs SoLoader (it loads libappmodules.so, which holds the JNI shim), so it
     // runs after init. llama.rn only loads its OpenCL backend later, from JS.
