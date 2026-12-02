@@ -6188,7 +6188,7 @@ index 11d52a9..9849ed5 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..27ca276 100644
+index 28d0611..3132d45 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6213,6 +6213,17 @@ index 28d0611..27ca276 100644
      struct htp_thread_trace * trace;
  };
  
+@@ -153,8 +161,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
+ // TODO: technically we don't need these and could use Q6_dmstart/wait/etc instead
+ // but those do not seem to always compiler properly.
+ static inline void dmstart(void * next) {
+-    asm volatile(" release(%0):at" : : "r"(next));
+-    asm volatile(" dmstart(%0)" : : "r"(next));
++    asm volatile(" release(%0):at" : : "r"(next) : "memory");
++    asm volatile(" dmstart(%0)" : : "r"(next) : "memory");
+ }
+ 
+ static inline void dmlink(void * cur, void * next) {
 @@ -174,6 +182,12 @@ static inline unsigned int dmwait(void) {
      return ret;
  }
@@ -6226,7 +6237,7 @@ index 28d0611..27ca276 100644
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +196,66 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +196,76 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
@@ -6261,8 +6272,18 @@ index 28d0611..27ca276 100644
 +                asm volatile ("syncht" : : : "memory");
 +                if (++spin_iters == 10000000u) {
 +                    const volatile uint32_t * raw = (const volatile uint32_t *) d;
-+                    FARF(ERROR, "dma-push-wait-timeout: ring push=%u pop=%u desc %x %x %x %x %x %x %x %x",
-+                        r->push_idx, r->pop_idx,
++                    // v53: also report the engine status at the hang, so the
++                    // next step is decided by fact, not guess. dmpause()
++                    // returns DM0 bits[1:0]: IDLE=0 means the engine never
++                    // started this descriptor (dmstart ignored); RUN=1 means
++                    // it is still running it (stuck/slow, not a start
++                    // failure); ERROR=2 means the descriptor faulted it.
++                    // (Calling dmpause here pauses the engine, but after 10M
++                    // spins with no completion the transfer is already
++                    // stuck, so the diagnostic value outweighs that.)
++                    unsigned int eng_st = dmpause() & DM0_STATUS_MASK;
++                    FARF(ERROR, "dma-push-wait-timeout: ring push=%u pop=%u eng=%u desc %x %x %x %x %x %x %x %x",
++                        r->push_idx, r->pop_idx, eng_st,
 +                        raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]);
 +                }
 +            }
@@ -6295,7 +6316,7 @@ index 28d0611..27ca276 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -203,12 +267,66 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -203,12 +277,66 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
@@ -6363,7 +6384,7 @@ index 28d0611..27ca276 100644
          r->tail = (dma_descriptor_2d *) desc;
      } else {
          desc->desc_size = 0;
-@@ -227,17 +345,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +355,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6396,7 +6417,7 @@ index 28d0611..27ca276 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +407,34 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +417,34 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6432,7 +6453,7 @@ index 28d0611..27ca276 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -307,11 +465,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +475,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6488,7 +6509,7 @@ index 28d0611..27ca276 100644
          }
      }
  
-@@ -330,6 +527,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +537,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
