@@ -6749,10 +6749,10 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..570212a 100644
+index 712e898..9d8a34d 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -442,6 +442,266 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +442,280 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -6844,11 +6844,24 @@ index 712e898..570212a 100644
 +            tsrc[k] = (uint8_t) (0xA5 + k);
 +            tdst[k] = 0;
 +        }
-+        // Flush src to DDR so the engine (non-coherent AXI) reads the
-+        // pattern, not a stale cache line. 128-byte cache lines.
-+        for (uintptr_t p = (uintptr_t) tsrc; p < (uintptr_t) tsrc + DMA_SELFTEST_SIZE; p += 128) {
-+            Q6_dccleaninva_A((void *) p);
-+        }
++        // v63: flush src to DDR with the QURT cache API instead of the
++        // raw Q6_dccleaninva_A intrinsic. The engine reports done=1 for
++        // DDR->DDR but moves no bytes (dst all zeros), and the reference
++        // (UserDMA) relies on plain malloc'd DDR buffers working — so the
++        // question is whether the pattern is actually reaching DDR before
++        // the engine reads it. TVM does explicit qurt_mem_cache_clean
++        // around DMA when bypass is set, and ggml's own htp-dcache.c /
++        // main.c already use qurt_mem_cache_clean (FLUSH_INVALIDATE_ALL)
++        // for cache maintenance — but the self-tests used the raw
++        // intrinsic, which may not push the lines all the way to DDR on
++        // v68. If DDR->DDR starts matching with the QURT flush, the
++        // intrinsic flush was the gap (and the same gap would affect the
++        // op's weight reads). The dst invalidate below is switched the
++        // same way, so a stale CPU cache line cannot mask a correct
++        // engine write either. Single variable: only this test's data
++        // cache maintenance changes; descriptor flushes and the v60/v62
++        // tests are untouched.
++        qurt_mem_cache_clean((qurt_addr_t) tsrc, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
 +        asm volatile ("syncht" ::: "memory");
 +        // Push a 1D DDR->DDR transfer. The ring is fresh, so the push's
 +        // idle-wait returns at once and dmstart runs.
@@ -6866,10 +6879,11 @@ index 712e898..570212a 100644
 +            }
 +        }
 +        if (tdesc->done) {
-+            // Invalidate dst so the CPU re-reads it from DDR, then compare.
-+            for (uintptr_t p = (uintptr_t) tdst; p < (uintptr_t) tdst + DMA_SELFTEST_SIZE; p += 128) {
-+                Q6_dccleaninva_A((void *) p);
-+            }
++            // v63: invalidate dst with the QURT cache API (see the src
++            // flush above) so the CPU re-reads it from DDR instead of a
++            // stale cached zero line, which would mask a correct engine
++            // write.
++            qurt_mem_cache_clean((qurt_addr_t) tdst, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
 +            asm volatile ("syncht" ::: "memory");
 +            int match = (memcmp(tdst, tsrc, DMA_SELFTEST_SIZE) == 0);
 +            FARF(ALWAYS, "dma-selftest: thread %u PASS done=1 data %s", th->tid, match ? "match" : "MISMATCH");
@@ -7019,7 +7033,7 @@ index 712e898..570212a 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +945,22 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +959,22 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -7042,7 +7056,7 @@ index 712e898..570212a 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1018,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1032,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
