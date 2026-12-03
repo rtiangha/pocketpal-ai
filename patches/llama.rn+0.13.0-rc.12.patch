@@ -6270,7 +6270,7 @@ index 11d52a9..85cfc54 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..3ba6e0b 100644
+index 28d0611..9d1f1df 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6315,7 +6315,7 @@ index 28d0611..3ba6e0b 100644
  }
  
  static inline void dmlink(void * cur, void * next) {
-@@ -174,6 +191,41 @@ static inline unsigned int dmwait(void) {
+@@ -174,6 +191,23 @@ static inline unsigned int dmwait(void) {
      return ret;
  }
  
@@ -6336,28 +6336,10 @@ index 28d0611..3ba6e0b 100644
 +    asm volatile(" dmresume(%0)" : : "r"(dm0));
 +}
 +
-+// v80 (dmtlbsynch): sync the DMA engine's TLB before a VTCM transfer.
-+// Mirrors TVM (hexagon_user_dma_instructions.h, final version at
-+// eb2a8f7b) and the UserDMA reference (UserDMAInstructions.h) —
-+// byte-for-byte identical in both. Both define it but NEVER call it
-+// (zero call sites in TVM's hexagon_user_dma.cc at eb2a8f7b and
-+// 6dece184, zero in the reference), so it may fault like dmcfgrd did
-+// in v79. Unlike dmcfgrd it is a control/sync instruction (like
-+// dmpause/dmresume, which work on v68), not a config-register read.
-+// The HVX PRM §3.2 says VTCM needs normal virtual-to-physical
-+// translation — the hypothesis is the engine's TLB lacks (or has a
-+// stale) mapping for the VTCM virtual address. Returns the DM0 value,
-+// same pattern as dmpause.
-+static inline unsigned int dmtlbsynch(void) {
-+    unsigned int dm0 = 0;
-+    asm volatile(" %0 = dmtlbsynch" : "=r"(dm0));
-+    return dm0;
-+}
-+
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +234,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +216,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
@@ -6492,7 +6474,7 @@ index 28d0611..3ba6e0b 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -201,17 +369,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -201,17 +351,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (size) {
@@ -6541,7 +6523,7 @@ index 28d0611..3ba6e0b 100644
          desc->done      = 1;
      }
  
-@@ -227,17 +417,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +399,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6577,7 +6559,7 @@ index 28d0611..3ba6e0b 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +482,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +464,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6599,7 +6581,7 @@ index 28d0611..3ba6e0b 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -288,6 +507,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -288,6 +489,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
  
  #if __HVX_ARCH__ < 75
  static inline bool dma_ring_push_single_contig(dma_ring * r, dma_data ddata, size_t size) {
@@ -6620,7 +6602,7 @@ index 28d0611..3ba6e0b 100644
      return dma_ring_push_single_1d(r, ddata, size);
  }
  #else
-@@ -307,11 +540,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +522,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6676,7 +6658,7 @@ index 28d0611..3ba6e0b 100644
          }
      }
  
-@@ -330,6 +602,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +584,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
@@ -6702,7 +6684,7 @@ index 28d0611..3ba6e0b 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-@@ -388,7 +679,15 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
+@@ -388,7 +661,15 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
  
  static inline bool dma_queue_push(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows) {
      if (__builtin_expect(nrows == 0, 0)) {
@@ -6719,7 +6701,7 @@ index 28d0611..3ba6e0b 100644
      }
  
      // 1. Hot path: Contiguous or single-row (80-90% of calls)
-@@ -474,7 +773,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
+@@ -474,7 +755,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
          return dma_queue_push(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, nrows);
      }
  
@@ -6731,7 +6713,7 @@ index 28d0611..3ba6e0b 100644
  }
  
  // Direct mapped cache
-@@ -504,7 +806,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
+@@ -504,7 +788,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
      uint8_t * dst = c->base + (i * c->line_size);
  
      if (c->src[i] == src_addr) {
@@ -6871,10 +6853,10 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..5f3245b 100644
+index 712e898..f11b204 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -18,6 +18,7 @@
+@@ -18,12 +18,14 @@
  #include <qurt_memory.h>
  #include <remote.h>
  #include <string.h>
@@ -6882,7 +6864,14 @@ index 712e898..5f3245b 100644
  #include <stdatomic.h>
  
  #include "htp-thread.h"
-@@ -442,6 +443,525 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+ #include "hex-utils.h"
+ #include "dma-queue.h"
+ #include "hmx-queue.h"
++#include "hvx-base.h"  // v81: conversion self-test uses the fallback intrinsics
+ 
+ #define GGML_COMMON_DECL_C
+ #include "ggml-common.h"
+@@ -442,6 +444,694 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -6998,6 +6987,195 @@ index 712e898..5f3245b 100644
 +    r1->tail = &r1->desc[r1->capacity - 1];
 +}
 +
++// v81: DSP conversion self-test for the four hvx-base.h fallback intrinsics
++// (Q6_Vsf_equals_Vw, Q6_Vw_equals_Vsf, Q6_Vh_equals_Vhf, Q6_Vhf_equals_Vh).
++// These are defined in hvx-base.h for __HVX_ARCH__ < 73 and have NEVER been
++// verified on-device; they are used in 186 call sites including the HVX
++// matmul dequant/scale. This test feeds known values through each intrinsic
++// and logs PASS/FAIL via FARF (tag dma-conv-test:). It uses only HVX vector
++// registers / local memory — no DMA engine, no VTCM — so it is independent
++// of the DMA VTCM failure, and it runs FIRST in dma_engine_init_task
++// (before the DMA legs) so its results are logged even if something later
++// hangs. Do NOT change the intrinsics themselves — this is a test, not a fix.
++// Bit patterns verified by hand before coding: 0x7400 = 16384.0 (the task
++// draft listed 0x7000 for 16384.0, but 0x7000 is 8192.0); 0x7800 = 32768.0;
++// 0xF800 = -32768.0; 0x5640 = 100.0; 0xD640 = -100.0; 0x6800 = 2048.0.
++// fp32 results are compared (and logged) as uint32 bit patterns, not %f,
++// because DSP FARF/printf may not support float formatting.
++
++static inline uint32_t dma_conv_f32_bits(float f) {
++    union { float f; uint32_t u; } fu;
++    fu.f = f;
++    return fu.u;
++}
++
++static void dma_conv_selftest(const htp_thread_t * th) {
++    int npass_total = 0;  // of 6 checks: 4 intrinsics + 2 round-trips
++
++    // --- 1. Q6_Vsf_equals_Vw: int32 -> fp32 ---
++    {
++        static const int32_t in_w[8] = {0, 1, -1, 100, 16777216, 16777217, 2147483647, -2147483648};
++        // expected fp32 bit patterns: 0.0, 1.0, -1.0, 100.0, 2^24, 2^24
++        // (2^24+1 rounds), 2^31 (INT32_MAX rounds), -2^31 (INT32_MIN exact)
++        static const uint32_t exp_bits[8] = {0x00000000u, 0x3f800000u, 0xbf800000u, 0x42c80000u,
++                                             0x4b800000u, 0x4b800000u, 0x4f000000u, 0xcf000000u};
++        int32_t in32[32] __attribute__((aligned(128)));
++        float out32[32] __attribute__((aligned(128)));
++        for (int i = 0; i < 32; i++) { in32[i] = 0; out32[i] = 0.0f; }
++        for (int i = 0; i < 8; i++) in32[i] = in_w[i];
++        HVX_Vector v = Q6_Vsf_equals_Vw(*(HVX_Vector *) in32);
++        *(HVX_Vector *) out32 = v;
++        int npass = 0;
++        for (int i = 0; i < 8; i++) {
++            uint32_t got = dma_conv_f32_bits(out32[i]);
++            if (got == exp_bits[i]) {
++                npass++;
++            } else {
++                FARF(ERROR, "dma-conv-test: thread %u Q6_Vsf_equals_Vw lane %d in=%d exp=0x%08x got=0x%08x",
++                     th->tid, i, in_w[i], exp_bits[i], got);
++            }
++        }
++        if (npass == 8) npass_total++;
++        FARF(ALWAYS, "dma-conv-test: thread %u Q6_Vsf_equals_Vw %d/8 %s",
++             th->tid, npass, npass == 8 ? "PASS" : "FAIL");
++    }
++
++    // --- 2. Q6_Vw_equals_Vsf: fp32 -> int32 (truncate toward zero) ---
++    {
++        static const float in_f[8] = {0.0f, 1.0f, -1.0f, 1.5f, -1.5f, 100.9f, -100.9f, 12345.678f};
++        static const int32_t exp_w[8] = {0, 1, -1, 1, -1, 100, -100, 12345};
++        float in32[32] __attribute__((aligned(128)));
++        int32_t out32[32] __attribute__((aligned(128)));
++        for (int i = 0; i < 32; i++) { in32[i] = 0.0f; out32[i] = 0; }
++        for (int i = 0; i < 8; i++) in32[i] = in_f[i];
++        HVX_Vector v = Q6_Vw_equals_Vsf(*(HVX_Vector *) in32);
++        *(HVX_Vector *) out32 = v;
++        int npass = 0;
++        for (int i = 0; i < 8; i++) {
++            if (out32[i] == exp_w[i]) {
++                npass++;
++            } else {
++                FARF(ERROR, "dma-conv-test: thread %u Q6_Vw_equals_Vsf lane %d in=0x%08x exp=%d got=%d",
++                     th->tid, i, dma_conv_f32_bits(in_f[i]), exp_w[i], out32[i]);
++            }
++        }
++        if (npass == 8) npass_total++;
++        FARF(ALWAYS, "dma-conv-test: thread %u Q6_Vw_equals_Vsf %d/8 %s",
++             th->tid, npass, npass == 8 ? "PASS" : "FAIL");
++    }
++
++    // --- 3. Q6_Vh_equals_Vhf: fp16 -> int16 (truncate toward zero) ---
++    {
++        // fp16 bit patterns: 0.0, 1.0, -1.0, 1.5, -1.5, 100.0, 16384.0, 32768.0
++        static const uint16_t in_h[8] = {0x0000, 0x3c00, 0xbc00, 0x3e00, 0xbe00, 0x5640, 0x7400, 0x7800};
++        // 32768.0 is out of int16 range: expect saturation to 32767 (the
++        // intrinsic uses a saturating pack). If it wraps to -32768 instead,
++        // that is a FAIL and the mismatch line logs the actual value.
++        static const int16_t exp_h[8] = {0, 1, -1, 1, -1, 100, 16384, 32767};
++        uint16_t in64[64] __attribute__((aligned(128)));
++        int16_t out64[64] __attribute__((aligned(128)));
++        for (int i = 0; i < 64; i++) { in64[i] = 0; out64[i] = 0; }
++        for (int i = 0; i < 8; i++) in64[i] = in_h[i];
++        HVX_Vector v = Q6_Vh_equals_Vhf(*(HVX_Vector *) in64);
++        *(HVX_Vector *) out64 = v;
++        int npass = 0;
++        for (int i = 0; i < 8; i++) {
++            if (out64[i] == exp_h[i]) {
++                npass++;
++            } else {
++                FARF(ERROR, "dma-conv-test: thread %u Q6_Vh_equals_Vhf lane %d in=0x%04x exp=%d got=%d",
++                     th->tid, i, in_h[i], exp_h[i], out64[i]);
++            }
++        }
++        if (npass == 8) npass_total++;
++        FARF(ALWAYS, "dma-conv-test: thread %u Q6_Vh_equals_Vhf %d/8 %s",
++             th->tid, npass, npass == 8 ? "PASS" : "FAIL");
++    }
++
++    // --- 4. Q6_Vhf_equals_Vh: int16 -> fp16 ---
++    {
++        static const int16_t in_h[8] = {0, 1, -1, 100, -100, 2048, 32767, -32768};
++        // expected fp16 bit patterns: 0.0, 1.0, -1.0, 100.0, -100.0, 2048.0,
++        // 32768.0 (32767 rounds), -32768.0
++        static const uint16_t exp_h[8] = {0x0000, 0x3c00, 0xbc00, 0x5640, 0xd640, 0x6800, 0x7800, 0xf800};
++        int16_t in64[64] __attribute__((aligned(128)));
++        uint16_t out64[64] __attribute__((aligned(128)));
++        for (int i = 0; i < 64; i++) { in64[i] = 0; out64[i] = 0; }
++        for (int i = 0; i < 8; i++) in64[i] = in_h[i];
++        HVX_Vector v = Q6_Vhf_equals_Vh(*(HVX_Vector *) in64);
++        *(HVX_Vector *) out64 = v;
++        int npass = 0;
++        for (int i = 0; i < 8; i++) {
++            if (out64[i] == exp_h[i]) {
++                npass++;
++            } else {
++                FARF(ERROR, "dma-conv-test: thread %u Q6_Vhf_equals_Vh lane %d in=%d exp=0x%04x got=0x%04x",
++                     th->tid, i, in_h[i], exp_h[i], out64[i]);
++            }
++        }
++        if (npass == 8) npass_total++;
++        FARF(ALWAYS, "dma-conv-test: thread %u Q6_Vhf_equals_Vh %d/8 %s",
++             th->tid, npass, npass == 8 ? "PASS" : "FAIL");
++    }
++
++    // --- Round-trip A: int16 -> fp16 -> int16 (must be identity) ---
++    // Values are exactly representable in fp16, so the round-trip is exact.
++    {
++        static const int16_t in_h[6] = {0, 1, -1, 100, -100, 2048};
++        int16_t in64[64] __attribute__((aligned(128)));
++        uint16_t mid64[64] __attribute__((aligned(128)));
++        int16_t out64[64] __attribute__((aligned(128)));
++        for (int i = 0; i < 64; i++) { in64[i] = 0; mid64[i] = 0; out64[i] = 0; }
++        for (int i = 0; i < 6; i++) in64[i] = in_h[i];
++        HVX_Vector v1 = Q6_Vhf_equals_Vh(*(HVX_Vector *) in64);
++        *(HVX_Vector *) mid64 = v1;
++        HVX_Vector v2 = Q6_Vh_equals_Vhf(*(HVX_Vector *) mid64);
++        *(HVX_Vector *) out64 = v2;
++        int npass = 0;
++        for (int i = 0; i < 6; i++) {
++            if (out64[i] == in_h[i]) {
++                npass++;
++            } else {
++                FARF(ERROR, "dma-conv-test: thread %u roundtrip i16->f16->i16 lane %d in=%d mid=0x%04x got=%d",
++                     th->tid, i, in_h[i], mid64[i], out64[i]);
++            }
++        }
++        if (npass == 6) npass_total++;
++        FARF(ALWAYS, "dma-conv-test: thread %u roundtrip i16->f16->i16 %d/6 %s",
++             th->tid, npass, npass == 6 ? "PASS" : "FAIL");
++    }
++
++    // --- Round-trip B: int32 -> fp32 -> int32 (must be identity) ---
++    // Values are exactly representable in fp32, so the round-trip is exact.
++    {
++        static const int32_t in_w[5] = {0, 1, -1, 100, 16777216};
++        int32_t in32[32] __attribute__((aligned(128)));
++        float mid32[32] __attribute__((aligned(128)));
++        int32_t out32[32] __attribute__((aligned(128)));
++        for (int i = 0; i < 32; i++) { in32[i] = 0; mid32[i] = 0.0f; out32[i] = 0; }
++        for (int i = 0; i < 5; i++) in32[i] = in_w[i];
++        HVX_Vector v1 = Q6_Vsf_equals_Vw(*(HVX_Vector *) in32);
++        *(HVX_Vector *) mid32 = v1;
++        HVX_Vector v2 = Q6_Vw_equals_Vsf(*(HVX_Vector *) mid32);
++        *(HVX_Vector *) out32 = v2;
++        int npass = 0;
++        for (int i = 0; i < 5; i++) {
++            if (out32[i] == in_w[i]) {
++                npass++;
++            } else {
++                FARF(ERROR, "dma-conv-test: thread %u roundtrip i32->f32->i32 lane %d in=%d mid=0x%08x got=%d",
++                     th->tid, i, in_w[i], dma_conv_f32_bits(mid32[i]), out32[i]);
++            }
++        }
++        if (npass == 5) npass_total++;
++        FARF(ALWAYS, "dma-conv-test: thread %u roundtrip i32->f32->i32 %d/5 %s",
++             th->tid, npass, npass == 5 ? "PASS" : "FAIL");
++    }
++
++    FARF(ALWAYS, "dma-conv-test: thread %u OVERALL %d/6 %s",
++         th->tid, npass_total, npass_total == 6 ? "PASS" : "FAIL");
++}
++
 +static void dma_engine_init_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
 +    (void) n;
 +    // v43: only the real worker threads (i >= 1) pause their engine. i == 0
@@ -7012,6 +7190,11 @@ index 712e898..5f3245b 100644
 +    if (status != DM0_STATUS_IDLE) {
 +        FARF(ERROR, "dma-engine: thread %u engine status %u (not IDLE)", th->tid, status);
 +    }
++
++    // v81: conversion self-test FIRST, before any DMA leg. It uses only HVX
++    // vector registers / local memory (no DMA engine, no VTCM), so its
++    // results are logged even if a later DMA leg hangs.
++    dma_conv_selftest(th);
 +
 +    // v56: DMA engine self-test. Correction to the v51-v55 reading: the
 +    // "descriptors 0 and 1 completed" conclusion was wrong. In op_unary's
@@ -7249,14 +7432,6 @@ index 712e898..5f3245b 100644
 +            // (V4 IS the read-back direction, but its VTCM source has no
 +            // known data, so it is done=1 only too). The VTCM base comes
 +            // from the htp_context (same as T4).
-+            // v80: dmtlbsynch() is called before each V leg's push (V1,
-+            // V2, V3, V4, T4). The HVX PRM §3.2 says VTCM needs normal
-+            // virtual-to-physical translation — the hypothesis is the
-+            // engine's TLB lacks (or has a stale) mapping for the VTCM
-+            // virtual address. A dma-tlbsynch: line is logged after each
-+            // call (with the returned DM0 value); if the call faults, no
-+            // line appears (v79's dmcfgrd faulted the same way). The T
-+            // legs are the control and do NOT get a dmtlbsynch call.
 +            struct htp_context * sctx = (struct htp_context *) data;
 +            if (!sctx->vtcm_base) {
 +                FARF(ERROR, "dma-sweep: thread %u legs V1-V4 SKIP no VTCM base", th->tid);
@@ -7272,9 +7447,6 @@ index 712e898..5f3245b 100644
 +                }
 +                qurt_mem_cache_clean((qurt_addr_t) tsrc, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
 +                asm volatile ("syncht" ::: "memory");
-+                // v80: sync the DMA TLB before the VTCM transfer.
-+                unsigned int tlbsynch_dm0 = dmtlbsynch();
-+                FARF(ALWAYS, "dma-tlbsynch: thread %u leg V1 dm0=0x%08x", th->tid, tlbsynch_dm0);
 +                if (!dma_selftest_push_wait(th->dma_q, dma_make_data(sctx->vtcm_base, tsrc), DMA_SELFTEST_SIZE)) {
 +                    FARF(ERROR, "dma-sweep: thread %u leg V1 (2D DDR->VTCM 256B) FAIL done=0 timeout", th->tid);
 +                    dma_sweep_ring_reset(th->dma_q);
@@ -7290,9 +7462,6 @@ index 712e898..5f3245b 100644
 +                }
 +                qurt_mem_cache_clean((qurt_addr_t) tsrc, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
 +                asm volatile ("syncht" ::: "memory");
-+                // v80: sync the DMA TLB before the VTCM transfer.
-+                tlbsynch_dm0 = dmtlbsynch();
-+                FARF(ALWAYS, "dma-tlbsynch: thread %u leg V2 dm0=0x%08x", th->tid, tlbsynch_dm0);
 +                if (!dma_selftest_push_wait_1d(th->dma_q, dma_make_data(sctx->vtcm_base, tsrc), DMA_SELFTEST_SIZE)) {
 +                    FARF(ERROR, "dma-sweep: thread %u leg V2 (1D DDR->VTCM 256B) FAIL done=0 timeout", th->tid);
 +                    dma_sweep_ring_reset(th->dma_q);
@@ -7314,9 +7483,6 @@ index 712e898..5f3245b 100644
 +                qurt_mem_cache_clean((qurt_addr_t) tsrc, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
 +                asm volatile ("syncht" ::: "memory");
 +                th->dma_q->ring0->force_dst_bypass = true;
-+                // v80: sync the DMA TLB before the VTCM transfer.
-+                tlbsynch_dm0 = dmtlbsynch();
-+                FARF(ALWAYS, "dma-tlbsynch: thread %u leg V3 dm0=0x%08x", th->tid, tlbsynch_dm0);
 +                bool v3_ok = dma_selftest_push_wait(th->dma_q, dma_make_data(sctx->vtcm_base, tsrc), DMA_SELFTEST_SIZE);
 +                th->dma_q->ring0->force_dst_bypass = false;
 +                if (!v3_ok) {
@@ -7333,9 +7499,6 @@ index 712e898..5f3245b 100644
 +                // the engine can read VTCM and the failure is specific to
 +                // writing to VTCM; if V4 FAILS, the engine cannot access
 +                // VTCM in either direction.
-+                // v80: sync the DMA TLB before the VTCM transfer.
-+                tlbsynch_dm0 = dmtlbsynch();
-+                FARF(ALWAYS, "dma-tlbsynch: thread %u leg V4 dm0=0x%08x", th->tid, tlbsynch_dm0);
 +                if (!dma_selftest_push_wait(th->dma_q, dma_make_data(tdst, sctx->vtcm_base), DMA_SELFTEST_SIZE)) {
 +                    FARF(ERROR, "dma-sweep: thread %u leg V4 (2D VTCM->DDR 256B) FAIL done=0 timeout", th->tid);
 +                    dma_sweep_ring_reset(th->dma_q);
@@ -7367,11 +7530,6 @@ index 712e898..5f3245b 100644
 +                    }
 +                    qurt_mem_cache_clean((qurt_addr_t) tsrc4, DMA_SWEEP_VTCM_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
 +                    asm volatile ("syncht" ::: "memory");
-+                    // v80: sync the DMA TLB before the VTCM transfer.
-+                    // (Own declaration: the V1 leg's tlbsynch_dm0 is out
-+                    // of scope here — T4 runs in its own block.)
-+                    unsigned int tlbsynch_dm0 = dmtlbsynch();
-+                    FARF(ALWAYS, "dma-tlbsynch: thread %u leg T4 dm0=0x%08x", th->tid, tlbsynch_dm0);
 +                    if (!dma_selftest_push_wait(th->dma_q, dma_make_data(sctx->vtcm_base, tsrc4), DMA_SWEEP_VTCM_SIZE)) {
 +                        FARF(ERROR, "dma-sweep: thread %u leg T4 (2D DDR->VTCM 3072B) FAIL done=0 timeout", th->tid);
 +                        dma_sweep_ring_reset(th->dma_q);
@@ -7408,7 +7566,7 @@ index 712e898..5f3245b 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +1205,39 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +1375,39 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -7448,7 +7606,7 @@ index 712e898..5f3245b 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1295,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1465,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
