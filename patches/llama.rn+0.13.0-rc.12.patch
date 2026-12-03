@@ -6269,7 +6269,7 @@ index 11d52a9..9849ed5 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..fd70c4a 100644
+index 28d0611..1049b23 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6318,7 +6318,7 @@ index 28d0611..fd70c4a 100644
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +196,122 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +196,95 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
@@ -6373,12 +6373,13 @@ index 28d0611..fd70c4a 100644
 +    }
 +}
 +
-+// v73 (E1): ensure the DMA engine is IDLE before a dmstart. v52 proved
++// v74a (E1): ensure the DMA engine is IDLE before a dmstart. v52 proved
 +// done==1 does not mean the engine has returned to IDLE; a dmstart issued
 +// while it is still in RUN state is ignored. Spin on dmpause() until it
 +// reports IDLE. Factored out of the v51/v52 serial-dmstart block (which
 +// did this before every dmstart); now only the dmstart path needs it —
 +// the dmlink path must NOT wait, or chaining is defeated.
++// (E1 from v73, verbatim except the version tag.)
 +static inline void dma_ring_wait_idle_for_dmstart(dma_ring * r) {
 +    unsigned int pause_iters = 0;
 +    unsigned int st = 0;
@@ -6412,48 +6413,36 @@ index 28d0611..fd70c4a 100644
 +    // push sets every named field, but reserved bits and padding would
 +    // otherwise keep whatever the slot held last.
 +    memset(desc, 0, sizeof(*desc));
-+    // v73 (D3/D2): write the control fields BEFORE src/dst/size, as OLD
-+    // does (hex-dma-parent.h dma_queue_push_single_1d: next, desc_size,
-+    // bypass, order, done, then src, dst, size). The new code wrote
-+    // src/dst/size first. Also set src_comp/dst_comp = 0 explicitly, as
-+    // the UserDMA reference does (the old code leaves them to the
-+    // memset; the explicit write makes the fill-in match the
-+    // reference's). The v45 memset already zeroes them, so this is
-+    // belt-and-suspenders, not a behaviour change on its own.
-+    desc->next       = NULL;
-+    desc->desc_size  = 0; // 1D mode
-+#if __HVX_ARCH__ < 73
-+    /* v73 (D1): restore the OLD <73 bypass values, src_bypass = 1,
-+     * dst_bypass = 0 (hex-dma-parent.h lines 130-136). v55 had set
-+     * src = 0 / dst = 1 for <73; v54/v55 tested both = 1 and src = 0
-+     * in the 1D configuration and still hung. The (2D routing + old
-+     * bypass) combination — the actual old-code configuration for v68
-+     * — has never been tested (v36 tested old bypass alone in 1D;
-+     * v72 tested 2D + both = 1). v73+ unchanged. */
-+    desc->src_bypass = 1;
-+    desc->dst_bypass = 0;
-+#else
-+    desc->src_bypass = 1;
-+    desc->dst_bypass = 1;
-+#endif
-+    desc->src_comp   = 0;
-+    desc->dst_comp   = 0;
-+    desc->order      = 0;
-+    desc->done       = 0;
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -201,17 +321,55 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
-     htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
- 
+@@ -203,12 +296,77 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
--        desc->next       = NULL;
--        desc->desc_size  = 0; // 1D mode
--        desc->src_bypass = 1;
--        desc->dst_bypass = 1;
--        desc->order      = 0;
--        desc->done       = 0;
--
+         desc->next       = NULL;
+         desc->desc_size  = 0; // 1D mode
++#if __HVX_ARCH__ < 73
++        /* v55: srcbypass = 0 (read the DDR source through the cache),
++         * dstbypass stays 1 (pristine). v54 proved the stall is NOT the
++         * dst side: with dstbypass = 1 the engine still runs descriptor
++         * 2 forever (eng=1, word1 0x30000c00) and never finishes the
++         * 3072-byte DDR->VTCM copy. The remaining bypass bit is src:
++         * srcbypass = 1 reads DDR directly, bypassing the cache; if
++         * that bypass read path stalls on this platform (or on this
++         * address), routing the source read through the cache may let
++         * it complete. This isolates the src bit — the only change from
++         * v54. If the transfer completes but the reply is wrong, the
++         * source data was stale (the CPU had a dirty cached copy the
++         * engine should have read) and the fix is cache handling, not
++         * bypass. v73+ unchanged. */
++        desc->src_bypass = 0;
++        desc->dst_bypass = 1;
++#else
+         desc->src_bypass = 1;
+         desc->dst_bypass = 1;
++#endif
+         desc->order      = 0;
+         desc->done       = 0;
+ 
 -        dmlink(r->tail, desc);
 +        // v44: flush the descriptor to DDR before telling the engine about
 +        // it. The descriptor lives in cached heap memory; the `release` in
@@ -6465,7 +6454,7 @@ index 28d0611..fd70c4a 100644
 +        Q6_dccleaninva_A((void *) desc);
 +        asm volatile ("syncht" ::: "memory");
 +
-+        // v73 (E1): dmstart-first, per the UserDMA reference
++        // v74a (E1): dmstart-first, per the UserDMA reference
 +        // (hexagon-mlir UserDMA.cc copy()/copy2D: `if (isFirstDMA)
 +        // dmstart(desc); else dmlink(tail, desc); tail = desc;`).
 +        // The first descriptor on a ring is started with dmstart;
@@ -6487,6 +6476,7 @@ index 28d0611..fd70c4a 100644
 +        // `started` is cleared in pop when the ring drains, so the next
 +        // push after a drain dmstarts (a dmlink onto a completed chain
 +        // is lost once the engine is IDLE).
++        // (E1 from v73, verbatim except the version tag.)
 +        if (!r->started) {
 +            dma_ring_wait_idle_for_dmstart(r);
 +            dmstart(desc);
@@ -6504,11 +6494,8 @@ index 28d0611..fd70c4a 100644
 +        }
          r->tail = (dma_descriptor_2d *) desc;
      } else {
--        desc->desc_size = 0;
-         desc->done      = 1;
-     }
- 
-@@ -227,17 +385,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+         desc->desc_size = 0;
+@@ -227,17 +385,30 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6530,13 +6517,10 @@ index 28d0611..fd70c4a 100644
      desc->reserved1      = 0;
      desc->desc_size      = 1; // 2d mode
 +#if __HVX_ARCH__ < 73
-+    /* v73 (D1): restore the OLD <73 bypass values, src_bypass = 1,
-+     * dst_bypass = 0 (hex-dma-parent.h lines 130-136). See the 1D push
-+     * — v55's src = 0 / dst = 1 was tested in the 1D configuration and
-+     * still hung; the (2D routing + old bypass) combination has never
-+     * been tested. v73+ unchanged. */
-+    desc->src_bypass     = 1;
-+    desc->dst_bypass     = 0;
++    /* v55: srcbypass = 0, dstbypass stays 1. See the 1D push — v54
++     * proved the stall is not the dst side (eng=1 with dstbypass = 1). */
++    desc->src_bypass     = 0;
++    desc->dst_bypass     = 1;
 +#else
      desc->src_bypass     = 1;
      desc->dst_bypass     = 1;
@@ -6544,7 +6528,7 @@ index 28d0611..fd70c4a 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +450,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +447,34 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6556,11 +6540,12 @@ index 28d0611..fd70c4a 100644
 +        Q6_dccleaninva_A((void *) desc);
 +        asm volatile ("syncht" ::: "memory");
 +
-+        // v73 (E1): dmstart-first, per the UserDMA reference (see the 1D
++        // v74a (E1): dmstart-first, per the UserDMA reference (see the 1D
 +        // push — same logic: first descriptor on a ring dmstarts,
 +        // subsequent ones dmlink onto the tail; dmstart if the tail is
 +        // already done, since a dmlink onto a finished chain is lost).
 +        // This replaces v51/v52 serial dmstart.
++        // (E1 from v73, verbatim except the version tag.)
 +        if (!r->started) {
 +            dma_ring_wait_idle_for_dmstart(r);
 +            dmstart(desc);
@@ -6579,7 +6564,7 @@ index 28d0611..fd70c4a 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -288,6 +488,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -288,6 +486,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
  
  #if __HVX_ARCH__ < 75
  static inline bool dma_ring_push_single_contig(dma_ring * r, dma_data ddata, size_t size) {
@@ -6600,7 +6585,7 @@ index 28d0611..fd70c4a 100644
      return dma_ring_push_single_1d(r, ddata, size);
  }
  #else
-@@ -307,17 +521,63 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,17 +519,64 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6659,17 +6644,18 @@ index 28d0611..fd70c4a 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-+    // v73 (E1): if the ring just drained, the engine will go IDLE; clear
++    // v74a (E1): if the ring just drained, the engine will go IDLE; clear
 +    // `started` so the next push dmstarts instead of dmlinking onto a
 +    // stale tail (a dmlink onto a completed chain is lost once the engine
 +    // is IDLE).
++    // (E1 from v73, verbatim except the version tag.)
 +    if (r->push_idx == r->pop_idx) {
 +        r->started = false;
 +    }
      return ddata;
  }
  
-@@ -330,9 +590,33 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,9 +589,34 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
@@ -6695,54 +6681,15 @@ index 28d0611..fd70c4a 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-+    // v73 (E1): if the ring just drained, clear `started` so the next
++    // v74a (E1): if the ring just drained, clear `started` so the next
 +    // push dmstarts (see dma_ring_pop).
++    // (E1 from v73, verbatim except the version tag.)
 +    if (r->push_idx == r->pop_idx) {
 +        r->started = false;
 +    }
      return ddata;
  }
  
-@@ -388,7 +672,15 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
- 
- static inline bool dma_queue_push(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows) {
-     if (__builtin_expect(nrows == 0, 0)) {
--        return dma_ring_push_single_1d(q->ring0, ddata, 0);
-+        // v73 (D4/D5): the dummy goes through 2D, as OLD does
-+        // (hex-dma-parent.h: its generic push routes nrows == 0 to
-+        // dma_queue_push_single_2d, which fills in ALL fields and sets
-+        // done = 1). The new code routed it to 1D with size 0 and only
-+        // desc_size + done set. The 2D push fills in every field
-+        // (reserved0 = 0, desc_type, nrows = 0, offsets = 0) and sets
-+        // done = 1 without touching the engine, exactly as OLD does.
-+        // The caller's strides/row_size are passed through, as OLD does.
-+        return dma_ring_push_single_2d(q->ring0, ddata, dst_stride, src_stride, row_size, 0);
-     }
- 
-     // 1. Hot path: Contiguous or single-row (80-90% of calls)
-@@ -474,7 +766,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
-         return dma_queue_push(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, nrows);
-     }
- 
--    return dma_queue_push_single_1d(q, dma_make_data(dst, src_addr), 0);
-+    // v73 (D4/D5): the cache-hit dummy goes through 2D, as OLD does
-+    // (see dma_queue_push — the dummy is a fully-specified 2D descriptor
-+    // with nrows = 0, not a 1D descriptor with size 0).
-+    return dma_queue_push_single_2d(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, 0);
- }
- 
- // Direct mapped cache
-@@ -504,7 +799,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
-     uint8_t * dst = c->base + (i * c->line_size);
- 
-     if (c->src[i] == src_addr) {
--        return dma_queue_push_single_1d(q, dma_make_data(dst, src_addr), 0); // dummy dma
-+        // v73 (D4/D5): the cache-hit dummy goes through 2D, as OLD does
-+        // (see dma_queue_push).
-+        return dma_queue_push_single_2d(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, 0); // dummy dma
-     }
- 
-     c->src[i] = src_addr;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 index e87a30d..3e11dfd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
