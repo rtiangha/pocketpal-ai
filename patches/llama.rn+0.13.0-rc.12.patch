@@ -6269,7 +6269,7 @@ index 11d52a9..9849ed5 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..fd70c4a 100644
+index 28d0611..562ceeb 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6290,7 +6290,7 @@ index 28d0611..fd70c4a 100644
      uint32_t            pop_idx;
      uint32_t            capacity;
      uint32_t            idx_mask;
-+    bool                started;   // DMA engine started on this ring (dmstart called once)
++    bool                started;   // v75: DEAD — nothing reads it now that every push dmstarts (serial dmstart). Kept only because dma-queue.c still assigns it (ring init + fallback); a future cleanup can remove the field and those two assignments. (dma-queue.c:87-89's comment about ring1 "always dmlinking" is likewise stale.)
      struct htp_thread_trace * trace;
  };
  
@@ -6443,7 +6443,7 @@ index 28d0611..fd70c4a 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -201,17 +321,55 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -201,17 +321,33 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (size) {
@@ -6465,50 +6465,28 @@ index 28d0611..fd70c4a 100644
 +        Q6_dccleaninva_A((void *) desc);
 +        asm volatile ("syncht" ::: "memory");
 +
-+        // v73 (E1): dmstart-first, per the UserDMA reference
-+        // (hexagon-mlir UserDMA.cc copy()/copy2D: `if (isFirstDMA)
-+        // dmstart(desc); else dmlink(tail, desc); tail = desc;`).
-+        // The first descriptor on a ring is started with dmstart;
-+        // subsequent descriptors are linked with dmlink onto the tail.
-+        // This replaces v51/v52 serial dmstart (every push waited for
-+        // idle then dmstarted, which hung). NOTE: this is REFERENCE
-+        // behaviour, not old-code behaviour — the old code is dmlink-only
-+        // too (it never calls dmstart). v37's dmstart-once attempt
-+        // crashed in dmpoll (Fault PC 0x20066104), but the current code
-+        // uses a volatile-spin pop, not dmpoll, so that crash mechanism
-+        // no longer exists.
-+        // Deciding dmstart vs dmlink: dmstart if this is the first
-+        // descriptor ever on this ring (!started), or if the tail
-+        // (previous descriptor) is already done — the engine has
-+        // finished the chain and is IDLE, so a dmlink would be lost.
-+        // Otherwise dmlink onto the running chain. The tail's done bit
-+        // is read with an invalidate first (same pattern as pop), so
-+        // the read is fresh from DDR, not a stale cached done=0.
-+        // `started` is cleared in pop when the ring drains, so the next
-+        // push after a drain dmstarts (a dmlink onto a completed chain
-+        // is lost once the engine is IDLE).
-+        if (!r->started) {
-+            dma_ring_wait_idle_for_dmstart(r);
-+            dmstart(desc);
-+            r->started = true;
-+        } else {
-+            volatile dma_descriptor_2d * tail_desc = r->tail;
-+            Q6_dccleaninva_A((void *) tail_desc);
-+            asm volatile ("syncht" ::: "memory");
-+            if (tail_desc->done) {
-+                dma_ring_wait_idle_for_dmstart(r);
-+                dmstart(desc);
-+            } else {
-+                dmlink(r->tail, desc);
-+            }
-+        }
++        // v75 (serial dmstart): every non-dummy transfer is started
++        // individually with dmstart — no dmlink, no chaining. v73's E1
++        // (dmstart-first, dmlink for subsequent) fixed the first
++        // transfer but the chained transfers still stalled (v73/v74a:
++        // push=5 pop=2, stall on a later dmlinked VTCM load), and v74b
++        // proved the data path is fixed by D1 alone, so the remaining
++        // blocker is chaining itself. v51/v52 tried serial dmstart in
++        // the OLD configuration (1D, new bypass, no D1) and it hung —
++        // but the configuration is different now (2D + old bypass +
++        // D1), so it is worth retesting. Wait for the engine to be
++        // IDLE first (v52's lesson: done==1 does not mean the engine
++        // has returned to IDLE; a dmstart issued while it is still in
++        // RUN state is ignored).
++        dma_ring_wait_idle_for_dmstart(r);
++        dmstart(desc);
          r->tail = (dma_descriptor_2d *) desc;
      } else {
 -        desc->desc_size = 0;
          desc->done      = 1;
      }
  
-@@ -227,17 +385,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +363,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6544,7 +6522,7 @@ index 28d0611..fd70c4a 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +450,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +428,17 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6556,30 +6534,14 @@ index 28d0611..fd70c4a 100644
 +        Q6_dccleaninva_A((void *) desc);
 +        asm volatile ("syncht" ::: "memory");
 +
-+        // v73 (E1): dmstart-first, per the UserDMA reference (see the 1D
-+        // push — same logic: first descriptor on a ring dmstarts,
-+        // subsequent ones dmlink onto the tail; dmstart if the tail is
-+        // already done, since a dmlink onto a finished chain is lost).
-+        // This replaces v51/v52 serial dmstart.
-+        if (!r->started) {
-+            dma_ring_wait_idle_for_dmstart(r);
-+            dmstart(desc);
-+            r->started = true;
-+        } else {
-+            volatile dma_descriptor_2d * tail_desc = r->tail;
-+            Q6_dccleaninva_A((void *) tail_desc);
-+            asm volatile ("syncht" ::: "memory");
-+            if (tail_desc->done) {
-+                dma_ring_wait_idle_for_dmstart(r);
-+                dmstart(desc);
-+            } else {
-+                dmlink(r->tail, desc);
-+            }
-+        }
++        // v75 (serial dmstart): every non-dummy transfer is dmstarted
++        // individually — no dmlink (see the 1D push for the reasoning).
++        dma_ring_wait_idle_for_dmstart(r);
++        dmstart(desc);
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -288,6 +488,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -288,6 +450,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
  
  #if __HVX_ARCH__ < 75
  static inline bool dma_ring_push_single_contig(dma_ring * r, dma_data ddata, size_t size) {
@@ -6600,7 +6562,7 @@ index 28d0611..fd70c4a 100644
      return dma_ring_push_single_1d(r, ddata, size);
  }
  #else
-@@ -307,17 +521,63 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +483,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6649,27 +6611,14 @@ index 28d0611..fd70c4a 100644
 +        asm volatile ("syncht" : : : "memory");
 +        if (++spin_iters == 10000000u) {
 +            const volatile uint32_t * raw = (const volatile uint32_t *) desc;
-+            FARF(ERROR, "dma-pop-timeout: ring push=%u pop=%u started=%d want src=%x dst=%x desc %x %x %x %x %x %x %x %x",
-+                r->push_idx, r->pop_idx, (int) r->started,
++            FARF(ERROR, "dma-pop-timeout: ring push=%u pop=%u want src=%x dst=%x desc %x %x %x %x %x %x %x %x",
++                r->push_idx, r->pop_idx,
 +                (unsigned int) ddata.src, (unsigned int) ddata.dst,
 +                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]);
          }
      }
  
-     htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
- 
-     r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-+    // v73 (E1): if the ring just drained, the engine will go IDLE; clear
-+    // `started` so the next push dmstarts instead of dmlinking onto a
-+    // stale tail (a dmlink onto a completed chain is lost once the engine
-+    // is IDLE).
-+    if (r->push_idx == r->pop_idx) {
-+        r->started = false;
-+    }
-     return ddata;
- }
- 
-@@ -330,9 +590,33 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +545,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
@@ -6695,15 +6644,7 @@ index 28d0611..fd70c4a 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-+    // v73 (E1): if the ring just drained, clear `started` so the next
-+    // push dmstarts (see dma_ring_pop).
-+    if (r->push_idx == r->pop_idx) {
-+        r->started = false;
-+    }
-     return ddata;
- }
- 
-@@ -388,7 +672,15 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
+@@ -388,7 +622,15 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
  
  static inline bool dma_queue_push(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows) {
      if (__builtin_expect(nrows == 0, 0)) {
@@ -6720,7 +6661,7 @@ index 28d0611..fd70c4a 100644
      }
  
      // 1. Hot path: Contiguous or single-row (80-90% of calls)
-@@ -474,7 +766,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
+@@ -474,7 +716,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
          return dma_queue_push(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, nrows);
      }
  
@@ -6732,7 +6673,7 @@ index 28d0611..fd70c4a 100644
  }
  
  // Direct mapped cache
-@@ -504,7 +799,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
+@@ -504,7 +749,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
      uint8_t * dst = c->base + (i * c->line_size);
  
      if (c->src[i] == src_addr) {
