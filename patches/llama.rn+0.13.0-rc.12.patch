@@ -6204,7 +6204,7 @@ index 3eff2a3..1e4cff9 100644
  
  set(PIC_SHARED_LD_FLAGS
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-index 11d52a9..85cfc54 100644
+index 11d52a9..f72191e 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 @@ -48,6 +48,8 @@ static inline dma_ring * dma_ring_init(void * ptr, size_t capacity, struct htp_t
@@ -6245,7 +6245,23 @@ index 11d52a9..85cfc54 100644
      FARF(HIGH, "dma-queue: capacity %u, unified memory size %zu\n", (unsigned) capacity, total_size);
  
      return q;
-@@ -120,6 +142,11 @@ bool dma_queue_push_fallback_2d(dma_queue * q, dma_data ddata, size_t dst_stride
+@@ -104,6 +126,15 @@ dma_queue_t dma_queue_alias_init(void * ptr, dma_queue_t main_q) {
+     q->ring0 = main_q->ring0;
+     q->ring1 = main_q->ring1;
+     q->alias = true;
++#if __HVX_ARCH__ < 73
++    // v83: an alias queue shares the main queue's rings, so it shares the
++    // VTCM window and the bypass enable. (No alias queue is created in
++    // this tree today, but if one is, a VTCM transfer through it must
++    // bypass the same way — otherwise the op would hang on VTCM.)
++    q->vtcm_base = main_q->vtcm_base;
++    q->vtcm_size = main_q->vtcm_size;
++    q->vtcm_bypass_enabled = main_q->vtcm_bypass_enabled;
++#endif
+ 
+     return q;
+ }
+@@ -120,6 +151,11 @@ bool dma_queue_push_fallback_2d(dma_queue * q, dma_data ddata, size_t dst_stride
          return false;
      }
  
@@ -6257,7 +6273,7 @@ index 11d52a9..85cfc54 100644
      r1->tail = r0->tail;
  
      size_t rem_rows    = nrows;
-@@ -152,6 +179,11 @@ bool dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst_stride
+@@ -152,6 +188,11 @@ bool dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst_stride
          return false;
      }
  
@@ -6270,7 +6286,7 @@ index 11d52a9..85cfc54 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..9d1f1df 100644
+index 28d0611..5b0bbbf 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6304,7 +6320,29 @@ index 28d0611..9d1f1df 100644
      struct htp_thread_trace * trace;
  };
  
-@@ -153,8 +170,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
+@@ -136,6 +153,21 @@ struct dma_queue_s {
+     dma_ring *          ring0;     // Main descriptor ring state
+     dma_ring *          ring1;     // Secondary fallback descriptor ring state
+     bool                alias;     // When set, dma_queue_delete will not free the ring
++#if __HVX_ARCH__ < 73
++    // v83: VTCM window for the memcpy bypass (set by main.c after
++    // vtcm_alloc; 0 means unset). The DMA engine cannot access VTCM on
++    // v68, so transfers touching this range are copied with memcpy in
++    // dma_queue_push instead. DDR->DDR stays on the engine (D1).
++    dma_addr_t          vtcm_base;            // VTCM window base (0 if unset)
++    size_t              vtcm_size;            // VTCM window size in bytes
++    uint32_t            vtcm_bypass_count;    // VTCM transfers routed to memcpy
++    uint32_t            vtcm_bypass_wb_count; // VTCM->DDR writebacks routed to memcpy
++    bool                vtcm_bypass_enabled;  // v83: set by main.c AFTER the
++    // init-task sweep completes, so the sweep legs (V1-V4/T4) still test
++    // the engine directly. False until then (dma_queue_init memsets the
++    // queue to 0). Op transfers run after htp_iface_start returns, so
++    // there is no race: the workers are suspended after the init task.
++#endif
+ };
+ 
+ size_t      dma_queue_sizeof(size_t capacity);
+@@ -153,8 +185,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
  // TODO: technically we don't need these and could use Q6_dmstart/wait/etc instead
  // but those do not seem to always compiler properly.
  static inline void dmstart(void * next) {
@@ -6315,7 +6353,7 @@ index 28d0611..9d1f1df 100644
  }
  
  static inline void dmlink(void * cur, void * next) {
-@@ -174,6 +191,23 @@ static inline unsigned int dmwait(void) {
+@@ -174,6 +206,23 @@ static inline unsigned int dmwait(void) {
      return ret;
  }
  
@@ -6339,7 +6377,7 @@ index 28d0611..9d1f1df 100644
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +216,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +231,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
@@ -6474,7 +6512,7 @@ index 28d0611..9d1f1df 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -201,17 +351,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -201,17 +366,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (size) {
@@ -6523,7 +6561,7 @@ index 28d0611..9d1f1df 100644
          desc->done      = 1;
      }
  
-@@ -227,17 +399,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +414,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6559,7 +6597,7 @@ index 28d0611..9d1f1df 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +464,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +479,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6581,7 +6619,7 @@ index 28d0611..9d1f1df 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -288,6 +489,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -288,6 +504,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
  
  #if __HVX_ARCH__ < 75
  static inline bool dma_ring_push_single_contig(dma_ring * r, dma_data ddata, size_t size) {
@@ -6602,7 +6640,7 @@ index 28d0611..9d1f1df 100644
      return dma_ring_push_single_1d(r, ddata, size);
  }
  #else
-@@ -307,11 +522,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +537,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6658,7 +6696,7 @@ index 28d0611..9d1f1df 100644
          }
      }
  
-@@ -330,6 +584,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +599,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
@@ -6684,11 +6722,115 @@ index 28d0611..9d1f1df 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-@@ -388,7 +661,15 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
+@@ -386,10 +674,120 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
+     return dma_ring_capacity(q->ring0);
+ }
  
++#if __HVX_ARCH__ < 73
++// v83: is this address inside the VTCM window? Uses the range main.c stored
++// in the queue (the actual HAP pointer). If the queue never got a range
++// (e.g. an alias queue), falls back to 0xFEC00000, the HAP-assigned VTCM base
++// on this platform (stable with cached mode); DDR never reaches that high.
++// (v70.)
++static inline bool dma_queue_addr_is_vtcm(dma_queue * q, dma_addr_t addr) {
++    if (q->vtcm_base != 0) {
++        return addr >= q->vtcm_base && addr < q->vtcm_base + (dma_addr_t) q->vtcm_size;
++    }
++    return addr >= 0xFEC00000u;
++}
++#endif
++
  static inline bool dma_queue_push(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows) {
-     if (__builtin_expect(nrows == 0, 0)) {
--        return dma_ring_push_single_1d(q->ring0, ddata, 0);
+-    if (__builtin_expect(nrows == 0, 0)) {
++#if __HVX_ARCH__ < 73
++    /* v83: VTCM-only memcpy bypass + TVM coherence recipe. The DMA engine
++     * cannot access VTCM on v68 in either direction (DDR->VTCM and
++     * VTCM->DDR both stall at eng=1, done=0 — v60/v62 self-tests, v67/v69
++     * op hangs, v77/v78 sweep), while DDR->DDR completes (v74b D1), so
++     * any transfer touching VTCM is copied here with plain scalar memcpy
++     * instead of being handed to the engine. This is the v70 bypass
++     * (VTCM-only) restored on the v82 base, plus the TVM coherence
++     * recipe. It is deliberately NOT the v71 all-transfer bypass:
++     * DDR->DDR stays on the engine with D1.
++     *
++     * Coherence (TVM: invalidate src before, flush dst after; TVM PR
++     * #13381 warns it is "NOT infallible"). The cache ops are applied
++     * ONLY to the DDR side — never to a VTCM address. v61 proved a
++     * cache op on VTCM crashes the DSP instantly (Fault PC 0x20104AB4,
++     * error 0x7103), so the VTCM side gets only a syncht, never a
++     * qurt_mem_cache_clean. qurt_mem_cache_clean does a syncht on v60+;
++     * an explicit syncht is kept after it for safety (as v63 does).
++     *  - DDR->VTCM (prefetch): invalidate the DDR src before the copy
++     *    so the memcpy reads fresh DDR data, not a stale cached copy;
++     *    syncht after so the scalar stores to VTCM are visible to the
++     *    HVX VMEM loads that follow.
++     *  - VTCM->DDR (writeback): syncht before so the HVX VMEM stores
++     *    to VTCM are visible to the scalar loads; flush the DDR dst
++     *    after so the data reaches DDR and is visible to the host / a
++     *    later engine DDR->DDR transfer.
++     * The copy is synchronous in push, on the op's own worker thread, so
++     * there is no cross-thread handoff and no fence is needed beyond the
++     * syncht. Completion follows the dummy-descriptor pattern: the
++     * transfer is recorded as a done=1 descriptor, so pop returns this
++     * ddata without touching the engine and the push/pop contract is
++     * unchanged. The bypass only engages once main.c enables it (after
++     * the init-task sweep), so the sweep legs still test the engine
++     * directly. Workaround, not a fix. */
++    if (q->vtcm_bypass_enabled &&
++        (dma_queue_addr_is_vtcm(q, ddata.src) || dma_queue_addr_is_vtcm(q, ddata.dst))) {
++        const bool dst_is_vtcm = dma_queue_addr_is_vtcm(q, ddata.dst);
++        const bool src_is_vtcm = dma_queue_addr_is_vtcm(q, ddata.src);
++        if (nrows != 0) {
++            uint8_t * d = (uint8_t *) (uintptr_t) ddata.dst;
++            const uint8_t * s = (const uint8_t *) (uintptr_t) ddata.src;
++            const size_t total = row_size * nrows;
++            const bool contiguous = (nrows == 1) || ((row_size == src_stride) && (row_size == dst_stride));
++            // Cache ops cover the bytes actually touched. For a strided
++            // transfer that is the full span, not just row_size * nrows
++            // (the stride can exceed the row size).
++            const size_t src_span = contiguous ? total : ((nrows - 1) * src_stride + row_size);
++            const size_t dst_span = contiguous ? total : ((nrows - 1) * dst_stride + row_size);
++            if (!src_is_vtcm) {
++                // DDR src (prefetch): invalidate before reading.
++                qurt_mem_cache_clean((qurt_addr_t) s, (qurt_size_t) src_span, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++                asm volatile ("syncht" ::: "memory");
++            } else {
++                // VTCM src (writeback): NO cache op on VTCM (v61 crash).
++                // syncht orders the HVX VMEM stores before the scalar loads.
++                asm volatile ("syncht" ::: "memory");
++            }
++            if (contiguous) {
++                memcpy(d, s, total);
++            } else {
++                for (size_t i = 0; i < nrows; i++) {
++                    memcpy(d + i * dst_stride, s + i * src_stride, row_size);
++                }
++            }
++            if (!dst_is_vtcm) {
++                // DDR dst (writeback): flush after writing.
++                qurt_mem_cache_clean((qurt_addr_t) d, (qurt_size_t) dst_span, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
++                asm volatile ("syncht" ::: "memory");
++            } else {
++                // VTCM dst (prefetch): NO cache op on VTCM. syncht orders
++                // the scalar stores before the HVX VMEM loads that follow.
++                asm volatile ("syncht" ::: "memory");
++            }
++        }
++        if (q->vtcm_bypass_count == 0) {
++            FARF(ALWAYS, "dma-bypass: first VTCM transfer routed to memcpy (src=%x dst=%x rows=%u)", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
++        }
++        if (src_is_vtcm && q->vtcm_bypass_wb_count == 0) {
++            FARF(ALWAYS, "dma-bypass: first VTCM->DDR writeback routed to memcpy (src=%x dst=%x rows=%u)", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
++        }
++        if (src_is_vtcm) {
++            q->vtcm_bypass_wb_count++;
++        }
++        q->vtcm_bypass_count++;
+         return dma_ring_push_single_1d(q->ring0, ddata, 0);
+     }
++#endif
++
++    if (__builtin_expect(nrows == 0, 0)) {
 +        // v73 (D4/D5): the dummy goes through 2D, as OLD does
 +        // (hex-dma-parent.h: its generic push routes nrows == 0 to
 +        // dma_queue_push_single_2d, which fills in ALL fields and sets
@@ -6698,10 +6840,11 @@ index 28d0611..9d1f1df 100644
 +        // done = 1 without touching the engine, exactly as OLD does.
 +        // The caller's strides/row_size are passed through, as OLD does.
 +        return dma_ring_push_single_2d(q->ring0, ddata, dst_stride, src_stride, row_size, 0);
-     }
++    }
  
      // 1. Hot path: Contiguous or single-row (80-90% of calls)
-@@ -474,7 +755,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
+     if (nrows == 1 || !((row_size ^ src_stride) | (row_size ^ dst_stride))) {
+@@ -474,7 +872,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
          return dma_queue_push(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, nrows);
      }
  
@@ -6713,7 +6856,7 @@ index 28d0611..9d1f1df 100644
  }
  
  // Direct mapped cache
-@@ -504,7 +788,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
+@@ -504,7 +905,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
      uint8_t * dst = c->base + (i * c->line_size);
  
      if (c->src[i] == src_addr) {
@@ -6912,7 +7055,7 @@ index e87a30d..0576cb7 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..f11b204 100644
+index 712e898..7ea928d 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -18,12 +18,14 @@
@@ -7625,7 +7768,25 @@ index 712e898..f11b204 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +1375,39 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -677,6 +1367,17 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+         dma_ptr_curr += size_dma_q;
+     }
+ 
++#if __HVX_ARCH__ < 73
++    // v83: give each DMA queue the VTCM window (set by vtcm_alloc above,
++    // so the real HAP pointer/size are available). The bypass itself stays
++    // DISABLED until after the init-task sweep completes (see below), so
++    // the sweep legs still test the engine directly.
++    for (int i = 0; i < ctx->n_threads; i++) {
++        ctx->dma[i]->vtcm_base = (dma_addr_t) (uintptr_t) ctx->vtcm_base;
++        ctx->dma[i]->vtcm_size = ctx->vtcm_size;
++    }
++#endif
++
+     ctx->ddr_spad_size = HTP_DDR_SPAD_SIZE;
+     ctx->ddr_spad_base = memalign(128, ctx->ddr_spad_size);
+ 
+@@ -685,6 +1386,51 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -7662,10 +7823,22 @@ index 712e898..f11b204 100644
 +    work_queue_run(ctx->hvx_queue, dma_engine_init_task, ctx, ctx->n_hvx);
 +    work_queue_suspend(ctx->hvx_queue);
 +
++#if __HVX_ARCH__ < 73
++    // v83: enable the VTCM memcpy bypass now that the init task
++    // (conversion test, DMA self-test, sweep) has completed. The sweep
++    // legs ran with the bypass disabled, so they tested the engine
++    // directly (V1-V4/T4 FAIL as expected). Op transfers, which start
++    // after htp_iface_start returns, now route VTCM transfers to memcpy.
++    // The workers are suspended here, so no op can race the enable.
++    for (int i = 0; i < ctx->n_threads; i++) {
++        ctx->dma[i]->vtcm_bypass_enabled = true;
++    }
++#endif
++
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1465,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1488,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
