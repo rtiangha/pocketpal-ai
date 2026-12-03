@@ -6204,18 +6204,19 @@ index 3eff2a3..1e4cff9 100644
  
  set(PIC_SHARED_LD_FLAGS
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-index 11d52a9..9849ed5 100644
+index 11d52a9..85cfc54 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-@@ -48,6 +48,7 @@ static inline dma_ring * dma_ring_init(void * ptr, size_t capacity, struct htp_t
+@@ -48,6 +48,8 @@ static inline dma_ring * dma_ring_init(void * ptr, size_t capacity, struct htp_t
      r->idx_mask  = capacity - 1;
      r->push_idx  = 0;
      r->pop_idx   = 0;
 +    r->started   = false;
++    r->force_dst_bypass = false; // v78: V3 diagnostic override, off by default
      r->desc      = (dma_descriptor_2d *) ((uintptr_t) ptr + offset_desc);
      r->data      = (dma_data *) ((uintptr_t) ptr + offset_data);
      r->tail      = &r->desc[capacity - 1];
-@@ -82,8 +83,28 @@ dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace
+@@ -82,8 +84,28 @@ dma_queue_t dma_queue_init(void * ptr, size_t capacity, struct htp_thread_trace
  
      q->ring0 = dma_ring_init((void *) ((uintptr_t) ptr + offset_r0), capacity, trace);
      q->ring1 = dma_ring_init((void *) ((uintptr_t) ptr + offset_r1), DMA_FALLBACK_CAPACITY, trace);
@@ -6244,7 +6245,7 @@ index 11d52a9..9849ed5 100644
      FARF(HIGH, "dma-queue: capacity %u, unified memory size %zu\n", (unsigned) capacity, total_size);
  
      return q;
-@@ -120,6 +141,11 @@ bool dma_queue_push_fallback_2d(dma_queue * q, dma_data ddata, size_t dst_stride
+@@ -120,6 +142,11 @@ bool dma_queue_push_fallback_2d(dma_queue * q, dma_data ddata, size_t dst_stride
          return false;
      }
  
@@ -6256,7 +6257,7 @@ index 11d52a9..9849ed5 100644
      r1->tail = r0->tail;
  
      size_t rem_rows    = nrows;
-@@ -152,6 +178,11 @@ bool dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst_stride
+@@ -152,6 +179,11 @@ bool dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst_stride
          return false;
      }
  
@@ -6269,7 +6270,7 @@ index 11d52a9..9849ed5 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..28dfd54 100644
+index 28d0611..9d1f1df 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6286,15 +6287,24 @@ index 28d0611..28dfd54 100644
  typedef struct dma_ring_s dma_ring;
  struct dma_ring_s {
      dma_descriptor_2d * desc;      // descriptor pointers
-@@ -126,6 +133,7 @@ struct dma_ring_s {
+@@ -126,6 +133,16 @@ struct dma_ring_s {
      uint32_t            pop_idx;
      uint32_t            capacity;
      uint32_t            idx_mask;
 +    bool                started;   // v75: DEAD — nothing reads it now that every push dmstarts (serial dmstart). Kept only because dma-queue.c still assigns it (ring init + fallback); a future cleanup can remove the field and those two assignments. (dma-queue.c:87-89's comment about ring1 "always dmlinking" is likewise stale.)
++    // v78: diagnostic override for the VTCM sweep leg V3 (main.c). When
++    // true, the 2D push sets dst_bypass=1 (both bypass, the new-code
++    // values) instead of D1's dst_bypass=0. A per-ring field (not a
++    // shared flag) because the sweep runs on 3 worker threads in
++    // parallel — each thread sets only its own ring's flag, so no other
++    // thread's push can pick up the override. main.c sets it immediately
++    // before the V3 push and clears it right after. Never set during
++    // normal op pushes. Initialised false in dma_ring_init.
++    bool                force_dst_bypass;
      struct htp_thread_trace * trace;
  };
  
-@@ -153,8 +161,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
+@@ -153,8 +170,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
  // TODO: technically we don't need these and could use Q6_dmstart/wait/etc instead
  // but those do not seem to always compiler properly.
  static inline void dmstart(void * next) {
@@ -6305,7 +6315,7 @@ index 28d0611..28dfd54 100644
  }
  
  static inline void dmlink(void * cur, void * next) {
-@@ -174,6 +182,23 @@ static inline unsigned int dmwait(void) {
+@@ -174,6 +191,23 @@ static inline unsigned int dmwait(void) {
      return ret;
  }
  
@@ -6329,7 +6339,7 @@ index 28d0611..28dfd54 100644
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +207,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +216,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
@@ -6464,7 +6474,7 @@ index 28d0611..28dfd54 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -201,17 +342,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -201,17 +351,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (size) {
@@ -6513,7 +6523,7 @@ index 28d0611..28dfd54 100644
          desc->done      = 1;
      }
  
-@@ -227,17 +390,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +399,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6541,7 +6551,7 @@ index 28d0611..28dfd54 100644
 +     * still hung; the (2D routing + old bypass) combination has never
 +     * been tested. v73+ unchanged. */
 +    desc->src_bypass     = 1;
-+    desc->dst_bypass     = 0;
++    desc->dst_bypass     = r->force_dst_bypass ? 1 : 0; // v78: V3 override (see struct dma_ring_s); D1's 0 otherwise
 +#else
      desc->src_bypass     = 1;
      desc->dst_bypass     = 1;
@@ -6549,7 +6559,7 @@ index 28d0611..28dfd54 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +455,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +464,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6571,7 +6581,7 @@ index 28d0611..28dfd54 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -288,6 +480,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -288,6 +489,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
  
  #if __HVX_ARCH__ < 75
  static inline bool dma_ring_push_single_contig(dma_ring * r, dma_data ddata, size_t size) {
@@ -6592,7 +6602,7 @@ index 28d0611..28dfd54 100644
      return dma_ring_push_single_1d(r, ddata, size);
  }
  #else
-@@ -307,11 +513,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +522,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6648,7 +6658,7 @@ index 28d0611..28dfd54 100644
          }
      }
  
-@@ -330,6 +575,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +584,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
@@ -6674,7 +6684,7 @@ index 28d0611..28dfd54 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-@@ -388,7 +652,15 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
+@@ -388,7 +661,15 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
  
  static inline bool dma_queue_push(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows) {
      if (__builtin_expect(nrows == 0, 0)) {
@@ -6691,7 +6701,7 @@ index 28d0611..28dfd54 100644
      }
  
      // 1. Hot path: Contiguous or single-row (80-90% of calls)
-@@ -474,7 +746,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
+@@ -474,7 +755,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
          return dma_queue_push(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, nrows);
      }
  
@@ -6703,7 +6713,7 @@ index 28d0611..28dfd54 100644
  }
  
  // Direct mapped cache
-@@ -504,7 +779,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
+@@ -504,7 +788,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
      uint8_t * dst = c->base + (i * c->line_size);
  
      if (c->src[i] == src_addr) {
@@ -6843,7 +6853,7 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..8c2d7e5 100644
+index 712e898..6ea2345 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -18,6 +18,7 @@
@@ -6854,7 +6864,7 @@ index 712e898..8c2d7e5 100644
  #include <stdatomic.h>
  
  #include "htp-thread.h"
-@@ -442,6 +443,388 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +443,500 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -6944,6 +6954,30 @@ index 712e898..8c2d7e5 100644
 +        }
 +    }
 +    return tdesc->done != 0;
++}
++
++// v78: reset a worker's rings to their initial state (push_idx = pop_idx
++// = 0, tail = &desc[capacity-1]) — exactly what dma_ring_init sets.
++// Called after a sweep leg FAILS, so the stuck descriptor (done=0, never
++// popped) does not poison the next leg. dma_queue_pop spins FOREVER on
++// the descriptor at pop_idx, so without the reset the next leg's pop
++// would hang on the earlier stuck descriptor and report a false FAIL;
++// a later push's ring-full drain would do the same. The engine is IDLE
++// after a failed leg (DM0=0 per v76/v77), so no transfer is in flight
++// and discarding the stuck descriptor's slot is safe — the next leg's
++// push overwrites slot 0 (the push memsets the slot first). Also called
++// after T4 fails so the op starts from a clean ring. Resets both rings;
++// the fallback (ring1) never engages for these sizes, but resetting it
++// costs nothing and leaves the queue fully clean.
++static void dma_sweep_ring_reset(dma_queue * q) {
++    dma_ring * r0 = q->ring0;
++    r0->push_idx = 0;
++    r0->pop_idx = 0;
++    r0->tail = &r0->desc[r0->capacity - 1];
++    dma_ring * r1 = q->ring1;
++    r1->push_idx = 0;
++    r1->pop_idx = 0;
++    r1->tail = &r1->desc[r1->capacity - 1];
 +}
 +
 +static void dma_engine_init_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
@@ -7112,21 +7146,24 @@ index 712e898..8c2d7e5 100644
 +            // even a trivial DDR->DDR transfer.
 +        }
 +
-+        // v77: second-transfer sweep. T1 (above) proved the engine can
-+        // complete ONE DDR->DDR transfer. The op stalls on the SECOND
-+        // transfer, and v76 proved dmresume does not restart it
-+        // (dma-dm0 st=0x00000000 on every push). This sweep asks, leg by
-+        // leg, which second transfer stalls — so the next step is aimed
-+        // at the right thing. Each leg is pushed, waited on (bounded),
-+        // and verified before the next is issued. A FAIL on any leg
-+        // stops the sweep on this thread (the stuck descriptor is left
-+        // in place, as T1 does); other threads continue independently.
++        // v78: VTCM sweep. v77 proved the engine CAN do repeated DDR->DDR
++        // transfers (T1/T2/T3 all PASS, done=1, data match) and the
++        // failure is VTCM-specific (T4 DDR->VTCM 3072B FAIL done=0) — the
++        // "general stall" / keep-the-chain-fed hypothesis is refuted for
++        // DDR->DDR. This sweep varies ONE factor per leg to isolate what
++        // about the DDR->VTCM transfer fails. Order: T1, T2, T3 (kept),
++        // then V1, V2, V3, V4 (new, all 256B), then T4 (kept, 3072B).
++        // Unlike v77, a FAIL does NOT stop the sweep: each leg is
++        // independent, so after a FAIL the ring is reset
++        // (dma_sweep_ring_reset) and the next leg runs. A stuck
++        // descriptor left in the ring would make the next leg's pop spin
++        // forever, so the reset is what makes the legs independent.
 +        // Runs only if T1 passed cleanly (done=1, data match).
 +        if (sweep_go) {
 +            // --- Leg T2: second DDR->DDR, 256B, via dma_queue_push
-+            // (2D via D7, same as T1). Reuses the T1 buffers. If T2
-+            // FAILS, the stall is GENERAL: any second transfer stalls
-+            // after IDLE, and the fix is to keep the chain fed.
++            // (2D via D7, same as T1). Reuses the T1 buffers. (v77:
++            // a T2 FAIL meant the stall was GENERAL. v77's log showed
++            // T2 PASS, so the stall is not general.)
 +            for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
 +                tsrc[k] = (uint8_t) (0xA5 + k);
 +                tdst[k] = 0;
@@ -7135,11 +7172,10 @@ index 712e898..8c2d7e5 100644
 +            asm volatile ("syncht" ::: "memory");
 +            if (!dma_selftest_push_wait(th->dma_q, dma_make_data(tdst, tsrc), DMA_SELFTEST_SIZE)) {
 +                FARF(ERROR, "dma-sweep: thread %u leg T2 (2D DDR->DDR 256B) FAIL done=0 timeout", th->tid);
-+                return;
-+            }
-+            qurt_mem_cache_clean((qurt_addr_t) tdst, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
-+            asm volatile ("syncht" ::: "memory");
-+            {
++                dma_sweep_ring_reset(th->dma_q);
++            } else {
++                qurt_mem_cache_clean((qurt_addr_t) tdst, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++                asm volatile ("syncht" ::: "memory");
 +                int match2 = (memcmp(tdst, tsrc, DMA_SELFTEST_SIZE) == 0);
 +                if (!match2) {
 +                    int nmatch = 0;
@@ -7149,15 +7185,16 @@ index 712e898..8c2d7e5 100644
 +                        }
 +                    }
 +                    FARF(ERROR, "dma-sweep: thread %u leg T2 (2D DDR->DDR 256B) FAIL done=1 data MISMATCH %d/%d", th->tid, nmatch, DMA_SELFTEST_SIZE);
-+                    return;
++                    dma_sweep_ring_reset(th->dma_q);
++                } else {
++                    FARF(ALWAYS, "dma-sweep: thread %u leg T2 (2D DDR->DDR 256B) PASS done=1 data match", th->tid);
++                    dma_queue_pop(th->dma_q);
 +                }
-+                FARF(ALWAYS, "dma-sweep: thread %u leg T2 (2D DDR->DDR 256B) PASS done=1 data match", th->tid);
-+                dma_queue_pop(th->dma_q);
 +            }
 +            // --- Leg T3: DDR->DDR, 256B, forced 1D via
 +            // dma_ring_push_single_1d (bypasses the D7 2D routing).
-+            // If T3 FAILS after T2 passed, 1D-after-IDLE is broken
-+            // (2D works as a second transfer, 1D does not).
++            // (v77: a T3 FAIL after T2 passed would have meant
++            // 1D-after-IDLE is broken. v77's log showed T3 PASS.)
 +            for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
 +                tsrc[k] = (uint8_t) (0xA5 + k);
 +                tdst[k] = 0;
@@ -7166,11 +7203,10 @@ index 712e898..8c2d7e5 100644
 +            asm volatile ("syncht" ::: "memory");
 +            if (!dma_selftest_push_wait_1d(th->dma_q, dma_make_data(tdst, tsrc), DMA_SELFTEST_SIZE)) {
 +                FARF(ERROR, "dma-sweep: thread %u leg T3 (1D DDR->DDR 256B) FAIL done=0 timeout", th->tid);
-+                return;
-+            }
-+            qurt_mem_cache_clean((qurt_addr_t) tdst, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
-+            asm volatile ("syncht" ::: "memory");
-+            {
++                dma_sweep_ring_reset(th->dma_q);
++            } else {
++                qurt_mem_cache_clean((qurt_addr_t) tdst, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++                asm volatile ("syncht" ::: "memory");
 +                int match3 = (memcmp(tdst, tsrc, DMA_SELFTEST_SIZE) == 0);
 +                if (!match3) {
 +                    int nmatch = 0;
@@ -7180,22 +7216,107 @@ index 712e898..8c2d7e5 100644
 +                        }
 +                    }
 +                    FARF(ERROR, "dma-sweep: thread %u leg T3 (1D DDR->DDR 256B) FAIL done=1 data MISMATCH %d/%d", th->tid, nmatch, DMA_SELFTEST_SIZE);
-+                    return;
++                    dma_sweep_ring_reset(th->dma_q);
++                } else {
++                    FARF(ALWAYS, "dma-sweep: thread %u leg T3 (1D DDR->DDR 256B) PASS done=1 data match", th->tid);
++                    dma_queue_pop(th->dma_q);
 +                }
-+                FARF(ALWAYS, "dma-sweep: thread %u leg T3 (1D DDR->DDR 256B) PASS done=1 data match", th->tid);
-+                dma_queue_pop(th->dma_q);
++            }
++            // --- Legs V1-V4 (v78): VTCM sweep, all 256B. Each varies ONE
++            // factor from the passing T1/T2 baseline, so a PASS/FAIL
++            // isolates what about the DDR->VTCM transfer fails. All four
++            // run independently (a FAIL resets the ring and the next leg
++            // runs). done=1 ONLY is checked for all four — verifying the
++            // data would need a VTCM->DDR read-back, a separate transfer
++            // (V4 IS the read-back direction, but its VTCM source has no
++            // known data, so it is done=1 only too). The VTCM base comes
++            // from the htp_context (same as T4).
++            struct htp_context * sctx = (struct htp_context *) data;
++            if (!sctx->vtcm_base) {
++                FARF(ERROR, "dma-sweep: thread %u legs V1-V4 SKIP no VTCM base", th->tid);
++            } else {
++                // --- Leg V1: DDR->VTCM, 256B, 2D, D1 bypass. Same size,
++                // shape, and bypass as the passing T1/T2 — only the
++                // destination changes to VTCM. The key discriminator:
++                // V1 PASS = size-specific (3072B fails, 256B works);
++                // V1 FAIL = destination-specific (VTCM dst fails at any
++                // size).
++                for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++                    tsrc[k] = (uint8_t) (0xA5 + k);
++                }
++                qurt_mem_cache_clean((qurt_addr_t) tsrc, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
++                asm volatile ("syncht" ::: "memory");
++                if (!dma_selftest_push_wait(th->dma_q, dma_make_data(sctx->vtcm_base, tsrc), DMA_SELFTEST_SIZE)) {
++                    FARF(ERROR, "dma-sweep: thread %u leg V1 (2D DDR->VTCM 256B) FAIL done=0 timeout", th->tid);
++                    dma_sweep_ring_reset(th->dma_q);
++                } else {
++                    FARF(ALWAYS, "dma-sweep: thread %u leg V1 (2D DDR->VTCM 256B) PASS done=1", th->tid);
++                    dma_queue_pop(th->dma_q);
++                }
++                // --- Leg V2: DDR->VTCM, 256B, forced 1D via
++                // dma_ring_push_single_1d, D1 bypass. If V1 fails, does
++                // 1D differ from 2D for a VTCM destination?
++                for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++                    tsrc[k] = (uint8_t) (0xA5 + k);
++                }
++                qurt_mem_cache_clean((qurt_addr_t) tsrc, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
++                asm volatile ("syncht" ::: "memory");
++                if (!dma_selftest_push_wait_1d(th->dma_q, dma_make_data(sctx->vtcm_base, tsrc), DMA_SELFTEST_SIZE)) {
++                    FARF(ERROR, "dma-sweep: thread %u leg V2 (1D DDR->VTCM 256B) FAIL done=0 timeout", th->tid);
++                    dma_sweep_ring_reset(th->dma_q);
++                } else {
++                    FARF(ALWAYS, "dma-sweep: thread %u leg V2 (1D DDR->VTCM 256B) PASS done=1", th->tid);
++                    dma_queue_pop(th->dma_q);
++                }
++                // --- Leg V3: DDR->VTCM, 256B, 2D, dst_bypass=1
++                // (src_bypass=1, dst_bypass=1 — both bypass, the
++                // new-code values). If V1 fails, is the VTCM-side bypass
++                // the issue? The override is a per-ring flag
++                // (dma_ring.force_dst_bypass, dma-queue.h) — set just
++                // before the push and cleared right after, so no other
++                // thread's push can pick it up (the sweep runs on 3
++                // workers in parallel; a shared flag would race).
++                for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++                    tsrc[k] = (uint8_t) (0xA5 + k);
++                }
++                qurt_mem_cache_clean((qurt_addr_t) tsrc, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
++                asm volatile ("syncht" ::: "memory");
++                th->dma_q->ring0->force_dst_bypass = true;
++                bool v3_ok = dma_selftest_push_wait(th->dma_q, dma_make_data(sctx->vtcm_base, tsrc), DMA_SELFTEST_SIZE);
++                th->dma_q->ring0->force_dst_bypass = false;
++                if (!v3_ok) {
++                    FARF(ERROR, "dma-sweep: thread %u leg V3 (2D DDR->VTCM 256B dst_bypass=1) FAIL done=0 timeout", th->tid);
++                    dma_sweep_ring_reset(th->dma_q);
++                } else {
++                    FARF(ALWAYS, "dma-sweep: thread %u leg V3 (2D DDR->VTCM 256B dst_bypass=1) PASS done=1", th->tid);
++                    dma_queue_pop(th->dma_q);
++                }
++                // --- Leg V4: VTCM->DDR, 256B, 2D, D1 bypass. Src = the
++                // VTCM base, dst = the 256B DDR buffer. done=1 ONLY — the
++                // VTCM source has no known data (it is NOT preloaded with
++                // memcpy for this build), so no data check. If V4 PASSES,
++                // the engine can read VTCM and the failure is specific to
++                // writing to VTCM; if V4 FAILS, the engine cannot access
++                // VTCM in either direction.
++                if (!dma_selftest_push_wait(th->dma_q, dma_make_data(tdst, sctx->vtcm_base), DMA_SELFTEST_SIZE)) {
++                    FARF(ERROR, "dma-sweep: thread %u leg V4 (2D VTCM->DDR 256B) FAIL done=0 timeout", th->tid);
++                    dma_sweep_ring_reset(th->dma_q);
++                } else {
++                    FARF(ALWAYS, "dma-sweep: thread %u leg V4 (2D VTCM->DDR 256B) PASS done=1", th->tid);
++                    dma_queue_pop(th->dma_q);
++                }
 +            }
 +            // --- Leg T4: DDR->VTCM, 3072B (the op's load size), via
 +            // dma_queue_push (2D via D7). dst = the VTCM window base.
 +            // done=1 ONLY is checked — verifying the data would need a
 +            // VTCM->DDR read-back, a separate transfer. If T4 FAILS,
-+            // VTCM access is the problem. NOTE: a stalled T4 leaves a
-+            // stuck descriptor that wedges the engine/session and may
-+            // block Settings enumeration (the v60/v62 failure mode) —
-+            // that is the diagnostic working as intended, not a
-+            // regression; the dma-sweep FAIL line is the answer.
++            // VTCM access is the problem. NOTE (v78): unlike v77, a
++            // stalled T4 no longer leaves a stuck descriptor for the op
++            // to hang on — the ring is reset after the FAIL, so the op
++            // starts from a clean ring and stalls on its own VTCM load
++            // (the v76 pattern), not on T4's descriptor. The dma-sweep
++            // FAIL line is still the answer.
 +            {
-+                struct htp_context * sctx = (struct htp_context *) data;
 +                uint8_t * tsrc4 = dma_selftest_msrc4[i];
 +                if (!tsrc4) {
 +                    tsrc4 = dma_selftest_src4[i];
@@ -7210,10 +7331,11 @@ index 712e898..8c2d7e5 100644
 +                    asm volatile ("syncht" ::: "memory");
 +                    if (!dma_selftest_push_wait(th->dma_q, dma_make_data(sctx->vtcm_base, tsrc4), DMA_SWEEP_VTCM_SIZE)) {
 +                        FARF(ERROR, "dma-sweep: thread %u leg T4 (2D DDR->VTCM 3072B) FAIL done=0 timeout", th->tid);
-+                        return;
++                        dma_sweep_ring_reset(th->dma_q);
++                    } else {
++                        FARF(ALWAYS, "dma-sweep: thread %u leg T4 (2D DDR->VTCM 3072B) PASS done=1", th->tid);
++                        dma_queue_pop(th->dma_q);
 +                    }
-+                    FARF(ALWAYS, "dma-sweep: thread %u leg T4 (2D DDR->VTCM 3072B) PASS done=1", th->tid);
-+                    dma_queue_pop(th->dma_q);
 +                }
 +            }
 +        }
@@ -7243,7 +7365,7 @@ index 712e898..8c2d7e5 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +1068,39 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +1180,39 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -7283,7 +7405,7 @@ index 712e898..8c2d7e5 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1158,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1270,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
