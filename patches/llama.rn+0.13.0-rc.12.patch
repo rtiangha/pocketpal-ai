@@ -6287,10 +6287,21 @@ index 11d52a9..e4e212b 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..baaef88 100644
+index 28d0611..89eeb71 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-@@ -117,6 +117,13 @@ typedef struct {
+@@ -11,6 +11,10 @@
+ 
+ #include "htp-trace.h"
+ 
++#if __HVX_ARCH__ < 73
++#include "hvx-copy.h"  // v86: HVX vector memcpy for the bypass (dma_hvx_memcpy)
++#endif
++
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+@@ -117,6 +121,13 @@ typedef struct {
  
  #define DMA_FALLBACK_CAPACITY  16u            // descriptors in secondary fallback ring
  
@@ -6304,7 +6315,7 @@ index 28d0611..baaef88 100644
  typedef struct dma_ring_s dma_ring;
  struct dma_ring_s {
      dma_descriptor_2d * desc;      // descriptor pointers
-@@ -126,6 +133,16 @@ struct dma_ring_s {
+@@ -126,6 +137,16 @@ struct dma_ring_s {
      uint32_t            pop_idx;
      uint32_t            capacity;
      uint32_t            idx_mask;
@@ -6321,7 +6332,7 @@ index 28d0611..baaef88 100644
      struct htp_thread_trace * trace;
  };
  
-@@ -136,6 +153,26 @@ struct dma_queue_s {
+@@ -136,6 +157,33 @@ struct dma_queue_s {
      dma_ring *          ring0;     // Main descriptor ring state
      dma_ring *          ring1;     // Secondary fallback descriptor ring state
      bool                alias;     // When set, dma_queue_delete will not free the ring
@@ -6344,11 +6355,18 @@ index 28d0611..baaef88 100644
 +    // the engine directly. False until then (dma_queue_init memsets the
 +    // queue to 0). Op transfers run after htp_iface_start returns, so
 +    // there is no race: the workers are suspended after the init task.
++    bool                hvx_memcpy_ok;      // v86: set by the HVX memcpy
++    // self-test in main.c (dma_hvx_memcpy_selftest) on this queue's own
++    // worker thread; true only if ALL directions/sizes/alignments pass
++    // on that thread. The bypass uses the HVX vector memcpy when true,
++    // else the proven scalar memcpy (v85 behavior). False by default
++    // (dma_queue_init memsets the queue to 0), so the safe fallback is
++    // the default and the flag can never enable HVX memcpy unproven.
 +#endif
  };
  
  size_t      dma_queue_sizeof(size_t capacity);
-@@ -153,8 +190,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
+@@ -153,8 +201,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
  // TODO: technically we don't need these and could use Q6_dmstart/wait/etc instead
  // but those do not seem to always compiler properly.
  static inline void dmstart(void * next) {
@@ -6359,7 +6377,7 @@ index 28d0611..baaef88 100644
  }
  
  static inline void dmlink(void * cur, void * next) {
-@@ -174,6 +211,23 @@ static inline unsigned int dmwait(void) {
+@@ -174,6 +222,23 @@ static inline unsigned int dmwait(void) {
      return ret;
  }
  
@@ -6383,7 +6401,7 @@ index 28d0611..baaef88 100644
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +236,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +247,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
@@ -6518,7 +6536,7 @@ index 28d0611..baaef88 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -201,17 +371,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -201,17 +382,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (size) {
@@ -6567,7 +6585,7 @@ index 28d0611..baaef88 100644
          desc->done      = 1;
      }
  
-@@ -227,17 +419,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +430,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6603,7 +6621,7 @@ index 28d0611..baaef88 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +484,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +495,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6625,7 +6643,7 @@ index 28d0611..baaef88 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -288,6 +509,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -288,6 +520,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
  
  #if __HVX_ARCH__ < 75
  static inline bool dma_ring_push_single_contig(dma_ring * r, dma_data ddata, size_t size) {
@@ -6646,7 +6664,7 @@ index 28d0611..baaef88 100644
      return dma_ring_push_single_1d(r, ddata, size);
  }
  #else
-@@ -307,11 +542,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +553,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6702,7 +6720,7 @@ index 28d0611..baaef88 100644
          }
      }
  
-@@ -330,6 +604,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +615,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
@@ -6728,7 +6746,7 @@ index 28d0611..baaef88 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-@@ -386,10 +679,154 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
+@@ -386,10 +690,223 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
      return dma_ring_capacity(q->ring0);
  }
  
@@ -6764,6 +6782,96 @@ index 28d0611..baaef88 100644
 +static inline bool dma_queue_addr_is_ddr(dma_queue * q, dma_addr_t addr) {
 +    dma_addr_t vtcm_base = (q->vtcm_base != 0) ? q->vtcm_base : 0xFEC00000u;
 +    return addr >= 0xFDF00000u && addr < vtcm_base;
++}
++
++// v86: HVX vector memcpy for the bypass. Copies n bytes from src to dst
++// using 128-byte HVX vectors (hvx-copy.h). Alignment is handled by
++// selecting the hvx-copy.h variant matching the src/dst alignment:
++// aa (both 128B-aligned), au (dst aligned), ua (src aligned), uu
++// (neither). The unaligned variants use unaligned vector load/store for
++// the unaligned side and a partial-vector store for the tail, so there
++// is no separate scalar head/tail — the variants already encapsulate
++// the alignment handling. This is the function the v22/v24/v28 vector
++// copy got wrong (HVX loads from DDR read stale data); the v86 self-test
++// (dma_hvx_memcpy_selftest in main.c) proves it correct with the TVM
++// cache maintenance before it is ever used by the bypass. n == 0 is a
++// no-op. The caller must apply the TVM cache maintenance (invalidate
++// src before, flush dst after, syncht on the VTCM side) — see
++// dma_bypass_copy below, which is the only caller.
++static inline void dma_hvx_memcpy(uint8_t * dst, const uint8_t * src, size_t n) {
++    if (n == 0) {
++        return;
++    }
++    uint32_t nn = (uint32_t) n;
++    if (((uintptr_t) dst % 128 == 0) && ((uintptr_t) src % 128 == 0)) {
++        hvx_copy_aa(dst, src, nn, 1);
++    } else if ((uintptr_t) dst % 128 == 0) {
++        hvx_copy_au(dst, src, nn, 1);
++    } else if ((uintptr_t) src % 128 == 0) {
++        hvx_copy_ua(dst, src, nn, 1);
++    } else {
++        hvx_copy_uu(dst, src, nn, 1);
++    }
++}
++
++// v86: the bypass's copy + TVM coherence, factored so the self-test in
++// main.c calls the EXACT same path as the bypass. `use_hvx` selects the
++// HVX vector memcpy (true) or the scalar memcpy (false). The bypass
++// passes q->hvx_memcpy_ok; the self-test passes true to test the HVX
++// path. Cache maintenance (TVM: invalidate src before, flush dst after;
++// PR #13381 warns it is "NOT infallible"): applied ONLY to a non-VTCM
++// endpoint — never to a VTCM address (v61 crash, Fault PC 0x20104AB4,
++// error 0x7103), so the VTCM side gets only a syncht. Every other
++// endpoint (DDR, mmap'd file buffer, host buffer) is cached system RAM.
++// The copy is synchronous, on the caller's thread. `total` is the total
++// bytes for a contiguous transfer; for a strided transfer it is
++// row_size * nrows and the copy is row-by-row.
++static inline void dma_bypass_copy(dma_queue * q, uint8_t * d, const uint8_t * s, size_t total, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows, bool use_hvx) {
++    const bool dst_is_vtcm = dma_queue_addr_is_vtcm(q, (dma_addr_t) (uintptr_t) d);
++    const bool src_is_vtcm = dma_queue_addr_is_vtcm(q, (dma_addr_t) (uintptr_t) s);
++    const bool contiguous = (nrows == 1) || ((row_size == src_stride) && (row_size == dst_stride));
++    // Cache ops cover the bytes actually touched. For a strided transfer
++    // that is the full span, not just row_size * nrows (the stride can
++    // exceed the row size).
++    const size_t src_span = contiguous ? total : ((nrows - 1) * src_stride + row_size);
++    const size_t dst_span = contiguous ? total : ((nrows - 1) * dst_stride + row_size);
++    if (!src_is_vtcm) {
++        // non-VTCM src (DDR / mmap'd / host-buffer prefetch): invalidate
++        // before reading (cached system RAM).
++        qurt_mem_cache_clean((qurt_addr_t) s, (qurt_size_t) src_span, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++        asm volatile ("syncht" ::: "memory");
++    } else {
++        // VTCM src (writeback): NO cache op on VTCM (v61 crash). syncht
++        // orders the HVX VMEM stores before the loads that follow.
++        asm volatile ("syncht" ::: "memory");
++    }
++    if (use_hvx) {
++        if (contiguous) {
++            dma_hvx_memcpy(d, s, total);
++        } else {
++            for (size_t i = 0; i < nrows; i++) {
++                dma_hvx_memcpy(d + i * dst_stride, s + i * src_stride, row_size);
++            }
++        }
++    } else {
++        if (contiguous) {
++            memcpy(d, s, total);
++        } else {
++            for (size_t i = 0; i < nrows; i++) {
++                memcpy(d + i * dst_stride, s + i * src_stride, row_size);
++            }
++        }
++    }
++    if (!dst_is_vtcm) {
++        // non-VTCM dst (DDR / mmap'd / host-buffer writeback): flush
++        // after writing (cached system RAM).
++        qurt_mem_cache_clean((qurt_addr_t) d, (qurt_size_t) dst_span, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
++        asm volatile ("syncht" ::: "memory");
++    } else {
++        // VTCM dst (prefetch): NO cache op on VTCM. syncht orders the
++        // stores before the HVX VMEM loads that follow.
++        asm volatile ("syncht" ::: "memory");
++    }
 +}
 +#endif
 +
@@ -6813,54 +6921,33 @@ index 28d0611..baaef88 100644
 +     * ddata without touching the engine and the push/pop contract is
 +     * unchanged. The bypass only engages once main.c enables it (after
 +     * the init-task sweep), so the sweep legs still test the engine
-+     * directly. Workaround, not a fix. */
++     * directly. Workaround, not a fix.
++     *
++     * v86: the copy itself is now the HVX vector memcpy (dma_hvx_memcpy,
++     * 128-byte vectors via hvx-copy.h) when this queue's self-test
++     * passed (q->hvx_memcpy_ok, set by dma_hvx_memcpy_selftest in
++     * main.c), else the scalar memcpy above. v85's scalar memcpy is the
++     * decode bottleneck (~459 ms/token: every token re-reads ~1 GB of
++     * weights through it). The copy + coherence is factored into
++     * dma_bypass_copy so the self-test proves the EXACT path the bypass
++     * uses. If the self-test fails, the bypass falls back to scalar and
++     * v86 behaves exactly like v85. */
 +    if (q->vtcm_bypass_enabled &&
 +        !(dma_queue_addr_is_ddr(q, ddata.src) && dma_queue_addr_is_ddr(q, ddata.dst))) {
-+        const bool dst_is_vtcm = dma_queue_addr_is_vtcm(q, ddata.dst);
 +        const bool src_is_vtcm = dma_queue_addr_is_vtcm(q, ddata.src);
 +        if (nrows != 0) {
-+            uint8_t * d = (uint8_t *) (uintptr_t) ddata.dst;
-+            const uint8_t * s = (const uint8_t *) (uintptr_t) ddata.src;
-+            const size_t total = row_size * nrows;
-+            const bool contiguous = (nrows == 1) || ((row_size == src_stride) && (row_size == dst_stride));
-+            // Cache ops cover the bytes actually touched. For a strided
-+            // transfer that is the full span, not just row_size * nrows
-+            // (the stride can exceed the row size).
-+            const size_t src_span = contiguous ? total : ((nrows - 1) * src_stride + row_size);
-+            const size_t dst_span = contiguous ? total : ((nrows - 1) * dst_stride + row_size);
-+            if (!src_is_vtcm) {
-+                // non-VTCM src (DDR / mmap'd / host-buffer prefetch):
-+                // invalidate before reading (cached system RAM).
-+                qurt_mem_cache_clean((qurt_addr_t) s, (qurt_size_t) src_span, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
-+                asm volatile ("syncht" ::: "memory");
-+            } else {
-+                // VTCM src (writeback): NO cache op on VTCM (v61 crash).
-+                // syncht orders the HVX VMEM stores before the scalar loads.
-+                asm volatile ("syncht" ::: "memory");
-+            }
-+            if (contiguous) {
-+                memcpy(d, s, total);
-+            } else {
-+                for (size_t i = 0; i < nrows; i++) {
-+                    memcpy(d + i * dst_stride, s + i * src_stride, row_size);
-+                }
-+            }
-+            if (!dst_is_vtcm) {
-+                // non-VTCM dst (DDR / mmap'd / host-buffer writeback):
-+                // flush after writing (cached system RAM).
-+                qurt_mem_cache_clean((qurt_addr_t) d, (qurt_size_t) dst_span, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
-+                asm volatile ("syncht" ::: "memory");
-+            } else {
-+                // VTCM dst (prefetch): NO cache op on VTCM. syncht orders
-+                // the scalar stores before the HVX VMEM loads that follow.
-+                asm volatile ("syncht" ::: "memory");
-+            }
++            // v86: the copy + TVM coherence is factored into
++            // dma_bypass_copy (same path the self-test proves). HVX
++            // vector memcpy if this queue's self-test passed, else the
++            // proven scalar memcpy (v85 behavior).
++            dma_bypass_copy(q, (uint8_t *) (uintptr_t) ddata.dst, (const uint8_t *) (uintptr_t) ddata.src,
++                            row_size * nrows, dst_stride, src_stride, row_size, nrows, q->hvx_memcpy_ok);
 +        }
 +        if (q->vtcm_bypass_count == 0) {
-+            FARF(ALWAYS, "dma-bypass: first non-DDR transfer routed to memcpy (src=%x dst=%x rows=%u)", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
++            FARF(ALWAYS, "dma-bypass: first non-DDR transfer routed to %s memcpy (src=%x dst=%x rows=%u)", q->hvx_memcpy_ok ? "HVX" : "scalar", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
 +        }
 +        if (src_is_vtcm && q->vtcm_bypass_wb_count == 0) {
-+            FARF(ALWAYS, "dma-bypass: first VTCM->DDR writeback routed to memcpy (src=%x dst=%x rows=%u)", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
++            FARF(ALWAYS, "dma-bypass: first VTCM->DDR writeback routed to %s memcpy (src=%x dst=%x rows=%u)", q->hvx_memcpy_ok ? "HVX" : "scalar", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
 +        }
 +        if (src_is_vtcm) {
 +            q->vtcm_bypass_wb_count++;
@@ -6884,7 +6971,7 @@ index 28d0611..baaef88 100644
  
      // 1. Hot path: Contiguous or single-row (80-90% of calls)
      if (nrows == 1 || !((row_size ^ src_stride) | (row_size ^ dst_stride))) {
-@@ -474,7 +911,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
+@@ -474,7 +991,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
          return dma_queue_push(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, nrows);
      }
  
@@ -6896,7 +6983,7 @@ index 28d0611..baaef88 100644
  }
  
  // Direct mapped cache
-@@ -504,7 +944,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
+@@ -504,7 +1024,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
      uint8_t * dst = c->base + (i * c->line_size);
  
      if (c->src[i] == src_addr) {
@@ -7095,7 +7182,7 @@ index e87a30d..0576cb7 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..0f7cb25 100644
+index 712e898..f9abeed 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -18,12 +18,14 @@
@@ -7113,7 +7200,7 @@ index 712e898..0f7cb25 100644
  
  #define GGML_COMMON_DECL_C
  #include "ggml-common.h"
-@@ -442,6 +444,694 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +444,828 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -7156,6 +7243,17 @@ index 712e898..0f7cb25 100644
 +static uint8_t * dma_selftest_mdst[DMA_SELFTEST_MAX_THREADS];
 +// v77: malloc'd 3072-byte source for sweep leg T4 (DDR->VTCM).
 +static uint8_t * dma_selftest_msrc4[DMA_SELFTEST_MAX_THREADS];
++
++// v86: HVX memcpy self-test buffers (DDR). 64KB is the largest test size;
++// +128 bytes lets the self-test use a +1 unaligned offset. memalign(128)
++// in htp_iface_start (single thread, v65 pattern) so the aligned test
++// case is truly 128-byte aligned. NULL until allocated; the self-test
++// returns false (scalar fallback) if allocation failed.
++#define DMA_HVX_MEMCPY_SIZE 65536
++#define DMA_HVX_MEMCPY_BUF_SIZE (DMA_HVX_MEMCPY_SIZE + 128)
++#define DMA_HVX_MEMCPY_VTCM_SLICE 131072  // 128KB per-thread VTCM scratch slice
++static uint8_t * dma_hvx_memcpy_msrc[DMA_SELFTEST_MAX_THREADS];
++static uint8_t * dma_hvx_memcpy_mdst[DMA_SELFTEST_MAX_THREADS];
 +
 +// v60: bounded single 1D transfer on a worker's ring. Captures the slot
 +// from ring0->push_idx BEFORE the push (the descriptor lands at
@@ -7418,6 +7516,122 @@ index 712e898..0f7cb25 100644
 +         th->tid, npass_total, npass_total == 6 ? "PASS" : "FAIL");
 +}
 +
++// v86: HVX memcpy self-test. v85 proved the bypass works (model loads,
++// chat coherent) but the synchronous scalar memcpy in dma_queue_push is
++// the decode bottleneck (~459 ms/token: every token re-reads ~1 GB of
++// weights through it). HVX vector memcpy (128-byte vectors, dma_hvx_memcpy
++// in dma-queue.h) is the direct fix — but the v22/v24/v28 vector copy
++// produced degenerate output because HVX loads from DDR read stale data.
++// Those versions predate the TVM coherence recipe; the bypass already
++// invalidates the src before the copy, which may fix it for HVX loads
++// too. That is a TESTABLE hypothesis, not a proven fact, so this test
++// proves the mechanism FIRST (v81/v82 pattern) and the bypass uses HVX
++// memcpy ONLY if it passes. If it fails, the bypass falls back to the
++// proven scalar memcpy (v85 behavior) and v86 is never worse than v85.
++//
++// The test calls dma_bypass_copy (dma-queue.h) with use_hvx=true — the
++// EXACT path the bypass will use, including the TVM cache maintenance
++// (invalidate non-VTCM src before, flush non-VTCM dst after, syncht only
++// on the VTCM side). A test that omitted the cache ops would not prove
++// the bypass path. It uses only the bypass's copy (no DMA engine, no
++// ring), so it cannot disturb the DMA legs that follow, and it runs
++// FIRST in dma_engine_init_task (after the conversion test, before the
++// DMA legs) so its results are logged even if a later leg hangs.
++//
++// 9 checks: 3 directions (DDR->VTCM, VTCM->DDR, DDR->DDR) x 3 sizes
++// (256B, 4KB, 64KB). Each check copies once with 128-byte-aligned src/dst
++// and once with src+1/dst+1 (unaligned), and passes only if BOTH match
++// (scalar read-back vs the pattern). The result sets this queue's
++// hvx_memcpy_ok flag (per-queue, set by the owning thread — no race).
++// Each of the 3 worker threads gets its own DDR buffers (memalign'd in
++// htp_iface_start) and its own 128KB VTCM slice (vtcm_base + i*128KB),
++// so the parallel threads cannot clobber each other.
++static bool dma_hvx_memcpy_check(dma_queue * q, uint8_t * dst, uint8_t * src, size_t size, const char * dir, unsigned int tid) {
++    // Aligned copy (src and dst are 128-byte aligned by the caller).
++    for (size_t k = 0; k < size; k++) {
++        src[k] = (uint8_t) (0xA5 + k);
++        dst[k] = 0;
++    }
++    dma_bypass_copy(q, dst, src, size, size, size, size, 1, true);
++    if (memcmp(dst, src, size) != 0) {
++        int nmatch = 0;
++        for (size_t k = 0; k < size; k++) {
++            if (dst[k] == src[k]) {
++                nmatch++;
++            }
++        }
++        FARF(ERROR, "dma-hvxmemcpy-test: thread %u %s %uB aligned FAIL %d/%u bytes match src[0..7]=%02x %02x %02x %02x %02x %02x %02x %02x dst[0..7]=%02x %02x %02x %02x %02x %02x %02x %02x",
++             tid, dir, (unsigned) size, nmatch, (unsigned) size,
++             src[0], src[1], src[2], src[3], src[4], src[5], src[6], src[7],
++             dst[0], dst[1], dst[2], dst[3], dst[4], dst[5], dst[6], dst[7]);
++        return false;
++    }
++    // Unaligned copy (src+1, dst+1). The buffers are size+128, so
++    // +1+size fits.
++    uint8_t * src_u = src + 1;
++    uint8_t * dst_u = dst + 1;
++    for (size_t k = 0; k < size; k++) {
++        src_u[k] = (uint8_t) (0x5A + k);
++        dst_u[k] = 0;
++    }
++    dma_bypass_copy(q, dst_u, src_u, size, size, size, size, 1, true);
++    if (memcmp(dst_u, src_u, size) != 0) {
++        int nmatch = 0;
++        for (size_t k = 0; k < size; k++) {
++            if (dst_u[k] == src_u[k]) {
++                nmatch++;
++            }
++        }
++        FARF(ERROR, "dma-hvxmemcpy-test: thread %u %s %uB unaligned FAIL %d/%u bytes match",
++             tid, dir, (unsigned) size, nmatch, (unsigned) size);
++        return false;
++    }
++    FARF(ALWAYS, "dma-hvxmemcpy-test: thread %u %s %uB aligned+unaligned PASS", tid, dir, (unsigned) size);
++    return true;
++}
++
++static bool dma_hvx_memcpy_selftest(const htp_thread_t * th, unsigned int i, void * data) {
++    int npass_total = 0;  // of 9 checks: 3 directions x 3 sizes
++    dma_queue * q = th->dma_q;
++    struct htp_context * sctx = (struct htp_context *) data;
++    uint8_t * msrc = (i < DMA_SELFTEST_MAX_THREADS) ? dma_hvx_memcpy_msrc[i] : NULL;
++    uint8_t * mdst = (i < DMA_SELFTEST_MAX_THREADS) ? dma_hvx_memcpy_mdst[i] : NULL;
++    uint8_t * vtcm = (sctx && sctx->vtcm_base) ? (uint8_t *) sctx->vtcm_base : NULL;
++    if (!q || !msrc || !mdst || !vtcm) {
++        FARF(ERROR, "dma-hvxmemcpy-test: thread %u SKIP (missing queue/buffers/VTCM), HVX memcpy DISABLED", th->tid);
++        if (q) {
++            q->hvx_memcpy_ok = false;
++        }
++        return false;
++    }
++    // Per-thread VTCM slice (128KB), so the 3 parallel threads do not
++    // clobber each other. The slice is within the 4MB VTCM (3 x 128KB =
++    // 384KB) and is scratch only: the op overwrites VTCM with its own
++    // data after init, and the sweep legs use vtcm_base (offset 0).
++    uint8_t * vtcm_slice = vtcm + (size_t) i * DMA_HVX_MEMCPY_VTCM_SLICE;
++    static const size_t sizes[3] = {256, 4096, DMA_HVX_MEMCPY_SIZE};
++    for (int s = 0; s < 3; s++) {
++        if (dma_hvx_memcpy_check(q, vtcm_slice, msrc, sizes[s], "DDR->VTCM", th->tid)) {
++            npass_total++;
++        }
++    }
++    for (int s = 0; s < 3; s++) {
++        if (dma_hvx_memcpy_check(q, mdst, vtcm_slice, sizes[s], "VTCM->DDR", th->tid)) {
++            npass_total++;
++        }
++    }
++    for (int s = 0; s < 3; s++) {
++        if (dma_hvx_memcpy_check(q, mdst, msrc, sizes[s], "DDR->DDR", th->tid)) {
++            npass_total++;
++        }
++    }
++    bool ok = (npass_total == 9);
++    q->hvx_memcpy_ok = ok;
++    FARF(ALWAYS, "dma-hvxmemcpy-test: thread %u OVERALL %d/9 %s, HVX memcpy %s",
++         th->tid, npass_total, ok ? "PASS" : "FAIL", ok ? "ENABLED" : "DISABLED (scalar fallback)");
++    return ok;
++}
++
 +static void dma_engine_init_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
 +    (void) n;
 +    // v43: only the real worker threads (i >= 1) pause their engine. i == 0
@@ -7437,6 +7651,13 @@ index 712e898..0f7cb25 100644
 +    // vector registers / local memory (no DMA engine, no VTCM), so its
 +    // results are logged even if a later DMA leg hangs.
 +    dma_conv_selftest(th);
++
++    // v86: HVX memcpy self-test, right after the conversion test and
++    // before any DMA leg. It uses only the bypass's copy (no DMA engine,
++    // no ring), so it cannot disturb the DMA legs that follow. Sets this
++    // thread's queue hvx_memcpy_ok flag (true only if all 9 checks pass);
++    // the bypass reads the flag when it is enabled after the init task.
++    dma_hvx_memcpy_selftest(th, i, data);
 +
 +    // v56: DMA engine self-test. Correction to the v51-v55 reading: the
 +    // "descriptors 0 and 1 completed" conclusion was wrong. In op_unary's
@@ -7808,7 +8029,7 @@ index 712e898..0f7cb25 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -677,6 +1367,19 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -677,6 +1501,19 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
          dma_ptr_curr += size_dma_q;
      }
  
@@ -7828,7 +8049,7 @@ index 712e898..0f7cb25 100644
      ctx->ddr_spad_size = HTP_DDR_SPAD_SIZE;
      ctx->ddr_spad_base = memalign(128, ctx->ddr_spad_size);
  
-@@ -685,6 +1388,53 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +1522,64 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -7859,6 +8080,17 @@ index 712e898..0f7cb25 100644
 +        if (!dma_selftest_msrc4[i]) {
 +            dma_selftest_msrc4[i] = (uint8_t *) malloc(DMA_SWEEP_VTCM_SIZE);
 +        }
++        // v86: HVX memcpy self-test buffers (128-byte aligned via
++        // memalign, so the aligned test case is truly aligned; +128
++        // bytes for the +1 unaligned offset). Allocated once per slot
++        // (guarded by NULL); on failure the self-test returns false
++        // (scalar fallback).
++        if (!dma_hvx_memcpy_msrc[i]) {
++            dma_hvx_memcpy_msrc[i] = (uint8_t *) memalign(128, DMA_HVX_MEMCPY_BUF_SIZE);
++        }
++        if (!dma_hvx_memcpy_mdst[i]) {
++            dma_hvx_memcpy_mdst[i] = (uint8_t *) memalign(128, DMA_HVX_MEMCPY_BUF_SIZE);
++        }
 +    }
 +
 +    work_queue_wakeup(ctx->hvx_queue);
@@ -7882,7 +8114,7 @@ index 712e898..0f7cb25 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1492,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1637,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
