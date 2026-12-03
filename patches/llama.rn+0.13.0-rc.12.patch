@@ -6843,7 +6843,7 @@ index e87a30d..3e11dfd 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..2f3f45a 100644
+index 712e898..8c2d7e5 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -18,6 +18,7 @@
@@ -6854,7 +6854,7 @@ index 712e898..2f3f45a 100644
  #include <stdatomic.h>
  
  #include "htp-thread.h"
-@@ -442,6 +443,246 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +443,388 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -6879,6 +6879,13 @@ index 712e898..2f3f45a 100644
 +static uint8_t dma_selftest_dst2[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
 +// v62: third DDR destination for the VTCM->DDR read-back test.
 +static uint8_t dma_selftest_dst3[DMA_SELFTEST_MAX_THREADS][DMA_SELFTEST_SIZE];
++// v77: sweep leg T4 (DDR->VTCM) needs a 3072-byte DDR source, matching the
++// op's VTCM load size (row_size 3072). The 256-byte msrc buffer is too
++// small — a 3072-byte transfer from it would be a heap over-read. So T4
++// gets its own 3072-byte source, malloc'd in htp_iface_start (same
++// single-threaded pattern as msrc/mdst) with a static fallback.
++#define DMA_SWEEP_VTCM_SIZE 3072
++static uint8_t dma_selftest_src4[DMA_SELFTEST_MAX_THREADS][DMA_SWEEP_VTCM_SIZE];
 +// v65: pre-allocated (single-threaded) malloc'd buffers for the DDR->DDR
 +// self-test. v64 malloc'd inside the parallel init task and the DSP's
 +// malloc proved not thread-safe: threads 2 and 3 got the SAME dst address
@@ -6888,6 +6895,8 @@ index 712e898..2f3f45a 100644
 +// allocated; the init task falls back to the static buffers if so.
 +static uint8_t * dma_selftest_msrc[DMA_SELFTEST_MAX_THREADS];
 +static uint8_t * dma_selftest_mdst[DMA_SELFTEST_MAX_THREADS];
++// v77: malloc'd 3072-byte source for sweep leg T4 (DDR->VTCM).
++static uint8_t * dma_selftest_msrc4[DMA_SELFTEST_MAX_THREADS];
 +
 +// v60: bounded single 1D transfer on a worker's ring. Captures the slot
 +// from ring0->push_idx BEFORE the push (the descriptor lands at
@@ -6901,6 +6910,28 @@ index 712e898..2f3f45a 100644
 +    dma_ring * r0 = q->ring0;
 +    uint32_t slot = r0->push_idx;
 +    if (!dma_queue_push(q, ddata, size, size, size, 1)) {
++        return false;
++    }
++    dma_descriptor_1d * tdesc = (dma_descriptor_1d *) &r0->desc[slot];
++    unsigned int spin = 0;
++    while (!tdesc->done) {
++        Q6_dccleaninva_A((void *) tdesc);
++        asm volatile ("syncht" ::: "memory");
++        if (++spin == 10000000u) {
++            break;
++        }
++    }
++    return tdesc->done != 0;
++}
++
++// v77: bounded single 1D transfer, like dma_selftest_push_wait but forcing
++// 1D routing via dma_ring_push_single_1d (bypasses the D7 2D routing in
++// dma_ring_push_single_contig). Used by sweep leg T3. Same slot-capture +
++// bounded done-spin; does NOT pop — the caller pops on success.
++static bool dma_selftest_push_wait_1d(dma_queue * q, dma_data ddata, size_t size) {
++    dma_ring * r0 = q->ring0;
++    uint32_t slot = r0->push_idx;
++    if (!dma_ring_push_single_1d(r0, ddata, size)) {
 +        return false;
 +    }
 +    dma_descriptor_1d * tdesc = (dma_descriptor_1d *) &r0->desc[slot];
@@ -7015,6 +7046,10 @@ index 712e898..2f3f45a 100644
 +                break;
 +            }
 +        }
++        // v77: gates the second-transfer sweep below. Set true only if
++        // T1 passes cleanly (done=1, data match); a T1 timeout or
++        // mismatch leaves it false and the sweep does not run.
++        bool sweep_go = false;
 +        if (tdesc->done) {
 +            // v63: invalidate dst with the QURT cache API (see the src
 +            // flush above) so the CPU re-reads it from DDR instead of a
@@ -7024,6 +7059,7 @@ index 712e898..2f3f45a 100644
 +            asm volatile ("syncht" ::: "memory");
 +            int match = (memcmp(tdst, tsrc, DMA_SELFTEST_SIZE) == 0);
 +            FARF(ALWAYS, "dma-selftest: thread %u PASS done=1 data %s", th->tid, match ? "match" : "MISMATCH");
++            sweep_go = (match != 0);
 +            if (!match) {
 +                // v58: the engine completed the transfer but moved the
 +                // wrong bytes. Log how many bytes match and the first 16
@@ -7076,6 +7112,112 @@ index 712e898..2f3f45a 100644
 +            // even a trivial DDR->DDR transfer.
 +        }
 +
++        // v77: second-transfer sweep. T1 (above) proved the engine can
++        // complete ONE DDR->DDR transfer. The op stalls on the SECOND
++        // transfer, and v76 proved dmresume does not restart it
++        // (dma-dm0 st=0x00000000 on every push). This sweep asks, leg by
++        // leg, which second transfer stalls — so the next step is aimed
++        // at the right thing. Each leg is pushed, waited on (bounded),
++        // and verified before the next is issued. A FAIL on any leg
++        // stops the sweep on this thread (the stuck descriptor is left
++        // in place, as T1 does); other threads continue independently.
++        // Runs only if T1 passed cleanly (done=1, data match).
++        if (sweep_go) {
++            // --- Leg T2: second DDR->DDR, 256B, via dma_queue_push
++            // (2D via D7, same as T1). Reuses the T1 buffers. If T2
++            // FAILS, the stall is GENERAL: any second transfer stalls
++            // after IDLE, and the fix is to keep the chain fed.
++            for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++                tsrc[k] = (uint8_t) (0xA5 + k);
++                tdst[k] = 0;
++            }
++            qurt_mem_cache_clean((qurt_addr_t) tsrc, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
++            asm volatile ("syncht" ::: "memory");
++            if (!dma_selftest_push_wait(th->dma_q, dma_make_data(tdst, tsrc), DMA_SELFTEST_SIZE)) {
++                FARF(ERROR, "dma-sweep: thread %u leg T2 (2D DDR->DDR 256B) FAIL done=0 timeout", th->tid);
++                return;
++            }
++            qurt_mem_cache_clean((qurt_addr_t) tdst, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++            asm volatile ("syncht" ::: "memory");
++            {
++                int match2 = (memcmp(tdst, tsrc, DMA_SELFTEST_SIZE) == 0);
++                if (!match2) {
++                    int nmatch = 0;
++                    for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++                        if (tdst[k] == tsrc[k]) {
++                            nmatch++;
++                        }
++                    }
++                    FARF(ERROR, "dma-sweep: thread %u leg T2 (2D DDR->DDR 256B) FAIL done=1 data MISMATCH %d/%d", th->tid, nmatch, DMA_SELFTEST_SIZE);
++                    return;
++                }
++                FARF(ALWAYS, "dma-sweep: thread %u leg T2 (2D DDR->DDR 256B) PASS done=1 data match", th->tid);
++                dma_queue_pop(th->dma_q);
++            }
++            // --- Leg T3: DDR->DDR, 256B, forced 1D via
++            // dma_ring_push_single_1d (bypasses the D7 2D routing).
++            // If T3 FAILS after T2 passed, 1D-after-IDLE is broken
++            // (2D works as a second transfer, 1D does not).
++            for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++                tsrc[k] = (uint8_t) (0xA5 + k);
++                tdst[k] = 0;
++            }
++            qurt_mem_cache_clean((qurt_addr_t) tsrc, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
++            asm volatile ("syncht" ::: "memory");
++            if (!dma_selftest_push_wait_1d(th->dma_q, dma_make_data(tdst, tsrc), DMA_SELFTEST_SIZE)) {
++                FARF(ERROR, "dma-sweep: thread %u leg T3 (1D DDR->DDR 256B) FAIL done=0 timeout", th->tid);
++                return;
++            }
++            qurt_mem_cache_clean((qurt_addr_t) tdst, DMA_SELFTEST_SIZE, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++            asm volatile ("syncht" ::: "memory");
++            {
++                int match3 = (memcmp(tdst, tsrc, DMA_SELFTEST_SIZE) == 0);
++                if (!match3) {
++                    int nmatch = 0;
++                    for (int k = 0; k < DMA_SELFTEST_SIZE; k++) {
++                        if (tdst[k] == tsrc[k]) {
++                            nmatch++;
++                        }
++                    }
++                    FARF(ERROR, "dma-sweep: thread %u leg T3 (1D DDR->DDR 256B) FAIL done=1 data MISMATCH %d/%d", th->tid, nmatch, DMA_SELFTEST_SIZE);
++                    return;
++                }
++                FARF(ALWAYS, "dma-sweep: thread %u leg T3 (1D DDR->DDR 256B) PASS done=1 data match", th->tid);
++                dma_queue_pop(th->dma_q);
++            }
++            // --- Leg T4: DDR->VTCM, 3072B (the op's load size), via
++            // dma_queue_push (2D via D7). dst = the VTCM window base.
++            // done=1 ONLY is checked — verifying the data would need a
++            // VTCM->DDR read-back, a separate transfer. If T4 FAILS,
++            // VTCM access is the problem. NOTE: a stalled T4 leaves a
++            // stuck descriptor that wedges the engine/session and may
++            // block Settings enumeration (the v60/v62 failure mode) —
++            // that is the diagnostic working as intended, not a
++            // regression; the dma-sweep FAIL line is the answer.
++            {
++                struct htp_context * sctx = (struct htp_context *) data;
++                uint8_t * tsrc4 = dma_selftest_msrc4[i];
++                if (!tsrc4) {
++                    tsrc4 = dma_selftest_src4[i];
++                }
++                if (!sctx->vtcm_base) {
++                    FARF(ERROR, "dma-sweep: thread %u leg T4 (2D DDR->VTCM 3072B) SKIP no VTCM base", th->tid);
++                } else {
++                    for (int k = 0; k < DMA_SWEEP_VTCM_SIZE; k++) {
++                        tsrc4[k] = (uint8_t) (0xA5 + k);
++                    }
++                    qurt_mem_cache_clean((qurt_addr_t) tsrc4, DMA_SWEEP_VTCM_SIZE, QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
++                    asm volatile ("syncht" ::: "memory");
++                    if (!dma_selftest_push_wait(th->dma_q, dma_make_data(sctx->vtcm_base, tsrc4), DMA_SWEEP_VTCM_SIZE)) {
++                        FARF(ERROR, "dma-sweep: thread %u leg T4 (2D DDR->VTCM 3072B) FAIL done=0 timeout", th->tid);
++                        return;
++                    }
++                    FARF(ALWAYS, "dma-sweep: thread %u leg T4 (2D DDR->VTCM 3072B) PASS done=1", th->tid);
++                    dma_queue_pop(th->dma_q);
++                }
++            }
++        }
++
 +        // v68: the VTCM self-test legs (v62 read-back, v60 round-trip) are
 +        // REMOVED, not just disabled. v67 proved they wedge the engine:
 +        // both FAIL (done=0, eng=1) and leave a stuck descriptor with the
@@ -7101,7 +7243,7 @@ index 712e898..2f3f45a 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -685,6 +926,36 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +1068,39 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -7129,6 +7271,9 @@ index 712e898..2f3f45a 100644
 +        if (!dma_selftest_mdst[i]) {
 +            dma_selftest_mdst[i] = (uint8_t *) malloc(DMA_SELFTEST_SIZE);
 +        }
++        if (!dma_selftest_msrc4[i]) {
++            dma_selftest_msrc4[i] = (uint8_t *) malloc(DMA_SWEEP_VTCM_SIZE);
++        }
 +    }
 +
 +    work_queue_wakeup(ctx->hvx_queue);
@@ -7138,7 +7283,7 @@ index 712e898..2f3f45a 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1013,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1158,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
