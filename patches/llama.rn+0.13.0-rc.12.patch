@@ -6269,7 +6269,7 @@ index 11d52a9..9849ed5 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..562ceeb 100644
+index 28d0611..28dfd54 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -117,6 +117,13 @@ typedef struct {
@@ -6305,7 +6305,7 @@ index 28d0611..562ceeb 100644
  }
  
  static inline void dmlink(void * cur, void * next) {
-@@ -174,6 +182,12 @@ static inline unsigned int dmwait(void) {
+@@ -174,6 +182,23 @@ static inline unsigned int dmwait(void) {
      return ret;
  }
  
@@ -6315,10 +6315,21 @@ index 28d0611..562ceeb 100644
 +    return ret;
 +}
 +
++// v76 (dmresume): resume the DMA engine after a pause, using the DM0
++// value dmpause() returned. Mirrors the UserDMA reference
++// (UserDMAInstructions.h:47-49), which defines dmresume() but NEVER
++// calls it — neither the reference nor ggml has a call site. If
++// dmpause() leaves the engine PAUSED (not truly IDLE), only dmresume()
++// restarts it, which would explain v75's "IDLE but dmstart ignored"
++// (0 pause-timeouts, yet the transfer never completed).
++static inline void dmresume(unsigned int dm0) {
++    asm volatile(" dmresume(%0)" : : "r"(dm0));
++}
++
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +196,122 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +207,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
@@ -6379,7 +6390,14 @@ index 28d0611..562ceeb 100644
 +// reports IDLE. Factored out of the v51/v52 serial-dmstart block (which
 +// did this before every dmstart); now only the dmstart path needs it —
 +// the dmlink path must NOT wait, or chaining is defeated.
-+static inline void dma_ring_wait_idle_for_dmstart(dma_ring * r) {
++// v76: return the FULL DM0 value (not just the status bits) so the caller
++// can pass it to dmresume(), and log it (dma-dm0) so the descriptor
++// address is visible. DM0[31:4] is the current descriptor address
++// (UserDMARegisters.h: DM0_DESC_ADDR_MASK 0xFFFFFFF0), DM0[1:0] the
++// status. The helper previously discarded the address; logging it
++// distinguishes "dmstart ignored" (address never advances to the new
++// descriptor) from "transfer accepted but stalled" (address advances).
++static inline unsigned int dma_ring_wait_idle_for_dmstart(dma_ring * r) {
 +    unsigned int pause_iters = 0;
 +    unsigned int st = 0;
 +    while (((st = dmpause()) & DM0_STATUS_MASK) != DM0_STATUS_IDLE) {
@@ -6389,6 +6407,9 @@ index 28d0611..562ceeb 100644
 +            break;
 +        }
 +    }
++    FARF(ERROR, "dma-dm0: st=0x%08x desc_addr=0x%08x status=%u",
++        st, st & 0xFFFFFFF0u, st & DM0_STATUS_MASK);
++    return st;
 +}
 +
  static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t size) {
@@ -6443,7 +6464,7 @@ index 28d0611..562ceeb 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -201,17 +321,33 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -201,17 +342,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (size) {
@@ -6478,7 +6499,13 @@ index 28d0611..562ceeb 100644
 +        // IDLE first (v52's lesson: done==1 does not mean the engine
 +        // has returned to IDLE; a dmstart issued while it is still in
 +        // RUN state is ignored).
-+        dma_ring_wait_idle_for_dmstart(r);
++        // v76 (dmresume): resume the engine with the full DM0 value the
++        // helper returned, then dmstart as before. See the dmresume
++        // definition above — if dmpause() leaves the engine PAUSED
++        // rather than truly IDLE, dmstart alone is ignored (v75) and
++        // only dmresume() restarts it.
++        unsigned int dm0 = dma_ring_wait_idle_for_dmstart(r);
++        dmresume(dm0);
 +        dmstart(desc);
          r->tail = (dma_descriptor_2d *) desc;
      } else {
@@ -6486,7 +6513,7 @@ index 28d0611..562ceeb 100644
          desc->done      = 1;
      }
  
-@@ -227,17 +363,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +390,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6522,7 +6549,7 @@ index 28d0611..562ceeb 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +428,17 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +455,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6536,12 +6563,15 @@ index 28d0611..562ceeb 100644
 +
 +        // v75 (serial dmstart): every non-dummy transfer is dmstarted
 +        // individually — no dmlink (see the 1D push for the reasoning).
-+        dma_ring_wait_idle_for_dmstart(r);
++        // v76 (dmresume): resume the engine with the full DM0 value the
++        // helper returned, then dmstart as before (see the 1D push).
++        unsigned int dm0 = dma_ring_wait_idle_for_dmstart(r);
++        dmresume(dm0);
 +        dmstart(desc);
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -288,6 +450,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -288,6 +480,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
  
  #if __HVX_ARCH__ < 75
  static inline bool dma_ring_push_single_contig(dma_ring * r, dma_data ddata, size_t size) {
@@ -6562,7 +6592,7 @@ index 28d0611..562ceeb 100644
      return dma_ring_push_single_1d(r, ddata, size);
  }
  #else
-@@ -307,11 +483,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +513,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6618,7 +6648,7 @@ index 28d0611..562ceeb 100644
          }
      }
  
-@@ -330,6 +545,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +575,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
@@ -6644,7 +6674,7 @@ index 28d0611..562ceeb 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-@@ -388,7 +622,15 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
+@@ -388,7 +652,15 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
  
  static inline bool dma_queue_push(dma_queue * q, dma_data ddata, size_t dst_stride, size_t src_stride, size_t row_size, size_t nrows) {
      if (__builtin_expect(nrows == 0, 0)) {
@@ -6661,7 +6691,7 @@ index 28d0611..562ceeb 100644
      }
  
      // 1. Hot path: Contiguous or single-row (80-90% of calls)
-@@ -474,7 +716,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
+@@ -474,7 +746,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
          return dma_queue_push(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, nrows);
      }
  
@@ -6673,7 +6703,7 @@ index 28d0611..562ceeb 100644
  }
  
  // Direct mapped cache
-@@ -504,7 +749,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
+@@ -504,7 +779,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
      uint8_t * dst = c->base + (i * c->line_size);
  
      if (c->src[i] == src_addr) {
