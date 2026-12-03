@@ -69,6 +69,12 @@ class MainApplication : Application(), ReactApplication {
     // sees them.
     Os.setenv("GGML_HEXAGON_NHMX", "0", true)
     Os.setenv("GGML_HEXAGON_MM_SELECT", "1", true)
+    // Hexagon HOSTBUF=0 (upstream llama.cpp PR #1125, PocketPal 1.25.0):
+    // disable host buffers — on v73 they overflow the DSP address space
+    // and abort at load; on the S21 (v68) the v83 run stalled on a DMA
+    // transfer to a host-buffer address (0x40a00000) the engine cannot
+    // complete. Must be set before SoLoader.init, like the lines above.
+    Os.setenv("GGML_HEXAGON_HOSTBUF", "0", true)
     SoLoader.init(this, OpenSourceMergedSoMapping)
     if (BuildConfig.IS_NEW_ARCHITECTURE_ENABLED) {
       // If you opted-in for the New Architecture, we load the native entry point for this app.
