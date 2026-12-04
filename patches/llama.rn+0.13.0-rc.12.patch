@@ -6287,7 +6287,7 @@ index 11d52a9..e4e212b 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..89eeb71 100644
+index 28d0611..b36060e 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -11,6 +11,10 @@
@@ -6746,7 +6746,7 @@ index 28d0611..89eeb71 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-@@ -386,10 +690,223 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
+@@ -386,10 +690,237 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
      return dma_ring_capacity(q->ring0);
  }
  
@@ -6931,23 +6931,37 @@ index 28d0611..89eeb71 100644
 +     * weights through it). The copy + coherence is factored into
 +     * dma_bypass_copy so the self-test proves the EXACT path the bypass
 +     * uses. If the self-test fails, the bypass falls back to scalar and
-+     * v86 behaves exactly like v85. */
++     * v86 behaves exactly like v85.
++     *
++     * v88: HVX memcpy is used ONLY when NEITHER endpoint is in the VTCM
++     * window (use_hvx below). The v88 self-test is DDR->DDR only, so it
++     * proves HVX memcpy for DDR, not for VTCM; VTCM transfers ALWAYS use
++     * scalar memcpy. See dma_hvx_memcpy_selftest in main.c. */
 +    if (q->vtcm_bypass_enabled &&
 +        !(dma_queue_addr_is_ddr(q, ddata.src) && dma_queue_addr_is_ddr(q, ddata.dst))) {
 +        const bool src_is_vtcm = dma_queue_addr_is_vtcm(q, ddata.src);
++        const bool dst_is_vtcm = dma_queue_addr_is_vtcm(q, ddata.dst);
++        // v88: HVX memcpy ONLY if this queue's self-test passed AND
++        // NEITHER endpoint is in the VTCM window. The v88 self-test is
++        // DDR->DDR only (it proves HVX memcpy for DDR, not for VTCM),
++        // so any transfer involving VTCM ALWAYS uses the proven scalar
++        // memcpy (v85 behavior). This keeps the VTCM hot path on scalar
++        // (decode stays ~2.2 t/s in v88) but lets non-VTCM bypass
++        // transfers (e.g. DDR->mmap'd) use HVX memcpy once proven.
++        const bool use_hvx = q->hvx_memcpy_ok && !src_is_vtcm && !dst_is_vtcm;
 +        if (nrows != 0) {
 +            // v86: the copy + TVM coherence is factored into
 +            // dma_bypass_copy (same path the self-test proves). HVX
-+            // vector memcpy if this queue's self-test passed, else the
-+            // proven scalar memcpy (v85 behavior).
++            // vector memcpy if use_hvx (above), else the proven scalar
++            // memcpy (v85 behavior).
 +            dma_bypass_copy(q, (uint8_t *) (uintptr_t) ddata.dst, (const uint8_t *) (uintptr_t) ddata.src,
-+                            row_size * nrows, dst_stride, src_stride, row_size, nrows, q->hvx_memcpy_ok);
++                            row_size * nrows, dst_stride, src_stride, row_size, nrows, use_hvx);
 +        }
 +        if (q->vtcm_bypass_count == 0) {
-+            FARF(ALWAYS, "dma-bypass: first non-DDR transfer routed to %s memcpy (src=%x dst=%x rows=%u)", q->hvx_memcpy_ok ? "HVX" : "scalar", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
++            FARF(ALWAYS, "dma-bypass: first non-DDR transfer routed to %s memcpy (src=%x dst=%x rows=%u)", use_hvx ? "HVX" : "scalar", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
 +        }
 +        if (src_is_vtcm && q->vtcm_bypass_wb_count == 0) {
-+            FARF(ALWAYS, "dma-bypass: first VTCM->DDR writeback routed to %s memcpy (src=%x dst=%x rows=%u)", q->hvx_memcpy_ok ? "HVX" : "scalar", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
++            FARF(ALWAYS, "dma-bypass: first VTCM->DDR writeback routed to %s memcpy (src=%x dst=%x rows=%u)", use_hvx ? "HVX" : "scalar", (unsigned int) ddata.src, (unsigned int) ddata.dst, (unsigned int) nrows);
 +        }
 +        if (src_is_vtcm) {
 +            q->vtcm_bypass_wb_count++;
@@ -6971,7 +6985,7 @@ index 28d0611..89eeb71 100644
  
      // 1. Hot path: Contiguous or single-row (80-90% of calls)
      if (nrows == 1 || !((row_size ^ src_stride) | (row_size ^ dst_stride))) {
-@@ -474,7 +991,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
+@@ -474,7 +1005,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
          return dma_queue_push(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, nrows);
      }
  
@@ -6983,7 +6997,7 @@ index 28d0611..89eeb71 100644
  }
  
  // Direct mapped cache
-@@ -504,7 +1024,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
+@@ -504,7 +1038,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
      uint8_t * dst = c->base + (i * c->line_size);
  
      if (c->src[i] == src_addr) {
@@ -7182,7 +7196,7 @@ index e87a30d..0576cb7 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..46f893d 100644
+index 712e898..59f62c9 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -18,12 +18,14 @@
@@ -7200,7 +7214,7 @@ index 712e898..46f893d 100644
  
  #define GGML_COMMON_DECL_C
  #include "ggml-common.h"
-@@ -442,6 +444,845 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +444,837 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -7251,7 +7265,6 @@ index 712e898..46f893d 100644
 +// returns false (scalar fallback) if allocation failed.
 +#define DMA_HVX_MEMCPY_SIZE 65536
 +#define DMA_HVX_MEMCPY_BUF_SIZE (DMA_HVX_MEMCPY_SIZE + 128)
-+#define DMA_HVX_MEMCPY_VTCM_SLICE 8192  // 8KB per-thread VTCM scratch slice (v87)
 +static uint8_t * dma_hvx_memcpy_msrc[DMA_SELFTEST_MAX_THREADS];
 +static uint8_t * dma_hvx_memcpy_mdst[DMA_SELFTEST_MAX_THREADS];
 +
@@ -7516,36 +7529,55 @@ index 712e898..46f893d 100644
 +         th->tid, npass_total, npass_total == 6 ? "PASS" : "FAIL");
 +}
 +
-+// v86: HVX memcpy self-test. v85 proved the bypass works (model loads,
-+// chat coherent) but the synchronous scalar memcpy in dma_queue_push is
-+// the decode bottleneck (~459 ms/token: every token re-reads ~1 GB of
-+// weights through it). HVX vector memcpy (128-byte vectors, dma_hvx_memcpy
-+// in dma-queue.h) is the direct fix — but the v22/v24/v28 vector copy
-+// produced degenerate output because HVX loads from DDR read stale data.
-+// Those versions predate the TVM coherence recipe; the bypass already
-+// invalidates the src before the copy, which may fix it for HVX loads
-+// too. That is a TESTABLE hypothesis, not a proven fact, so this test
-+// proves the mechanism FIRST (v81/v82 pattern) and the bypass uses HVX
-+// memcpy ONLY if it passes. If it fails, the bypass falls back to the
-+// proven scalar memcpy (v85 behavior) and v86 is never worse than v85.
++// v88: HVX memcpy self-test, DDR->DDR ONLY (no VTCM). v85 proved the
++// bypass works (model loads, chat coherent) but the synchronous scalar
++// memcpy in dma_queue_push is the decode bottleneck (~459 ms/token:
++// every token re-reads ~1 GB of weights through it). HVX vector memcpy
++// (128-byte vectors, dma_hvx_memcpy in dma-queue.h) is the direct fix
++// — but the v22/v24/v28 vector copy produced degenerate output because
++// HVX loads from DDR read stale data. Those versions predate the TVM
++// coherence recipe; the bypass already invalidates the src before the
++// copy, which may fix it for HVX loads too. That is a TESTABLE
++// hypothesis, not a proven fact, so this test proves the mechanism
++// FIRST (v81/v82 pattern) and the bypass uses HVX memcpy ONLY if it
++// passes. If it fails, the bypass falls back to the proven scalar
++// memcpy (v85 behavior) and v88 is never worse than v85.
++//
++// v86/v87 tried to test all 3 directions (DDR->VTCM, VTCM->DDR,
++// DDR->DDR) with per-thread VTCM slices, and BOTH crashed the DSP
++// during init (TLBMISS RW, error 0x7103, zero dma-hvxmemcpy-test
++// lines): v86 on VTCM+256KB (128KB slices), v87 on VTCM+0x8000 (8KB
++// slices at vtcm+0x6000/+0x8000/+0xA000) — and +0x8000 sits BETWEEN
++// two bypass-proven addresses (+0x7800 and +0x9000), so the VTCM TLB
++// mapping has a HOLE at [0xFEC08000, 0xFEC09000) and we cannot predict
++// which VTCM pages are mapped. Conclusion: the self-test cannot safely
++// use VTCM at all. v88 tests DDR->DDR ONLY, using memalign'd DDR
++// buffers (fully mapped, no TLB hole), so it cannot crash the DSP the
++// way v86/v87 did. It answers the key question: are HVX loads from DDR
++// correct with the TVM invalidate? A PASS resolves the v22/v24/v28
++// staleness concern for DDR; a FAIL means HVX loads from DDR are stale
++// even with the invalidate and the HVX memcpy idea is dead.
 +//
 +// The test calls dma_bypass_copy (dma-queue.h) with use_hvx=true — the
 +// EXACT path the bypass will use, including the TVM cache maintenance
-+// (invalidate non-VTCM src before, flush non-VTCM dst after, syncht only
-+// on the VTCM side). A test that omitted the cache ops would not prove
-+// the bypass path. It uses only the bypass's copy (no DMA engine, no
-+// ring), so it cannot disturb the DMA legs that follow, and it runs
-+// FIRST in dma_engine_init_task (after the conversion test, before the
-+// DMA legs) so its results are logged even if a later leg hangs.
++// (invalidate src before, flush dst after; NO syncht for VTCM here
++// because neither endpoint is VTCM). A test that omitted the cache ops
++// would not prove the bypass path. It uses only the bypass's copy (no
++// DMA engine, no ring), so it cannot disturb the DMA legs that follow,
++// and it runs FIRST in dma_engine_init_task (after the conversion test,
++// before the DMA legs) so its results are logged even if a later leg
++// hangs.
 +//
-+// 9 checks: 3 directions (DDR->VTCM, VTCM->DDR, DDR->DDR) x 3 sizes
-+// (256B, 4KB, 64KB). Each check copies once with 128-byte-aligned src/dst
-+// and once with src+1/dst+1 (unaligned), and passes only if BOTH match
-+// (scalar read-back vs the pattern). The result sets this queue's
-+// hvx_memcpy_ok flag (per-queue, set by the owning thread — no race).
-+// Each of the 3 worker threads gets its own DDR buffers (memalign'd in
-+// htp_iface_start) and its own 128KB VTCM slice (vtcm_base + i*128KB),
-+// so the parallel threads cannot clobber each other.
++// 3 checks: DDR->DDR x 3 sizes (256B, 4KB, 64KB). Each check copies
++// once with 128-byte-aligned src/dst and once with src+1/dst+1
++// (unaligned), and passes only if BOTH match (scalar read-back vs the
++// pattern). The result sets this queue's hvx_memcpy_ok flag (per-queue,
++// set by the owning thread — no race). Each of the 3 worker threads
++// gets its own DDR buffers (memalign'd in htp_iface_start), so the
++// parallel threads cannot clobber each other. NOTE: this test proves
++// HVX memcpy for DDR only, NOT for VTCM — so the bypass uses HVX
++// memcpy only for transfers where NEITHER endpoint is in the VTCM
++// window (dma-queue.h), and VTCM transfers ALWAYS use scalar memcpy.
 +static bool dma_hvx_memcpy_check(dma_queue * q, uint8_t * dst, uint8_t * src, size_t size, const char * dir, unsigned int tid) {
 +    // Aligned copy (src and dst are 128-byte aligned by the caller).
 +    for (size_t k = 0; k < size; k++) {
@@ -7591,60 +7623,32 @@ index 712e898..46f893d 100644
 +}
 +
 +static bool dma_hvx_memcpy_selftest(const htp_thread_t * th, unsigned int i, void * data) {
-+    int npass_total = 0;  // of 9 checks: 3 directions x 3 sizes
++    (void) data;  // v88: no VTCM needed (DDR->DDR only); data was the htp_context for vtcm_base.
++    int npass_total = 0;  // of 3 checks: DDR->DDR x 3 sizes
 +    dma_queue * q = th->dma_q;
-+    struct htp_context * sctx = (struct htp_context *) data;
 +    uint8_t * msrc = (i < DMA_SELFTEST_MAX_THREADS) ? dma_hvx_memcpy_msrc[i] : NULL;
 +    uint8_t * mdst = (i < DMA_SELFTEST_MAX_THREADS) ? dma_hvx_memcpy_mdst[i] : NULL;
-+    uint8_t * vtcm = (sctx && sctx->vtcm_base) ? (uint8_t *) sctx->vtcm_base : NULL;
-+    if (!q || !msrc || !mdst || !vtcm) {
-+        FARF(ERROR, "dma-hvxmemcpy-test: thread %u SKIP (missing queue/buffers/VTCM), HVX memcpy DISABLED", th->tid);
++    if (!q || !msrc || !mdst) {
++        FARF(ERROR, "dma-hvxmemcpy-test: thread %u SKIP (missing queue/buffers), HVX memcpy DISABLED", th->tid);
 +        if (q) {
 +            q->hvx_memcpy_ok = false;
 +        }
 +        return false;
 +    }
-+    // v87: per-thread VTCM slice (8KB) at vtcm_base+0x6000/+0x8000/+0xA000,
-+    // so the 3 parallel threads do not clobber each other. These are
-+    // inside the bypass's proven-mapped VTCM range (0xFEC06000-0xFEC0C000:
-+    // the v83/v85 dma-bypass lines show first VTCM transfers at
-+    // 0xFEC06000, 0xFEC07800, 0xFEC09000, 0xFEC0A800). v86 used 128KB
-+    // slices at vtcm_base+i*128KB (reaching +384KB) and CRASHED the DSP
-+    // with a TLBMISS RW on 0xFEC40000 (VTCM+256KB, thread 2's slice),
-+    // error 0x7103: the VTCM TLB mapping does NOT cover the full 4MB.
-+    // NOTE: i is the work-queue index; the main thread (i==0) returns
-+    // early, so the 3 workers here are i=1,2,3 — hence (i-1) to place
-+    // them at +0x6000/+0x8000/+0xA000.
-+    // The slices are scratch only: the op overwrites VTCM with its own
-+    // data after init, and the sweep legs use vtcm_base (offset 0).
-+    // NOTE: the +1 unaligned variant of the 8KB check touches 1 byte past
-+    // each slice (into the next slice's first byte, or 0xFEC0C000 for the
-+    // last slice) — all inside the proven range, scratch only, so it
-+    // cannot crash; worst case it causes a spurious FAIL (scalar fallback).
-+    uint8_t * vtcm_slice = vtcm + 0x6000 + (size_t) (i - 1) * DMA_HVX_MEMCPY_VTCM_SLICE;
-+    // v87: VTCM directions are capped at 8KB (the slice size); DDR->DDR
-+    // keeps the 64KB test (its buffers are memalign'd, not VTCM, so the
-+    // TLB issue does not apply). 9 checks total, as in v86.
-+    static const size_t vtcm_sizes[3] = {256, 4096, DMA_HVX_MEMCPY_VTCM_SLICE};
++    // v88: DDR->DDR only. The VTCM directions and slices are DELETED
++    // (v86/v87 both crashed the DSP on VTCM slices — TLBMISS RW,
++    // error 0x7103 — so the self-test must not touch VTCM at all).
++    // msrc/mdst are memalign'd DDR buffers, fully mapped, so this
++    // cannot hit the VTCM TLB hole.
 +    static const size_t ddr_sizes[3] = {256, 4096, DMA_HVX_MEMCPY_SIZE};
-+    for (int s = 0; s < 3; s++) {
-+        if (dma_hvx_memcpy_check(q, vtcm_slice, msrc, vtcm_sizes[s], "DDR->VTCM", th->tid)) {
-+            npass_total++;
-+        }
-+    }
-+    for (int s = 0; s < 3; s++) {
-+        if (dma_hvx_memcpy_check(q, mdst, vtcm_slice, vtcm_sizes[s], "VTCM->DDR", th->tid)) {
-+            npass_total++;
-+        }
-+    }
 +    for (int s = 0; s < 3; s++) {
 +        if (dma_hvx_memcpy_check(q, mdst, msrc, ddr_sizes[s], "DDR->DDR", th->tid)) {
 +            npass_total++;
 +        }
 +    }
-+    bool ok = (npass_total == 9);
++    bool ok = (npass_total == 3);
 +    q->hvx_memcpy_ok = ok;
-+    FARF(ALWAYS, "dma-hvxmemcpy-test: thread %u OVERALL %d/9 %s, HVX memcpy %s",
++    FARF(ALWAYS, "dma-hvxmemcpy-test: thread %u OVERALL %d/3 %s, HVX memcpy %s",
 +         th->tid, npass_total, ok ? "PASS" : "FAIL", ok ? "ENABLED" : "DISABLED (scalar fallback)");
 +    return ok;
 +}
@@ -7672,8 +7676,10 @@ index 712e898..46f893d 100644
 +    // v86: HVX memcpy self-test, right after the conversion test and
 +    // before any DMA leg. It uses only the bypass's copy (no DMA engine,
 +    // no ring), so it cannot disturb the DMA legs that follow. Sets this
-+    // thread's queue hvx_memcpy_ok flag (true only if all 9 checks pass);
++    // thread's queue hvx_memcpy_ok flag (true only if all 3 checks pass);
 +    // the bypass reads the flag when it is enabled after the init task.
++    // v88: DDR->DDR only (no VTCM in the self-test — v86/v87 both
++    // crashed the DSP on VTCM slices).
 +    dma_hvx_memcpy_selftest(th, i, data);
 +
 +    // v56: DMA engine self-test. Correction to the v51-v55 reading: the
@@ -8046,7 +8052,7 @@ index 712e898..46f893d 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -677,6 +1518,19 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -677,6 +1510,19 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
          dma_ptr_curr += size_dma_q;
      }
  
@@ -8066,7 +8072,7 @@ index 712e898..46f893d 100644
      ctx->ddr_spad_size = HTP_DDR_SPAD_SIZE;
      ctx->ddr_spad_base = memalign(128, ctx->ddr_spad_size);
  
-@@ -685,6 +1539,64 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +1531,64 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -8131,7 +8137,7 @@ index 712e898..46f893d 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1654,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1646,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
