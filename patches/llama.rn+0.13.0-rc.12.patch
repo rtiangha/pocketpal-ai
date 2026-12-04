@@ -6287,7 +6287,7 @@ index 11d52a9..e4e212b 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..b36060e 100644
+index 28d0611..297a560 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -11,6 +11,10 @@
@@ -6746,7 +6746,7 @@ index 28d0611..b36060e 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-@@ -386,10 +690,237 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
+@@ -386,10 +690,246 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
      return dma_ring_capacity(q->ring0);
  }
  
@@ -6933,22 +6933,31 @@ index 28d0611..b36060e 100644
 +     * uses. If the self-test fails, the bypass falls back to scalar and
 +     * v86 behaves exactly like v85.
 +     *
-+     * v88: HVX memcpy is used ONLY when NEITHER endpoint is in the VTCM
-+     * window (use_hvx below). The v88 self-test is DDR->DDR only, so it
-+     * proves HVX memcpy for DDR, not for VTCM; VTCM transfers ALWAYS use
-+     * scalar memcpy. See dma_hvx_memcpy_selftest in main.c. */
++     * v89: the v88 VTCM restriction is lifted — HVX memcpy is used for
++     * ALL non-DDR transfers when the self-test passed (use_hvx below),
++     * including VTCM transfers. The v88 self-test is DDR->DDR only, so
++     * it proves HVX memcpy for DDR; the VTCM half is proven (or
++     * refuted) by the chat test, not by a self-test — the bypass uses
++     * HVX memcpy on the SAME VTCM addresses the scalar bypass already
++     * uses during the op (proven mapped), so it cannot hit the TLB
++     * hole that crashed the v86/v87 init-time self-tests. See
++     * dma_hvx_memcpy_selftest in main.c. */
 +    if (q->vtcm_bypass_enabled &&
 +        !(dma_queue_addr_is_ddr(q, ddata.src) && dma_queue_addr_is_ddr(q, ddata.dst))) {
 +        const bool src_is_vtcm = dma_queue_addr_is_vtcm(q, ddata.src);
-+        const bool dst_is_vtcm = dma_queue_addr_is_vtcm(q, ddata.dst);
-+        // v88: HVX memcpy ONLY if this queue's self-test passed AND
-+        // NEITHER endpoint is in the VTCM window. The v88 self-test is
-+        // DDR->DDR only (it proves HVX memcpy for DDR, not for VTCM),
-+        // so any transfer involving VTCM ALWAYS uses the proven scalar
-+        // memcpy (v85 behavior). This keeps the VTCM hot path on scalar
-+        // (decode stays ~2.2 t/s in v88) but lets non-VTCM bypass
-+        // transfers (e.g. DDR->mmap'd) use HVX memcpy once proven.
-+        const bool use_hvx = q->hvx_memcpy_ok && !src_is_vtcm && !dst_is_vtcm;
++        // v89: HVX memcpy if this queue's self-test passed (use_hvx
++        // below). The v88 restriction (NEITHER endpoint in the VTCM
++        // window) is lifted: the v88 self-test proved HVX memcpy for
++        // DDR->DDR (OVERALL 3/3 on-device), and the bypass now uses it
++        // for ALL non-DDR transfers including VTCM, on the SAME VTCM
++        // addresses the scalar bypass already uses during the op
++        // (0xFEC06000/0xFEC07800/0xFEC09000/0xFEC0A800 -> 0xFDF40000) —
++        // those are proven mapped during the op, so this cannot hit
++        // the TLB hole that crashed the v86/v87 init-time self-tests.
++        // The remaining risk is wrong data, not a crash; the chat
++        // test is the verdict. If the self-test failed, fall back to
++        // scalar (v85/v88 behavior).
++        const bool use_hvx = q->hvx_memcpy_ok;
 +        if (nrows != 0) {
 +            // v86: the copy + TVM coherence is factored into
 +            // dma_bypass_copy (same path the self-test proves). HVX
@@ -6985,7 +6994,7 @@ index 28d0611..b36060e 100644
  
      // 1. Hot path: Contiguous or single-row (80-90% of calls)
      if (nrows == 1 || !((row_size ^ src_stride) | (row_size ^ dst_stride))) {
-@@ -474,7 +1005,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
+@@ -474,7 +1014,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
          return dma_queue_push(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, nrows);
      }
  
@@ -6997,7 +7006,7 @@ index 28d0611..b36060e 100644
  }
  
  // Direct mapped cache
-@@ -504,7 +1038,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
+@@ -504,7 +1047,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
      uint8_t * dst = c->base + (i * c->line_size);
  
      if (c->src[i] == src_addr) {
