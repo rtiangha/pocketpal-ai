@@ -8216,106 +8216,85 @@ index 712e898..d06bd7c 100644
      *n_hmx     = 1;
  
      *vtcm_size = vtcm_query_size();
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-index ea05937..ab0e809 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-@@ -1162,6 +1162,54 @@ static void hvx_mv_2d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
-     }
- }
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
+index add9140..f554b54 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
+@@ -251,5 +251,74 @@ int op_set_rows(struct htp_ops_context * octx) {
  
-+/* ---- v94 probe (dma-k-check:) ----
-+ * Checksum the prefetched K tile in VTCM for the decode QK^T attention
-+ * matmul (FA OFF). The attention K is a permuted F16 view of the KV cache.
-+ * v93 fired 217k times in ~17 s because its gate matched three matmul
-+ * shapes (ne00 = 128, 1024, 1280) and its "once per S" limiter used !=,
-+ * so S alternating between matmul types re-armed it on every call.
-+ * v94 fixes the gate:
-+ *  - ne00 == 128 (LFM3 head_dim) excludes the ne00=1024/1280 matmuls.
-+ *  - The limiter now fires only when S EXCEEDS the max S seen so far
-+ *    (strictly greater), so it dumps at most once per distinct S value
-+ *    globally. S is the same across all layers for a given token, so the
-+ *    first layer to hit a new S dumps and the other layers skip it --
-+ *    this achieves the same reduction as a one-layer restriction.
-+ *    (No layer index or tensor name exists in hvx_mm_4d_flat: htp_tensor
-+ *    has no name field and htp_mm_context has no layer/op index, so a
-+ *    direct "layer 0 only" test is not possible here.)
-+ *  - The v93 S%16==0 condition is dropped: the max-S limiter already
-+ *    guarantees at most once per S, and S%16==0 could suppress a dump
-+ *    if S is ever not a multiple of 16.
-+ * Two tiles per dump point:
-+ *  - "first": rows 0-1 (thread 0, first pop) -- the earliest KV entries.
-+ *    Expected STABLE across turns (position 0 never changes); a changing or
-+ *    erratic value means the prefetch is reading wrong rows.
-+ *  - "last": the last pair of rows (most recent KV entries, S-2/S-1).
-+ *    Expected to CHANGE as new tokens are added; a value stuck at the
-+ *    turn-1 checksum (or S stuck) means the load is stale/wrong.
-+ * ne01 (src0->ne[1]) is logged alongside S: if ne01 grows token by token
-+ * while S jumps in blocks, ne01 is the KV length and S is a block size.
-+ * Read-only: scalar reads from VTCM after dma_queue_pop, no change to any
-+ * compute, prefetch, bypass or DMA-queue behaviour. */
-+static uint32_t s_dma_k_check_seq = 0;
-+static uint32_t s_dma_k_check_max_S_first = 0;
-+static uint32_t s_dma_k_check_max_S_last = 0;
-+
-+static uint32_t dma_k_check_xorsum_f16(const uint8_t * tile, uint32_t n_vals, uint32_t * sum_out) {
-+    const uint16_t * v = (const uint16_t *) tile;
-+    uint32_t x = 0;
-+    uint32_t s = 0;
-+    for (uint32_t i = 0; i < n_vals; ++i) {
-+        x ^= (uint32_t) v[i];
-+        s += (uint32_t) v[i];
-+    }
-+    if (sum_out) {
-+        *sum_out = s;
-+    }
-+    return x;
-+}
-+
- static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned int ith, void * data) {
-     htp_matmul_preamble;
+     work_queue_run(octx->ctx->hvx_queue, q_func, &srctx, n_hvx);
  
-@@ -1230,6 +1278,40 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
- 
-         for (uint32_t ir0 = src0_start_row; ir0 < src0_end_row_x2; ir0 += 2) {
-             const uint8_t * ss0 = (void *) dma_queue_pop(dma_q).dst;
-+            /* v94 probe (dma-k-check:): decode QK^T attention matmul only
-+             * (src0 = permuted F16 K view, ne00==128 head_dim, ne11==1
-+             * single token). Dumps at most once per distinct S value
-+             * (S must exceed the max seen so far). "first" = rows 0-1
-+             * (thread 0); "last" = last pair (most recent KV rows,
-+             * last thread). ne01 is src0->ne[1], logged to pin down
-+             * whether S is the KV length or a block size. */
-+            if (src0->type == HTP_TYPE_F16 && ne11 == 1 && ne00 == 128
-+                    && nb01 != ne00 * 2) {
-+                if (ith == 0 && ir0 == src0_start_row
-+                        && src0_nrows > s_dma_k_check_max_S_first) {
-+                    s_dma_k_check_max_S_first = src0_nrows;
-+                    uint32_t nchk = ne00 < 64 ? ne00 : 64;
-+                    uint32_t csum2 = 0;
-+                    uint32_t csum = dma_k_check_xorsum_f16(ss0, nchk, &csum2);
-+                    uint32_t seq = ++s_dma_k_check_seq;
-+                    FARF(ALWAYS, "dma-k-check: seq=%u which=first S=%u ne00=%u ne01=%u nchk=%u xor=0x%04x sum=0x%08x first=0x%04x src0=0x%p vtcm=0x%p\n",
-+                         seq, src0_nrows, ne00, ne01, nchk, csum, csum2,
-+                         (unsigned) ((const uint16_t *) ss0)[0],
-+                         src0->data, (const void *) ss0);
-+                }
-+                if (src0_end_row == mmctx->src0_row_end && ir0 == src0_end_row_x2 - 2
-+                        && src0_nrows > s_dma_k_check_max_S_last) {
-+                    s_dma_k_check_max_S_last = src0_nrows;
-+                    uint32_t nchk = ne00 < 64 ? ne00 : 64;
-+                    uint32_t csum2 = 0;
-+                    uint32_t csum = dma_k_check_xorsum_f16(ss0, nchk, &csum2);
-+                    uint32_t seq = ++s_dma_k_check_seq;
-+                    FARF(ALWAYS, "dma-k-check: seq=%u which=last S=%u ne00=%u ne01=%u nchk=%u xor=0x%04x sum=0x%08x first=0x%04x src0=0x%p vtcm=0x%p\n",
-+                         seq, src0_nrows, ne00, ne01, nchk, csum, csum2,
-+                         (unsigned) ((const uint16_t *) ss0)[0],
-+                         src0->data, (const void *) ss0);
++    /* v95 probe: read back the just-written KV row from DDR.
++     * v94 showed the most-recent K reads as zeros from VTCM while the
++     * earliest rows read correctly. This distinguishes:
++     *  H1: zeros in DDR (set_rows never wrote the row) — read-back is zero.
++     *  H2: non-zero in DDR (write landed; DSP prefetch is the problem).
++     * Invalidate the DDR rows before the scalar loads so they fetch from
++     * DDR, not a stale L2 copy (invalidate-only: qurt_mem_cache_clean
++     * with INVALIDATE discards without writing back, unlike dccleaninva).
++     * DDR only — never call on a VTCM address. Fires only for F16 dst
++     * with ne00==128 (KV cache K/V) and only when the written row index
++     * crosses a multiple of 256, so a handful of lines per run. */
++    if (octx->dst->type == HTP_TYPE_F16 && octx->dst->ne[0] == 128) {
++        static int32_t kv_write_last_logged = 0;
++        const uint32_t n_idx = octx->src[1]->ne[0];
++        int64_t max_idx = -1;
++        if (n_idx > 0) {
++            if (is_i32) {
++                const int32_t * idxp = (const int32_t *) (uintptr_t) octx->src[1]->data;
++                max_idx = (int64_t) idxp[n_idx - 1];
++            } else {
++                const int64_t * idxp = (const int64_t *) (uintptr_t) octx->src[1]->data;
++                max_idx = idxp[n_idx - 1];
++            }
++        }
++        if (max_idx >= 256 && max_idx < (int64_t) octx->dst->ne[1] &&
++            (max_idx / 256) > (kv_write_last_logged / 256)) {
++            kv_write_last_logged = (int32_t) max_idx;
++            const uint8_t * dst_base = (const uint8_t *) (uintptr_t) octx->dst->data;
++            const uint32_t row_bytes = (uint32_t) htp_tensor_get_row_size(octx->dst->type, octx->dst->ne[0]);
++            const uint32_t nchk = octx->dst->ne[0] < 64 ? octx->dst->ne[0] : 64;
++            /* control row 0 */
++            qurt_mem_cache_clean((qurt_addr_t) dst_base, (qurt_size_t) row_bytes,
++                                 QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++            asm volatile ("syncht" ::: "memory");
++            uint16_t x_first = 0, s_first = 0;
++            uint32_t sum_first = 0;
++            {
++                const uint16_t * p = (const uint16_t *) dst_base;
++                for (uint32_t k = 0; k < nchk; ++k) {
++                    uint16_t v = p[k];
++                    x_first ^= v;
++                    sum_first += v;
++                    if (k == 0) s_first = v;
 +                }
 +            }
- 
-             htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, ir0);
-             for (uint32_t b = b_grp_start; b < b_grp_end; b++) {
++            /* just-written row max_idx */
++            const uint8_t * row_ptr = dst_base + (uintptr_t) max_idx * nb1;
++            qurt_mem_cache_clean((qurt_addr_t) row_ptr, (qurt_size_t) row_bytes,
++                                 QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++            asm volatile ("syncht" ::: "memory");
++            uint16_t x_last = 0, s_last = 0;
++            uint32_t sum_last = 0;
++            {
++                const uint16_t * p = (const uint16_t *) row_ptr;
++                for (uint32_t k = 0; k < nchk; ++k) {
++                    uint16_t v = p[k];
++                    x_last ^= v;
++                    sum_last += v;
++                    if (k == 0) s_last = v;
++                }
++            }
++            FARF(HIGH, "kv-write-check: idx=%lld ne00=%u ne01=%u nchk=%u first_xor=0x%04x first_sum=0x%08x first=0x%04x last_xor=0x%04x last_sum=0x%08x last=0x%04x dst=0x%08x\n",
++                 (long long) max_idx, (unsigned) octx->dst->ne[0], (unsigned) octx->dst->ne[1], (unsigned) nchk,
++                 (unsigned) x_first, (unsigned) sum_first, (unsigned) s_first,
++                 (unsigned) x_last, (unsigned) sum_last, (unsigned) s_last,
++                 (unsigned) (uintptr_t) dst_base);
++        }
++    }
++
+     return HTP_STATUS_OK;
+ }
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..4610ace 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
