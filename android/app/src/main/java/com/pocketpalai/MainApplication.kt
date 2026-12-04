@@ -55,20 +55,27 @@ class MainApplication : Application(), ReactApplication {
     // Must be set before SoLoader.init so the native library picks it up.
     // See: https://github.com/ggml-org/llama.cpp/pull/20997
     Os.setenv("GGML_OPENCL_ADRENO_USE_LARGE_BUFFER", "1", true)
-    // Hexagon knob test (branch: hexagon): force HVX-only, no HMX.
-    // The S21's Hexagon 780 DSP is arch v68; llama.cpp PR #24954 removed
-    // support for arch < v73 because HMX is now required, and the backend
-    // caps v68 up to v73 and tries to use HMX, which v68 doesn't have —
-    // that's why any DSP offload hangs. NHMX=0 is the global HMX
-    // kill-switch (n_hmx = 0, no HMX threads); MM_SELECT=1 forces the
-    // matmul path to HVX -> CPU. If this works, the DSP path is viable on
-    // v68 without reverting ggml-hexagon; if it still hangs, the revert
-    // (or the v68 bypass fix from PR #17394) is the next step.
-    // Must be set before SoLoader.init, like the OpenCL var above, so
-    // ggml_hexagon_init (which getenv()s these at backend registration)
-    // sees them.
-    Os.setenv("GGML_HEXAGON_NHMX", "0", true)
-    Os.setenv("GGML_HEXAGON_MM_SELECT", "1", true)
+    // Hexagon HMX re-enable test (v90): NHMX=1, MM_SELECT=2.
+    // v89 proved HVX memcpy for VTCM is correct but decode did NOT speed
+    // up (2.31/2.31/2.18 t/s vs v88's 2.12-2.23 t/s) — the memcpy was
+    // never the bottleneck; the limit is the HVX matmul itself. HMX is
+    // the matrix accelerator and the lever that changes the matmul, so
+    // v90 re-enables it — but GATED by a drain-path self-test on the
+    // DSP (dma_hmx_selftest in main.c): HMX is used only if the
+    // self-test passes on all workers; if it fails, the backend falls
+    // back to HVX-only (v89 behavior) and the build is never worse
+    // than v89. NHMX=1 enables HMX (n_hmx = 1); MM_SELECT=2 selects
+    // HMX -> HVX -> CPU (2 = HMX first, fall back to HVX then CPU;
+    // 1 = HVX -> CPU; 0 = CPU only, unsupported). The old v68 comment
+    // that "v68 doesn't have HMX" is wrong: v68 HAS HMX (first
+    // generation, LLVM gates 8 of its instructions to v68), but its
+    // drain path (cvt / mxmem=cvt, and llama.cpp's combined
+    // mxmem:after.hf store) is unproven on v68 — that is what the
+    // self-test proves. Must be set before SoLoader.init, like the
+    // OpenCL var above, so ggml_hexagon_init (which getenv()s these at
+    // backend registration) sees them.
+    Os.setenv("GGML_HEXAGON_NHMX", "1", true)
+    Os.setenv("GGML_HEXAGON_MM_SELECT", "2", true)
     // Hexagon HOSTBUF=0 (upstream llama.cpp PR #1125, PocketPal 1.25.0):
     // disable host buffers — on v73 they overflow the DSP address space
     // and abort at load; on the S21 (v68) the v83 run stalled on a DMA

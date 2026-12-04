@@ -6157,10 +6157,46 @@ index fea5770..ea11eb3 100644
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/arm64"      WINSDK_BIN0_ARM64)
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/x86"        WINSDK_BIN0_X86)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index 7f90c0d..6423774 100644
+index 7f90c0d..a1cf4f2 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-@@ -3592,9 +3592,9 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -2386,6 +2386,35 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+         throw std::runtime_error("ggml-hex: iface start failed (see log for details)");
+     }
+     this->valid_iface = true;
++
++    // v90: re-query hwinfo after start. The DSP's HMX drain-path
++    // self-test ran inside htp_iface_start, and hwinfo now reports its
++    // result as n_hmx (1 = passed on all workers, 0 = failed on at
++    // least one). Update this session's n_hmx so the kparams HMX
++    // solver (which runs per-op, after session init) gates on the
++    // self-test result: if it failed, the matmul uses HVX (v89
++    // behavior) instead of HMX. If the re-query fails, keep the
++    // pre-start value (HMX assumed available, as before).
++    {
++        unsigned int hw_n_threads = 0;
++        unsigned int hw_n_hvx     = 0;
++        unsigned int hw_n_hmx     = 0;
++        unsigned long long hw_vtcm_size = 0;
++        int hw_err = htp_iface_hwinfo(this->handle, &hw_n_threads, &hw_n_hvx, &hw_n_hmx, &hw_vtcm_size);
++        if (hw_err == 0) {
++            uint32_t prev_n_hmx = this->n_hmx;
++            this->n_hmx = (opt_nhmx != 0) ? (uint32_t) hw_n_hmx : 0;
++            if (this->n_hmx != prev_n_hmx) {
++                GGML_LOG_INFO("ggml-hex: %s HMX self-test %s: n_hmx %u -> %u (matmul will use %s)\n",
++                              this->c_name(), this->n_hmx ? "PASSED" : "FAILED",
++                              prev_n_hmx, this->n_hmx, this->n_hmx ? "HMX" : "HVX");
++            }
++        } else {
++            GGML_LOG_WARN("ggml-hex: %s failed to re-query hwinfo after start (0x%x), keeping n_hmx %u\n",
++                          this->c_name(), hw_err, this->n_hmx);
++        }
++    }
++
+     GGML_LOG_INFO("ggml-hex: %s power mode: %s\n", this->c_name(), htp_power_mode_to_str(opt_power_mode));
+ 
+     if (opt_profile) {
+@@ -3592,9 +3621,9 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
              GGML_LOG_ERROR("ggml-hex: failed to query HTP version (err %d) defaulting to v73\n", err);
              opt_arch = 73;
          } else {
@@ -6287,7 +6323,7 @@ index 11d52a9..e4e212b 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..297a560 100644
+index 28d0611..14d396b 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -11,6 +11,10 @@
@@ -6332,7 +6368,7 @@ index 28d0611..297a560 100644
      struct htp_thread_trace * trace;
  };
  
-@@ -136,6 +157,33 @@ struct dma_queue_s {
+@@ -136,6 +157,42 @@ struct dma_queue_s {
      dma_ring *          ring0;     // Main descriptor ring state
      dma_ring *          ring1;     // Secondary fallback descriptor ring state
      bool                alias;     // When set, dma_queue_delete will not free the ring
@@ -6362,11 +6398,20 @@ index 28d0611..297a560 100644
 +    // else the proven scalar memcpy (v85 behavior). False by default
 +    // (dma_queue_init memsets the queue to 0), so the safe fallback is
 +    // the default and the flag can never enable HVX memcpy unproven.
++    bool                hmx_ok;             // v90: set by the HMX drain-path
++    // self-test in main.c (dma_hmx_selftest) on this queue's own worker
++    // thread; true only if the HMX multiply + drain (identity check)
++    // passes on that thread. The host gates HMX on the AND of all
++    // workers' flags (via the hwinfo re-query after start, see
++    // g_hmx_selftest_ok in main.c); if any worker fails, HMX is
++    // disabled globally and the matmul uses HVX (v89 behavior). False
++    // by default (dma_queue_init memsets the queue to 0), so the safe
++    // fallback is the default and HMX can never be enabled unproven.
 +#endif
  };
  
  size_t      dma_queue_sizeof(size_t capacity);
-@@ -153,8 +201,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
+@@ -153,8 +210,8 @@ bool        dma_queue_push_fallback_1d(dma_queue * q, dma_data ddata, size_t dst
  // TODO: technically we don't need these and could use Q6_dmstart/wait/etc instead
  // but those do not seem to always compiler properly.
  static inline void dmstart(void * next) {
@@ -6377,7 +6422,7 @@ index 28d0611..297a560 100644
  }
  
  static inline void dmlink(void * cur, void * next) {
-@@ -174,6 +222,23 @@ static inline unsigned int dmwait(void) {
+@@ -174,6 +231,23 @@ static inline unsigned int dmwait(void) {
      return ret;
  }
  
@@ -6401,7 +6446,7 @@ index 28d0611..297a560 100644
  static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  {
      dma_data d = { dst, src };
-@@ -182,16 +247,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
+@@ -182,16 +256,132 @@ static inline dma_data dma_make_data_impl(dma_addr_t dst, dma_addr_t src)
  
  #define dma_make_data(dst, src) dma_make_data_impl((dma_addr_t) (dst), (dma_addr_t) (src))
  
@@ -6536,7 +6581,7 @@ index 28d0611..297a560 100644
      desc->src  = (uint32_t) ddata.src;
      desc->dst  = (uint32_t) ddata.dst;
      desc->size = size;
-@@ -201,17 +382,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -201,17 +391,39 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (size) {
@@ -6585,7 +6630,7 @@ index 28d0611..297a560 100644
          desc->done      = 1;
      }
  
-@@ -227,17 +430,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -227,17 +439,33 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      const bool is_ext     = (src_hi | dst_hi) != 0;
  #endif
  
@@ -6621,7 +6666,7 @@ index 28d0611..297a560 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
-@@ -276,7 +495,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -276,7 +504,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      htp_trace_event_start(r->trace, HTP_TRACE_EVT_DMA, r->push_idx);
  
      if (nrows) {
@@ -6643,7 +6688,7 @@ index 28d0611..297a560 100644
          r->tail = desc;
      } else {
          desc->done = 1;
-@@ -288,6 +520,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -288,6 +529,20 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
  
  #if __HVX_ARCH__ < 75
  static inline bool dma_ring_push_single_contig(dma_ring * r, dma_data ddata, size_t size) {
@@ -6664,7 +6709,7 @@ index 28d0611..297a560 100644
      return dma_ring_push_single_1d(r, ddata, size);
  }
  #else
-@@ -307,11 +553,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
+@@ -307,11 +562,50 @@ static inline dma_data dma_ring_pop(dma_ring * r) {
  
      volatile dma_descriptor_2d * desc = &r->desc[r->pop_idx];
  
@@ -6720,7 +6765,7 @@ index 28d0611..297a560 100644
          }
      }
  
-@@ -330,6 +615,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
+@@ -330,6 +624,25 @@ static inline dma_data dma_ring_pop_nowait(dma_ring * r) {
  
      ddata = r->data[r->pop_idx];
  
@@ -6746,7 +6791,7 @@ index 28d0611..297a560 100644
      htp_trace_event_stop(r->trace, HTP_TRACE_EVT_DMA, r->pop_idx);
  
      r->pop_idx = (r->pop_idx + 1) & r->idx_mask;
-@@ -386,10 +690,246 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
+@@ -386,10 +699,246 @@ static inline uint32_t dma_queue_capacity(dma_queue * q) {
      return dma_ring_capacity(q->ring0);
  }
  
@@ -6994,7 +7039,7 @@ index 28d0611..297a560 100644
  
      // 1. Hot path: Contiguous or single-row (80-90% of calls)
      if (nrows == 1 || !((row_size ^ src_stride) | (row_size ^ dst_stride))) {
-@@ -474,7 +1014,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
+@@ -474,7 +1023,10 @@ static inline bool dma_cache_fa_push(dma_queue *q, dma_cache_fa *c, dma_addr_t s
          return dma_queue_push(q, dma_make_data(dst, src_addr), dst_stride, src_stride, row_size, nrows);
      }
  
@@ -7006,7 +7051,7 @@ index 28d0611..297a560 100644
  }
  
  // Direct mapped cache
-@@ -504,7 +1047,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
+@@ -504,7 +1056,9 @@ static inline bool dma_cache_dm_push(dma_queue *q, dma_cache_dm *c, uint32_t slo
      uint8_t * dst = c->base + (i * c->line_size);
  
      if (c->src[i] == src_addr) {
@@ -7205,10 +7250,10 @@ index e87a30d..0576cb7 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..59f62c9 100644
+index 712e898..53e75f5 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -18,12 +18,14 @@
+@@ -18,12 +18,15 @@
  #include <qurt_memory.h>
  #include <remote.h>
  #include <string.h>
@@ -7220,10 +7265,11 @@ index 712e898..59f62c9 100644
  #include "dma-queue.h"
  #include "hmx-queue.h"
 +#include "hvx-base.h"  // v81: conversion self-test uses the fallback intrinsics
++#include "hmx-utils.h"  // v90: HMX self-test uses the HMX macros + hmx_init_column_scales
  
  #define GGML_COMMON_DECL_C
  #include "ggml-common.h"
-@@ -442,6 +444,837 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +445,1063 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -7276,6 +7322,18 @@ index 712e898..59f62c9 100644
 +#define DMA_HVX_MEMCPY_BUF_SIZE (DMA_HVX_MEMCPY_SIZE + 128)
 +static uint8_t * dma_hvx_memcpy_msrc[DMA_SELFTEST_MAX_THREADS];
 +static uint8_t * dma_hvx_memcpy_mdst[DMA_SELFTEST_MAX_THREADS];
++
++// v90: HMX drain-path self-test result, global (AND of all workers'
++// per-queue hmx_ok flags, computed in htp_iface_start after the init
++// task). htp_iface_hwinfo returns this as *n_hmx so the host (which
++// re-queries hwinfo after start) gates the kparams HMX solver on it.
++// Default 1 (HMX assumed available) so the pre-start hwinfo query —
++// which runs before the self-test — returns the hardware capability,
++// matching the old hardcoded 1. Reset to 1 at the start of
++// htp_iface_start, then set to the AND of the workers' flags once the
++// init task completes. On v73+ the self-test does not run and this
++// stays 1 (HMX is proven there upstream), so hwinfo is unchanged.
++static int g_hmx_selftest_ok = 1;
 +
 +// v60: bounded single 1D transfer on a worker's ring. Captures the slot
 +// from ring0->push_idx BEFORE the push (the descriptor lands at
@@ -7662,6 +7720,209 @@ index 712e898..59f62c9 100644
 +    return ok;
 +}
 +
++#if __HVX_ARCH__ < 73
++// v90: HMX drain-path self-test. v89 proved HVX memcpy for VTCM is
++// CORRECT but decode did NOT speed up (2.31/2.31/2.18 t/s vs v88's
++// 2.12-2.23 t/s) — the memcpy was never the bottleneck. The decode
++// limit is the HVX matmul itself, so the lever that can move it is
++// HMX (the matrix accelerator), currently disabled (NHMX=0,
++// MM_SELECT=1). HMX on v68 is UNPROVEN: LLVM gates the drain
++// instructions (cvt.hf=acc, mxmem=cvt) to v73+, and llama.cpp's actual
++// store is a third form — mxmem(out, scale):after.hf = acc — in
++// NEITHER LLVM test file, whose v68 support is unverified anywhere.
++// So this test proves the drain path FIRST, on-device, before the
++// real matmul is allowed to use it.
++//
++// The test replicates the EXACT multiply + drain sequence the real
++// matmul uses (core_dot_chunk_fp16_short in hmx-mm-kernels-tiled.h,
++// n_row_tiles=1, n_col_tiles=1, n_dot_tiles=1), via the same macros
++// from hmx-utils.h:
++//     HMX_SET_BIAS(scales)                 bias = mxmem2(scales)
++//     HMX_CLRACC_F16()                     mxclracc.hf
++//     HMX_LOAD_MPY_DEEP_F16(act, wt, 2047) { activation.hf = mxmem(act, 2047):deep;
++//                                            weight.hf = mxmem(wt, 2047); }
++//     HMX_STORE_AFTER_F16(out, 0)          mxmem(out, 0):after.hf = acc
++// A test that used a different drain form (e.g. cvt.hf=acc) would not
++// prove the real path.
++//
++// The check is the identity: activation and weight are both the 32x32
++// identity (fp16 1.0 on the diagonal, 0.0 elsewhere), scales are 1.0
++// with bias 0.0 (hmx_init_column_scales, as in matmul-ops.c), so the
++// output must be the identity. The identity is symmetric, so the
++// check is valid whether the unit reads the tiles row-major or
++// column-major, and it exercises the full 32-term dot product per
++// output element (31 zero terms + 1 one term) as well as the layout.
++// The reference is exact in fp16 (1.0 and 0.0 are exactly
++// representable; the sums are exact), so the check is a bit-exact
++// memcmp of 1024 fp16 values, read back by scalar loads.
++//
++// VTCM ADDRESSES — the critical constraint. The self-test MUST use
++// only VTCM addresses PROVEN MAPPED, and it must NOT allocate new
++// VTCM slices. That is exactly what crashed v86 and v87 (TLBMISS RW,
++// error 0x7103, zero self-test lines): v86 on VTCM+256KB, v87 on
++// VTCM+0x8000 — and +0x8000 sits BETWEEN two bypass-proven addresses
++// (+0x7800 and +0x9000), so the VTCM TLB mapping has a HOLE at
++// [0xFEC08000, 0xFEC09000) and the "proven range" is NOT contiguous.
++// This test uses ONLY the bypass-proven addresses, as offsets from
++// the runtime vtcm_base (0xFEC00000 on the S21):
++//     activation (2KB, shared):  vtcm_base + 0x6000  (page [0x6000,0x7000))
++//     weight     (2KB, shared):  vtcm_base + 0x6800  (page [0x6000,0x7000))
++//     output i=1 (2KB):          vtcm_base + 0x7000  (page [0x7000,0x8000))
++//     output i=2 (2KB):          vtcm_base + 0x9000  (page [0x9000,0xA000))
++//     output i=3 (2KB):          vtcm_base + 0x9800  (page [0x9000,0xA000))
++//     scales (256B, shared):     vtcm_base + 0xA000  (page [0xA000,0xB000))
++// All tiles are 2KB-aligned (the HMX manual requires 2KB-aligned
++// croutons); the scales are 256B-aligned. The HOLE at +0x8000 is
++// never touched (no tile uses +0x7800, which would end exactly at
++// the hole, and none uses +0xA800, which would end at an unproven
++// page). The VTCM mapping is set up at vtcm_alloc and does not
++// change between init and op, so addresses proven mapped during the
++// op are mapped during init too. These are scratch the op will
++// overwrite when it runs.
++//
++// The activation, weight, and scales are SHARED across the 3 worker
++// threads (all write the same identity / 1.0 values, so the writes
++// are idempotent and there is no race on values); each worker has
++// its OWN output tile, so the parallel threads cannot clobber each
++// other's result. Only ONE check (the identity) is run, deliberately:
++// a second check with different values would need a refill, and a
++// thread refilling while another is still checking would race.
++//
++// HMX LOCK: the HMX unit is shared, so the lock must be held on the
++// calling thread before any HMX instruction. lock3
++// (HAP_compute_res_hmx_lock3) is tried first; if it is NOT_SUPPORTED
++// on v68 (the v1 lock is the one documented as supported from
++// Lahaina, and it is what the real matmul path uses via hmx-queue.c),
++// the test falls back to the v1 lock (HAP_compute_res_hmx_lock) and
++// reports which was used. If BOTH fail, the self-test FAILS (the
++// lock error is logged, not silently skipped). The real matmul path
++// already acquires the v1 lock via hmx_queue (hmx-queue.c), so no
++// lock change is needed there; the self-test acquires its own lock
++// here because the hmx_queue does not exist yet during init.
++//
++// The result sets this queue's hmx_ok flag (per-queue, set by the
++// owning thread — no race). htp_iface_start ANDs all workers' flags
++// into g_hmx_selftest_ok; if any worker fails, HMX is disabled
++// globally and the matmul uses HVX (v89 behavior). The test runs in
++// dma_engine_init_task (after the conversion test and the HVX memcpy
++// self-test, before the DMA legs) so its results are logged even if
++// a later leg hangs.
++static bool dma_hmx_selftest(const htp_thread_t * th, unsigned int i, void * data) {
++    struct htp_context * sctx = (struct htp_context *) data;
++    dma_queue * q = th->dma_q;
++    // Per-worker output tile offsets (from vtcm_base). i is the
++    // work-queue slot: i=0 is the calling thread (returns early, never
++    // reaches here); the workers are i=1,2,3 on v68 (n_hvx=4). Slots
++    // outside 1..3 have no proven-mapped output tile, so the test
++    // SKIPs (and disables HMX) rather than guessing at an address.
++    static const size_t hmx_out_offsets[4] = {0, 0x7000, 0x9000, 0x9800};
++    if (!q || !sctx || !sctx->vtcm_base || i < 1 || i > 3) {
++        FARF(ERROR, "dma-hmx-test: thread %u SKIP (missing queue/vtcm or slot %u out of range), HMX DISABLED",
++             th->tid, i);
++        if (q) {
++            q->hmx_ok = false;
++        }
++        return false;
++    }
++    __fp16 * act    = (__fp16 *) (sctx->vtcm_base + 0x6000);
++    __fp16 * wt     = (__fp16 *) (sctx->vtcm_base + 0x6800);
++    __fp16 * out    = (__fp16 *) (sctx->vtcm_base + hmx_out_offsets[i]);
++    __fp16 * scales = (__fp16 *) (sctx->vtcm_base + 0xA000);
++
++    // Fill activation and weight with the 32x32 identity (fp16 1.0 =
++    // 0x3c00 on the diagonal, 0.0 = 0x0000 elsewhere). Shared and
++    // idempotent: every worker writes the same values. Scalar stores
++    // to VTCM are directly visible (VTCM is uncached scratchpad), so
++    // no cache maintenance is needed before the HMX load.
++    for (int m = 0; m < 32; m++) {
++        for (int k = 0; k < 32; k++) {
++            uint16_t v = (m == k) ? 0x3c00u : 0x0000u;
++            ((uint16_t *) act)[m * 32 + k] = v;
++            ((uint16_t *) wt)[m * 32 + k] = v;
++        }
++    }
++    // Scales: 1.0, bias 0.0 (same as matmul-ops.c). Shared, idempotent.
++    hmx_init_column_scales(scales, Q6_V_vsplat_R(0x3c00));
++    // Clear this worker's output tile.
++    for (int e = 0; e < HMX_FP16_TILE_N_ELMS; e++) {
++        ((uint16_t *) out)[e] = 0x0000u;
++    }
++
++    // Acquire the HMX lock on this thread before any HMX instruction.
++    // lock3 first; fall back to the v1 lock (what the real matmul path
++    // uses via hmx-queue.c) if lock3 is not supported on v68.
++    compute_res_hmx_mutex_t hmx_mutex;
++    int lock3_rc = HAP_compute_res_hmx_lock3(sctx->vtcm_rctx, HAP_COMPUTE_RES_HMX_NON_SHARED, &hmx_mutex, 1000000u);
++    const char * lock_used = "lock3";
++    bool use_mutex = false;
++    int lock_rc = lock3_rc;
++    if (lock_rc != 0) {
++        lock_rc = HAP_compute_res_hmx_lock(sctx->vtcm_rctx);
++        lock_used = "lock1";
++        if (lock_rc != 0) {
++            FARF(ERROR, "dma-hmx-test: thread %u lock FAIL lock3=0x%08x lock1=0x%08x, HMX DISABLED",
++                 th->tid, (unsigned) lock3_rc, (unsigned) lock_rc);
++            q->hmx_ok = false;
++            return false;
++        }
++        FARF(ALWAYS, "dma-hmx-test: thread %u lock3 NOT_SUPPORTED (0x%08x), using v1 lock",
++             th->tid, (unsigned) lock3_rc);
++    } else {
++        use_mutex = true;
++    }
++    if (use_mutex) {
++        hmx_mutex.lock(hmx_mutex.mutex);
++    }
++
++    // The exact multiply + drain sequence the real matmul uses
++    // (core_dot_chunk_fp16_short, 1x1x1 tiles). range = 2048*1 - 1.
++    asm volatile(HMX_SET_BIAS("%0") :: "r"((unsigned int)scales));
++    asm volatile(HMX_CLRACC_F16());
++    asm volatile(HMX_LOAD_MPY_DEEP_F16("%1", "%2", "%0") : : "r"(2047), "r"(act), "r"(wt));
++    asm volatile(HMX_STORE_AFTER_F16("%0", "%1") : : "r"(out), "r"(0) : "memory");
++    // syncht: the HMX unit is a separate coprocessor; make sure the
++    // store has completed before the scalar read-back below.
++    asm volatile ("syncht" ::: "memory");
++
++    if (use_mutex) {
++        hmx_mutex.unlock(hmx_mutex.mutex);
++        HAP_compute_res_hmx_unlock3(sctx->vtcm_rctx, HAP_COMPUTE_RES_HMX_NON_SHARED, &hmx_mutex);
++    } else {
++        HAP_compute_res_hmx_unlock(sctx->vtcm_rctx);
++    }
++
++    // Read back by scalar loads and compare bit-exact to the identity.
++    int nmatch = 0;
++    int first_bad = -1;
++    uint16_t first_got = 0;
++    for (int e = 0; e < HMX_FP16_TILE_N_ELMS; e++) {
++        int m = e / HMX_FP16_TILE_N_COLS;
++        int n = e % HMX_FP16_TILE_N_COLS;
++        uint16_t exp = (m == n) ? 0x3c00u : 0x0000u;
++        uint16_t got = ((uint16_t *) out)[e];
++        if (got == exp) {
++            nmatch++;
++        } else if (first_bad < 0) {
++            first_bad = e;
++            first_got = got;
++        }
++    }
++    bool ok = (nmatch == HMX_FP16_TILE_N_ELMS);
++    if (!ok) {
++        uint16_t exp_bad = (first_bad >= 0 && (first_bad / HMX_FP16_TILE_N_COLS) == (first_bad % HMX_FP16_TILE_N_COLS)) ? 0x3c00u : 0x0000u;
++        FARF(ERROR, "dma-hmx-test: thread %u identity FAIL %d/%d match first_bad=%d exp=0x%04x got=0x%04x lock=%s",
++             th->tid, nmatch, HMX_FP16_TILE_N_ELMS, first_bad, exp_bad, first_got, lock_used);
++    } else {
++        FARF(ALWAYS, "dma-hmx-test: thread %u identity PASS %d/%d lock=%s",
++             th->tid, nmatch, HMX_FP16_TILE_N_ELMS, lock_used);
++    }
++    q->hmx_ok = ok;
++    FARF(ALWAYS, "dma-hmx-test: thread %u OVERALL %s, HMX %s",
++         th->tid, ok ? "PASS" : "FAIL", ok ? "ENABLED" : "DISABLED");
++    return ok;
++}
++#endif
++
 +static void dma_engine_init_task(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
 +    (void) n;
 +    // v43: only the real worker threads (i >= 1) pause their engine. i == 0
@@ -7690,6 +7951,17 @@ index 712e898..59f62c9 100644
 +    // v88: DDR->DDR only (no VTCM in the self-test — v86/v87 both
 +    // crashed the DSP on VTCM slices).
 +    dma_hvx_memcpy_selftest(th, i, data);
++
++#if __HVX_ARCH__ < 73
++    // v90: HMX drain-path self-test, right after the HVX memcpy
++    // self-test and before any DMA leg. It uses only proven-mapped
++    // VTCM scratch (see dma_hmx_selftest) and the HMX lock, so it
++    // cannot disturb the DMA legs that follow. Sets this thread's
++    // queue hmx_ok flag; htp_iface_start ANDs all workers' flags
++    // into g_hmx_selftest_ok, and if any worker fails HMX is
++    // disabled globally (HVX-only, v89 behavior).
++    dma_hmx_selftest(th, i, data);
++#endif
 +
 +    // v56: DMA engine self-test. Correction to the v51-v55 reading: the
 +    // "descriptors 0 and 1 completed" conclusion was wrong. In op_unary's
@@ -8061,7 +8333,22 @@ index 712e898..59f62c9 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -677,6 +1510,19 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -465,6 +1525,14 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+         return AEE_EITEMBUSY;
+     }
+ 
++    // v90: reset the HMX self-test result for this session. The
++    // pre-start hwinfo query (host side, before this call) reads the
++    // value left by the previous session; the host re-queries hwinfo
++    // after start returns, so it sees the new session's result. The
++    // self-test in dma_engine_init_task sets the workers' hmx_ok
++    // flags, and the AND is stored into g_hmx_selftest_ok below.
++    g_hmx_selftest_ok = 1;
++
+     // Cache the original FastRPC thread priority, then calculate compute priority
+     int fastrpc_tid  = qurt_thread_get_id();
+     int fastrpc_prio = qurt_thread_get_priority(fastrpc_tid);
+@@ -677,6 +1745,19 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
          dma_ptr_curr += size_dma_q;
      }
  
@@ -8081,10 +8368,11 @@ index 712e898..59f62c9 100644
      ctx->ddr_spad_size = HTP_DDR_SPAD_SIZE;
      ctx->ddr_spad_base = memalign(128, ctx->ddr_spad_size);
  
-@@ -685,6 +1531,64 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,9 +1766,95 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
+-    ctx->hmx_enabled = n_hmx;
 +    // v42: pause each worker thread's own DMA engine (dmpause acts on the
 +    // calling thread's engine) and confirm it is IDLE, so a leftover RUN or
 +    // ERROR state from a previous session cannot poison this session's first
@@ -8143,10 +8431,42 @@ index 712e898..59f62c9 100644
 +    }
 +#endif
 +
-     ctx->hmx_enabled = n_hmx;
++#if __HVX_ARCH__ < 73
++    // v90: HMX self-test gate. The HMX drain-path self-test ran in
++    // dma_engine_init_task (one hmx_ok flag per worker queue). HMX is
++    // enabled only if it passed on ALL workers; if any worker failed,
++    // HMX is disabled globally and the matmul uses HVX (v89
++    // behavior). The AND is stored in g_hmx_selftest_ok so
++    // htp_iface_hwinfo can report it to the host, which re-queries
++    // hwinfo after start and gates the kparams HMX solver on it. The
++    // workers are suspended here, so no op can race this read.
++    {
++        int hmx_all_ok = 1;
++        for (int i = 1; i < ctx->n_hvx; i++) {
++            if (!ctx->dma[i]->hmx_ok) {
++                hmx_all_ok = 0;
++            }
++        }
++        g_hmx_selftest_ok = hmx_all_ok;
++        FARF(ALWAYS, "dma-hmx-test: OVERALL %s (all %d workers), HMX %s",
++             hmx_all_ok ? "PASS" : "FAIL", ctx->n_hvx - 1,
++             hmx_all_ok ? "ENABLED" : "DISABLED");
++    }
++#endif
++
++    // v90: hmx_enabled is the AND of the start arg (n_hmx, from
++    // GGML_HEXAGON_NHMX) and the self-test result. On v73+ the
++    // self-test does not run and g_hmx_selftest_ok stays 1, so this
++    // is just n_hmx (unchanged behavior). The hmx_queue is only
++    // created when HMX is actually enabled.
++    ctx->hmx_enabled = n_hmx && g_hmx_selftest_ok;
      ctx->hmx_queue   = NULL;
-     if (n_hmx) {
-@@ -742,6 +1646,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+-    if (n_hmx) {
++    if (ctx->hmx_enabled) {
+         void * hmx_ptr = (void *) ((uintptr_t) block + offset_hmx);
+         ctx->hmx_queue = hmx_queue_init(hmx_ptr, HMX_QUEUE_CAPACITY, HMX_QUEUE_STACK_SIZE, ctx->vtcm_rctx, ctx->dma, ctx->trace);
+     }
+@@ -742,6 +1909,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
@@ -8161,6 +8481,21 @@ index 712e898..59f62c9 100644
      work_queue_free(ctx->hvx_queue);
  
      for (int i = 0; i < ctx->n_threads; i++) {
+@@ -793,7 +1968,13 @@ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_
+ 
+     *n_threads = n_threads_val;
+     *n_hvx     = n_hvx_val;
+-    *n_hmx     = 1;
++    // v90: report the HMX self-test result, not a hardcoded 1. Before
++    // start g_hmx_selftest_ok is 1 (the hardware capability, as before);
++    // after start it is the AND of the workers' self-test flags, so a
++    // host that re-queries hwinfo after start learns whether HMX is
++    // actually usable on this device. On v73+ the self-test does not
++    // run and this stays 1 (unchanged behavior).
++    *n_hmx     = (uint32_t) g_hmx_selftest_ok;
+ 
+     *vtcm_size = vtcm_query_size();
+ 
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..4610ace 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
