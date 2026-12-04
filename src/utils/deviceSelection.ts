@@ -363,11 +363,8 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
   // Hexagon: from the loaded library, or synthesized when the Vulkan
   // library is loaded (the standard library is the one that has it).
   if (hexagonDevice) {
-    // Hexagon flash attention is supported by the ggml-hexagon backend
-    // (llama.cpp b12445: htp-kparams.cpp accepts F16/Q8_0 K/V and
-    // opt_fa_select defaults to HMX -> HVX -> CPU). Default stays 'off'
-    // (opt-in); the FA solver may still decline individual attention
-    // ops to CPU.
+    // Hexagon varies, but 'off' is safest
+    // Conservative: only allow 'off' to avoid runtime errors
     options.push({
       id: 'hexagon',
       label: 'Hexagon',
@@ -375,7 +372,7 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
       devices: [hexagonDevice.deviceName],
       n_gpu_layers: 99,
       default_flash_attn_type: 'off',
-      valid_flash_attn_types: ['auto', 'on', 'off'],
+      valid_flash_attn_types: ['off'], // Conservative: only 'off' is guaranteed safe
       tag: 'Experimental',
       experimental: true,
       platform: 'android',
@@ -391,9 +388,7 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
       devices: undefined,
       n_gpu_layers: 99,
       default_flash_attn_type: 'off',
-      // Flash attention is supported by the ggml-hexagon backend
-      // (see the loaded-library branch above).
-      valid_flash_attn_types: ['auto', 'on', 'off'],
+      valid_flash_attn_types: ['off'],
       tag: 'Experimental',
       experimental: true,
       platform: 'android',

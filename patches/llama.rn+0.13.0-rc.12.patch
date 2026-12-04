@@ -8216,6 +8216,87 @@ index 712e898..d06bd7c 100644
      *n_hmx     = 1;
  
      *vtcm_size = vtcm_query_size();
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
+index ea05937..797b1ad 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
+@@ -1162,6 +1162,37 @@ static void hvx_mv_2d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+     }
+ }
+ 
++/* ---- v93 probe (dma-k-check:) ----
++ * Checksum the prefetched K tile in VTCM for the decode QK^T attention
++ * matmul (FA OFF). The attention K is a permuted F16 view of the KV cache;
++ * this fires only for that matmul (src0 F16, single token ne11==1, permuted
++ * view nb01 != ne00*2), once per S value with S%16==0, for two tiles:
++ *  - "first": rows 0-1 (thread 0, first pop) -- the earliest KV entries.
++ *    Expected STABLE across turns (position 0 never changes); a changing or
++ *    erratic value means the prefetch is reading wrong rows.
++ *  - "last": the last pair of rows (most recent KV entries, S-2/S-1).
++ *    Expected to CHANGE as new tokens are added; a value stuck at the
++ *    turn-1 checksum (or S stuck) means the load is stale/wrong.
++ * Read-only: scalar reads from VTCM after dma_queue_pop, no change to any
++ * compute, prefetch, bypass or DMA-queue behaviour. */
++static uint32_t s_dma_k_check_seq = 0;
++static uint32_t s_dma_k_check_last_S_first = 0;
++static uint32_t s_dma_k_check_last_S_last = 0;
++
++static uint32_t dma_k_check_xorsum_f16(const uint8_t * tile, uint32_t n_vals, uint32_t * sum_out) {
++    const uint16_t * v = (const uint16_t *) tile;
++    uint32_t x = 0;
++    uint32_t s = 0;
++    for (uint32_t i = 0; i < n_vals; ++i) {
++        x ^= (uint32_t) v[i];
++        s += (uint32_t) v[i];
++    }
++    if (sum_out) {
++        *sum_out = s;
++    }
++    return x;
++}
++
+ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned int ith, void * data) {
+     htp_matmul_preamble;
+ 
+@@ -1231,6 +1262,38 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+         for (uint32_t ir0 = src0_start_row; ir0 < src0_end_row_x2; ir0 += 2) {
+             const uint8_t * ss0 = (void *) dma_queue_pop(dma_q).dst;
+ 
++            /* v93 probe (dma-k-check:): decode QK^T attention matmul only
++             * (src0 = permuted F16 K view, ne11==1 single token). One line
++             * per S value with S%16==0. "first" = rows 0-1 (thread 0);
++             * "last" = last pair (most recent KV rows, last thread). */
++            if (src0->type == HTP_TYPE_F16 && ne11 == 1 && nb01 != ne00 * 2
++                    && (src0_nrows % 16) == 0) {
++                if (ith == 0 && ir0 == src0_start_row
++                        && src0_nrows != s_dma_k_check_last_S_first) {
++                    s_dma_k_check_last_S_first = src0_nrows;
++                    uint32_t nchk = ne00 < 64 ? ne00 : 64;
++                    uint32_t csum2 = 0;
++                    uint32_t csum = dma_k_check_xorsum_f16(ss0, nchk, &csum2);
++                    uint32_t seq = ++s_dma_k_check_seq;
++                    FARF(ALWAYS, "dma-k-check: seq=%u which=first S=%u ne00=%u nchk=%u xor=0x%04x sum=0x%08x first=0x%04x src0=0x%p vtcm=0x%p\n",
++                         seq, src0_nrows, ne00, nchk, csum, csum2,
++                         (unsigned) ((const uint16_t *) ss0)[0],
++                         src0->data, (const void *) ss0);
++                }
++                if (src0_end_row == mmctx->src0_row_end && ir0 == src0_end_row_x2 - 2
++                        && src0_nrows != s_dma_k_check_last_S_last) {
++                    s_dma_k_check_last_S_last = src0_nrows;
++                    uint32_t nchk = ne00 < 64 ? ne00 : 64;
++                    uint32_t csum2 = 0;
++                    uint32_t csum = dma_k_check_xorsum_f16(ss0, nchk, &csum2);
++                    uint32_t seq = ++s_dma_k_check_seq;
++                    FARF(ALWAYS, "dma-k-check: seq=%u which=last S=%u ne00=%u nchk=%u xor=0x%04x sum=0x%08x first=0x%04x src0=0x%p vtcm=0x%p\n",
++                         seq, src0_nrows, ne00, nchk, csum, csum2,
++                         (unsigned) ((const uint16_t *) ss0)[0],
++                         src0->data, (const void *) ss0);
++                }
++            }
++
+             htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, ir0);
+             for (uint32_t b = b_grp_start; b < b_grp_end; b++) {
+                 const uint32_t b_m_start = b * ne11;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..4610ace 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
