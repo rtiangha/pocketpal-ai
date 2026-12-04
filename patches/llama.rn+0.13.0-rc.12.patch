@@ -8216,85 +8216,157 @@ index 712e898..d06bd7c 100644
      *n_hmx     = 1;
  
      *vtcm_size = vtcm_query_size();
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-index add9140..f554b54 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-@@ -251,5 +251,74 @@ int op_set_rows(struct htp_ops_context * octx) {
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
+index ea05937..ff0ec5a 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
+@@ -1162,6 +1162,89 @@ static void hvx_mv_2d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+     }
+ }
  
-     work_queue_run(octx->ctx->hvx_queue, q_func, &srctx, n_hvx);
- 
-+    /* v95 probe: read back the just-written KV row from DDR.
-+     * v94 showed the most-recent K reads as zeros from VTCM while the
-+     * earliest rows read correctly. This distinguishes:
-+     *  H1: zeros in DDR (set_rows never wrote the row) — read-back is zero.
-+     *  H2: non-zero in DDR (write landed; DSP prefetch is the problem).
-+     * Invalidate the DDR rows before the scalar loads so they fetch from
-+     * DDR, not a stale L2 copy (invalidate-only: qurt_mem_cache_clean
-+     * with INVALIDATE discards without writing back, unlike dccleaninva).
-+     * DDR only — never call on a VTCM address. Fires only for F16 dst
-+     * with ne00==128 (KV cache K/V) and only when the written row index
-+     * crosses a multiple of 256, so a handful of lines per run. */
-+    if (octx->dst->type == HTP_TYPE_F16 && octx->dst->ne[0] == 128) {
-+        static int32_t kv_write_last_logged = 0;
-+        const uint32_t n_idx = octx->src[1]->ne[0];
-+        int64_t max_idx = -1;
-+        if (n_idx > 0) {
-+            if (is_i32) {
-+                const int32_t * idxp = (const int32_t *) (uintptr_t) octx->src[1]->data;
-+                max_idx = (int64_t) idxp[n_idx - 1];
-+            } else {
-+                const int64_t * idxp = (const int64_t *) (uintptr_t) octx->src[1]->data;
-+                max_idx = idxp[n_idx - 1];
-+            }
-+        }
-+        if (max_idx >= 256 && max_idx < (int64_t) octx->dst->ne[1] &&
-+            (max_idx / 256) > (kv_write_last_logged / 256)) {
-+            kv_write_last_logged = (int32_t) max_idx;
-+            const uint8_t * dst_base = (const uint8_t *) (uintptr_t) octx->dst->data;
-+            const uint32_t row_bytes = (uint32_t) htp_tensor_get_row_size(octx->dst->type, octx->dst->ne[0]);
-+            const uint32_t nchk = octx->dst->ne[0] < 64 ? octx->dst->ne[0] : 64;
-+            /* control row 0 */
-+            qurt_mem_cache_clean((qurt_addr_t) dst_base, (qurt_size_t) row_bytes,
-+                                 QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
-+            asm volatile ("syncht" ::: "memory");
-+            uint16_t x_first = 0, s_first = 0;
-+            uint32_t sum_first = 0;
-+            {
-+                const uint16_t * p = (const uint16_t *) dst_base;
-+                for (uint32_t k = 0; k < nchk; ++k) {
-+                    uint16_t v = p[k];
-+                    x_first ^= v;
-+                    sum_first += v;
-+                    if (k == 0) s_first = v;
-+                }
-+            }
-+            /* just-written row max_idx */
-+            const uint8_t * row_ptr = dst_base + (uintptr_t) max_idx * nb1;
-+            qurt_mem_cache_clean((qurt_addr_t) row_ptr, (qurt_size_t) row_bytes,
-+                                 QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
-+            asm volatile ("syncht" ::: "memory");
-+            uint16_t x_last = 0, s_last = 0;
-+            uint32_t sum_last = 0;
-+            {
-+                const uint16_t * p = (const uint16_t *) row_ptr;
-+                for (uint32_t k = 0; k < nchk; ++k) {
-+                    uint16_t v = p[k];
-+                    x_last ^= v;
-+                    sum_last += v;
-+                    if (k == 0) s_last = v;
-+                }
-+            }
-+            FARF(HIGH, "kv-write-check: idx=%lld ne00=%u ne01=%u nchk=%u first_xor=0x%04x first_sum=0x%08x first=0x%04x last_xor=0x%04x last_sum=0x%08x last=0x%04x dst=0x%08x\n",
-+                 (long long) max_idx, (unsigned) octx->dst->ne[0], (unsigned) octx->dst->ne[1], (unsigned) nchk,
-+                 (unsigned) x_first, (unsigned) sum_first, (unsigned) s_first,
-+                 (unsigned) x_last, (unsigned) sum_last, (unsigned) s_last,
-+                 (unsigned) (uintptr_t) dst_base);
++/* ---- v96 probe (kv-write-check:) ----
++ * v94 proved the most-recent K reads as zeros from VTCM (prefetched tile)
++ * while the earliest rows read correctly. v95 tried to check whether the
++ * zeros are in DDR (H1: set_rows never wrote them) or only in VTCM (H2:
++ * the write landed but the prefetch does not make the most recent rows
++ * visible), but its probe never fired. Root cause, found by reading the
++ * code and the v95 log: op_set_rows NEVER runs on the DSP. Its built-in
++ * upstream FARF line ("set-rows: ...", printed on every call) appears
++ * ZERO times in the v95 log, even though the log captures adsprpc lines.
++ * The KV cache write (llama-kv-cache.cpp cpy_k/cpy_v, ggml_set_rows) is
++ * assigned to the CPU backend, not the DSP -- the DSP only READS the KV
++ * cache (via the DMA-queue prefetch in this matmul). So a probe in
++ * set-rows-ops.c cannot fire, no matter how relaxed its gate is.
++ * v96 therefore probes HERE, in the decode QK^T attention matmul (the
++ * same place as v94), and reads the SAME K rows TWO ways:
++ *  - VTCM: the prefetched tile (ss0), exactly as v94 did.
++ *  - DDR: the src0 view's DDR rows, read with scalar loads after an
++ *    invalidate-only cache op (qurt_mem_cache_clean INVALIDATE + syncht),
++ *    which discards any stale L2 copy WITHOUT writing it back (unlike
++ *    dccleaninva, which would write stale zeros back to DDR). The DDR
++ *    row address is src0_row + ir0*nb01 (the same address the prefetch
++ *    reads from), with the batch offsets (i02*nb02 + i03*nb03) already
++ *    folded into src0_row. The read is guarded by dma_queue_addr_is_vtcm
++ *    so a VTCM address is never invalidated (v61 crash lesson).
++ * Interpretation (per S value, first and last rows):
++ *  - DDR non-zero + VTCM zero  -> H2. The write landed in DDR; the DSP
++ *    prefetch/invalidate does not make the most recent rows visible.
++ *  - DDR zero + VTCM zero      -> H1. The write never landed in DDR
++ *    (the CPU-side set_rows write or its flush is the problem).
++ *  - DDR non-zero + VTCM non-zero (and matching) -> the K load is fine
++ *    for these rows; the fault is elsewhere.
++ * Gate and limiter are v94's, proven to fire exactly 8 lines: F16 src0,
++ * ne11==1 (decode), ne00==128 (LFM3 head_dim), nb01 != ne00*2 (permuted
++ * K view), and S must exceed the max S seen so far (at most once per
++ * distinct S globally; S is the same across layers for a given token,
++ * so the first layer dumps and the others skip it). One FARF line per
++ * firing, tag kv-write-check:, with both VTCM and DDR checksums.
++ * Read-only: scalar reads from VTCM (after pop) and DDR (after
++ * invalidate), no change to any compute, prefetch, bypass or DMA-queue
++ * behaviour. */
++static uint32_t s_kv_check_seq = 0;
++static uint32_t s_kv_check_max_S_first = 0;
++static uint32_t s_kv_check_max_S_last = 0;
++
++static uint32_t kv_check_xorsum_f16(const uint8_t * tile, uint32_t n_vals, uint32_t * sum_out) {
++    const uint16_t * v = (const uint16_t *) tile;
++    uint32_t x = 0;
++    uint32_t s = 0;
++    for (uint32_t i = 0; i < n_vals; ++i) {
++        x ^= (uint32_t) v[i];
++        s += (uint32_t) v[i];
++    }
++    if (sum_out) {
++        *sum_out = s;
++    }
++    return x;
++}
++
++/* Read nchk fp16 values from a DDR row (base + col*nb00) after an
++ * invalidate-only cache op. Returns xor; sum and first value via
++ * out-params. If the address is in VTCM, does NOT invalidate or read
++ * (returns 0) -- a VTCM address must never be invalidated. */
++static uint32_t kv_check_ddr_xorsum_f16(dma_queue * dma_q, dma_addr_t ddr_row, uint32_t nb00, uint32_t nchk, uint32_t * sum_out, uint16_t * first_out) {
++    uint32_t x = 0;
++    uint32_t s = 0;
++    uint16_t first = 0;
++    if (!dma_queue_addr_is_vtcm(dma_q, ddr_row)) {
++        const size_t span = (size_t) nchk * (size_t) nb00;
++        qurt_mem_cache_clean((qurt_addr_t) ddr_row, (qurt_size_t) span, QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++        asm volatile ("syncht" ::: "memory");
++        const uint8_t * base = (const uint8_t *) (uintptr_t) ddr_row;
++        for (uint32_t i = 0; i < nchk; ++i) {
++            uint16_t v = *(const uint16_t *) (base + (size_t) i * nb00);
++            x ^= (uint32_t) v;
++            s += (uint32_t) v;
++            if (i == 0) first = v;
 +        }
 +    }
++    if (sum_out) *sum_out = s;
++    if (first_out) *first_out = first;
++    return x;
++}
 +
-     return HTP_STATUS_OK;
- }
+ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned int ith, void * data) {
+     htp_matmul_preamble;
+ 
+@@ -1231,6 +1314,56 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+         for (uint32_t ir0 = src0_start_row; ir0 < src0_end_row_x2; ir0 += 2) {
+             const uint8_t * ss0 = (void *) dma_queue_pop(dma_q).dst;
+ 
++            /* v96 probe (kv-write-check:): decode QK^T attention matmul
++             * only (src0 = permuted F16 K view, ne00==128 head_dim,
++             * ne11==1 single token). Dumps at most once per distinct S
++             * value (S must exceed the max seen so far). For each of the
++             * "first" (rows 0-1) and "last" (most recent rows) tiles it
++             * checksums the VTCM tile (ss0, as v94) AND the same row read
++             * directly from DDR (src0_row + ir0*nb01, after invalidate).
++             * DDR non-zero + VTCM zero = H2 (prefetch problem); DDR zero
++             * = H1 (write never landed in DDR). */
++            if (src0->type == HTP_TYPE_F16 && ne11 == 1 && ne00 == 128
++                    && nb01 != ne00 * 2) {
++                uint32_t nchk = ne00 < 64 ? ne00 : 64;
++                if (ith == 0 && ir0 == src0_start_row
++                        && src0_nrows > s_kv_check_max_S_first) {
++                    s_kv_check_max_S_first = src0_nrows;
++                    uint32_t vsum = 0, dsum = 0;
++                    uint16_t vfirst = 0, dfirst = 0;
++                    uint32_t vxor = kv_check_xorsum_f16(ss0, nchk, &vsum);
++                    if (nchk > 0) vfirst = ((const uint16_t *) ss0)[0];
++                    dma_addr_t ddr_row = src0_row + (dma_addr_t) ir0 * (dma_addr_t) nb01;
++                    uint32_t dxor = kv_check_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
++                    uint32_t seq = ++s_kv_check_seq;
++                    FARF(ALWAYS, "kv-write-check: seq=%u which=first S=%u ne00=%u ne01=%u nb01=%u nb00=%u nchk=%u vtcm_xor=0x%04x vtcm_sum=0x%08x vtcm_first=0x%04x ddr_xor=0x%04x ddr_sum=0x%08x ddr_first=0x%04x src0=0x%p ddr_row=0x%p vtcm=0x%p\n",
++                         seq, src0_nrows, ne00, ne01, nb01, nb00, nchk,
++                         vxor, vsum, (unsigned) vfirst,
++                         dxor, dsum, (unsigned) dfirst,
++                         (const void *) (uintptr_t) src0->data,
++                         (const void *) (uintptr_t) ddr_row,
++                         (const void *) ss0);
++                }
++                if (src0_end_row == mmctx->src0_row_end && ir0 == src0_end_row_x2 - 2
++                        && src0_nrows > s_kv_check_max_S_last) {
++                    s_kv_check_max_S_last = src0_nrows;
++                    uint32_t vsum = 0, dsum = 0;
++                    uint16_t vfirst = 0, dfirst = 0;
++                    uint32_t vxor = kv_check_xorsum_f16(ss0, nchk, &vsum);
++                    if (nchk > 0) vfirst = ((const uint16_t *) ss0)[0];
++                    dma_addr_t ddr_row = src0_row + (dma_addr_t) ir0 * (dma_addr_t) nb01;
++                    uint32_t dxor = kv_check_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
++                    uint32_t seq = ++s_kv_check_seq;
++                    FARF(ALWAYS, "kv-write-check: seq=%u which=last S=%u ne00=%u ne01=%u nb01=%u nb00=%u nchk=%u vtcm_xor=0x%04x vtcm_sum=0x%08x vtcm_first=0x%04x ddr_xor=0x%04x ddr_sum=0x%08x ddr_first=0x%04x src0=0x%p ddr_row=0x%p vtcm=0x%p\n",
++                         seq, src0_nrows, ne00, ne01, nb01, nb00, nchk,
++                         vxor, vsum, (unsigned) vfirst,
++                         dxor, dsum, (unsigned) dfirst,
++                         (const void *) (uintptr_t) src0->data,
++                         (const void *) (uintptr_t) ddr_row,
++                         (const void *) ss0);
++                }
++            }
++
+             htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, ir0);
+             for (uint32_t b = b_grp_start; b < b_grp_end; b++) {
+                 const uint32_t b_m_start = b * ne11;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..4610ace 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
