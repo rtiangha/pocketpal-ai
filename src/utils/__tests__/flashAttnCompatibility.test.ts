@@ -166,12 +166,17 @@ describe('flashAttnCompatibility', () => {
         );
       });
 
-      it('should be unsafe for Hexagon backend', () => {
+      it('should be safe for Hexagon backend with Q8_0', () => {
         const result = isCacheTypeVSafe(CacheType.Q8_0, 'on', 'hexagon');
+        expect(result.safe).toBe(true);
+      });
+
+      it('should be unsafe for Hexagon backend with Q4_0', () => {
+        // The Hexagon FA solver accepts only F16/Q8_0 K/V, so other
+        // quantized types stay disabled.
+        const result = isCacheTypeVSafe(CacheType.Q4_0, 'on', 'hexagon');
         expect(result.safe).toBe(false);
-        expect(result.reason).toContain(
-          'Hexagon flash attention support varies',
-        );
+        expect(result.reason).toContain('only Q8_0');
       });
     });
 
@@ -197,10 +202,16 @@ describe('flashAttnCompatibility', () => {
         expect(result.reason).toContain('OpenCL auto-disables flash attention');
       });
 
-      it('should be unsafe for Hexagon backend', () => {
+      it('should be safe for Hexagon backend with Q8_0', () => {
+        // llama.cpp upgrades 'auto' to 'on' for a quantized V cache.
         const result = isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'hexagon');
+        expect(result.safe).toBe(true);
+      });
+
+      it('should be unsafe for Hexagon backend with Q4_0', () => {
+        const result = isCacheTypeVSafe(CacheType.Q4_0, 'auto', 'hexagon');
         expect(result.safe).toBe(false);
-        expect(result.reason).toContain('varies by device');
+        expect(result.reason).toContain('only Q8_0');
       });
 
       it('should handle all quantized types with auto on Metal', () => {
@@ -342,14 +353,28 @@ describe('flashAttnCompatibility', () => {
       });
     });
 
-    it('should disable quantized options for Hexagon with flash_attn=auto', () => {
+    it('should enable Q8_0 but disable other quantized options for Hexagon with flash_attn=auto', () => {
       const options = getAllowedCacheTypeVOptions('auto', 'hexagon');
       const f16Option = options.find(o => o.value === CacheType.F16);
       const q8Option = options.find(o => o.value === CacheType.Q8_0);
+      const q4Option = options.find(o => o.value === CacheType.Q4_0);
 
       expect(f16Option?.disabled).toBe(false);
-      expect(q8Option?.disabled).toBe(true);
-      expect(q8Option?.reason).toContain('varies by device');
+      expect(q8Option?.disabled).toBe(false);
+      expect(q4Option?.disabled).toBe(true);
+      expect(q4Option?.reason).toContain('only Q8_0');
+    });
+
+    it('should enable Q8_0 but disable other quantized options for Hexagon with flash_attn=on', () => {
+      const options = getAllowedCacheTypeVOptions('on', 'hexagon');
+      const f16Option = options.find(o => o.value === CacheType.F16);
+      const q8Option = options.find(o => o.value === CacheType.Q8_0);
+      const q4Option = options.find(o => o.value === CacheType.Q4_0);
+
+      expect(f16Option?.disabled).toBe(false);
+      expect(q8Option?.disabled).toBe(false);
+      expect(q4Option?.disabled).toBe(true);
+      expect(q4Option?.reason).toContain('only Q8_0');
     });
   });
 
@@ -471,9 +496,10 @@ describe('flashAttnCompatibility', () => {
         expect(vResult.safe).toBe(true);
       });
 
-      it('should validate Experimental configuration as risky', () => {
+      it('should validate Q8_0 KV configuration as safe', () => {
+        // Hexagon flash attention supports Q8_0 KV (llama.cpp b12445).
         const vResult = isCacheTypeVSafe(CacheType.Q8_0, 'auto', 'hexagon');
-        expect(vResult.safe).toBe(false);
+        expect(vResult.safe).toBe(true);
       });
     });
 

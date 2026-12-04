@@ -122,12 +122,17 @@ export function isCacheTypeVSafe(
           'OpenCL does not support flash attention (required for quantized V cache)',
       };
     }
-    // Hexagon support is device-dependent but 'on' should work if supported
+    // Hexagon flash attention (llama.cpp b12445, ggml-hexagon) accepts
+    // F16 or Q8_0 K/V; other quantized types are rejected by the FA
+    // solver and would fall back to CPU.
     if (backend === 'hexagon') {
+      if (cacheTypeV === CacheType.Q8_0) {
+        return {safe: true};
+      }
       return {
         safe: false,
         reason:
-          'Hexagon flash attention support varies by device (use "off" with F16/F32 for safety)',
+          'Hexagon flash attention supports only Q8_0 KV cache (other quantized types are rejected by the solver)',
       };
     }
     // Metal, Vulkan, CPU, BLAS: safe with 'on'
@@ -147,13 +152,17 @@ export function isCacheTypeVSafe(
     };
   }
 
-  // Hexagon + 'auto' + quantized V = ⚠️ Risky
-  // (depends on device FA support; will error if not supported)
+  // Hexagon + 'auto' + quantized V: llama.cpp upgrades 'auto' to 'on'
+  // when a quantized V cache is set, so the same Q8_0-only rule as
+  // 'on' applies (see above).
   if (backend === 'hexagon') {
+    if (cacheTypeV === CacheType.Q8_0) {
+      return {safe: true};
+    }
     return {
       safe: false,
       reason:
-        'Hexagon flash attention support varies by device; quantized V cache may fail at runtime',
+        'Hexagon flash attention supports only Q8_0 KV cache (other quantized types are rejected by the solver)',
     };
   }
 
