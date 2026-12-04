@@ -7182,7 +7182,7 @@ index e87a30d..0576cb7 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..f9abeed 100644
+index 712e898..46f893d 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -18,12 +18,14 @@
@@ -7200,7 +7200,7 @@ index 712e898..f9abeed 100644
  
  #define GGML_COMMON_DECL_C
  #include "ggml-common.h"
-@@ -442,6 +444,828 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+@@ -442,6 +444,845 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
  
  #undef HTP_POWER_PROFILE_ENTRY
  
@@ -7251,7 +7251,7 @@ index 712e898..f9abeed 100644
 +// returns false (scalar fallback) if allocation failed.
 +#define DMA_HVX_MEMCPY_SIZE 65536
 +#define DMA_HVX_MEMCPY_BUF_SIZE (DMA_HVX_MEMCPY_SIZE + 128)
-+#define DMA_HVX_MEMCPY_VTCM_SLICE 131072  // 128KB per-thread VTCM scratch slice
++#define DMA_HVX_MEMCPY_VTCM_SLICE 8192  // 8KB per-thread VTCM scratch slice (v87)
 +static uint8_t * dma_hvx_memcpy_msrc[DMA_SELFTEST_MAX_THREADS];
 +static uint8_t * dma_hvx_memcpy_mdst[DMA_SELFTEST_MAX_THREADS];
 +
@@ -7604,24 +7604,41 @@ index 712e898..f9abeed 100644
 +        }
 +        return false;
 +    }
-+    // Per-thread VTCM slice (128KB), so the 3 parallel threads do not
-+    // clobber each other. The slice is within the 4MB VTCM (3 x 128KB =
-+    // 384KB) and is scratch only: the op overwrites VTCM with its own
++    // v87: per-thread VTCM slice (8KB) at vtcm_base+0x6000/+0x8000/+0xA000,
++    // so the 3 parallel threads do not clobber each other. These are
++    // inside the bypass's proven-mapped VTCM range (0xFEC06000-0xFEC0C000:
++    // the v83/v85 dma-bypass lines show first VTCM transfers at
++    // 0xFEC06000, 0xFEC07800, 0xFEC09000, 0xFEC0A800). v86 used 128KB
++    // slices at vtcm_base+i*128KB (reaching +384KB) and CRASHED the DSP
++    // with a TLBMISS RW on 0xFEC40000 (VTCM+256KB, thread 2's slice),
++    // error 0x7103: the VTCM TLB mapping does NOT cover the full 4MB.
++    // NOTE: i is the work-queue index; the main thread (i==0) returns
++    // early, so the 3 workers here are i=1,2,3 — hence (i-1) to place
++    // them at +0x6000/+0x8000/+0xA000.
++    // The slices are scratch only: the op overwrites VTCM with its own
 +    // data after init, and the sweep legs use vtcm_base (offset 0).
-+    uint8_t * vtcm_slice = vtcm + (size_t) i * DMA_HVX_MEMCPY_VTCM_SLICE;
-+    static const size_t sizes[3] = {256, 4096, DMA_HVX_MEMCPY_SIZE};
++    // NOTE: the +1 unaligned variant of the 8KB check touches 1 byte past
++    // each slice (into the next slice's first byte, or 0xFEC0C000 for the
++    // last slice) — all inside the proven range, scratch only, so it
++    // cannot crash; worst case it causes a spurious FAIL (scalar fallback).
++    uint8_t * vtcm_slice = vtcm + 0x6000 + (size_t) (i - 1) * DMA_HVX_MEMCPY_VTCM_SLICE;
++    // v87: VTCM directions are capped at 8KB (the slice size); DDR->DDR
++    // keeps the 64KB test (its buffers are memalign'd, not VTCM, so the
++    // TLB issue does not apply). 9 checks total, as in v86.
++    static const size_t vtcm_sizes[3] = {256, 4096, DMA_HVX_MEMCPY_VTCM_SLICE};
++    static const size_t ddr_sizes[3] = {256, 4096, DMA_HVX_MEMCPY_SIZE};
 +    for (int s = 0; s < 3; s++) {
-+        if (dma_hvx_memcpy_check(q, vtcm_slice, msrc, sizes[s], "DDR->VTCM", th->tid)) {
++        if (dma_hvx_memcpy_check(q, vtcm_slice, msrc, vtcm_sizes[s], "DDR->VTCM", th->tid)) {
 +            npass_total++;
 +        }
 +    }
 +    for (int s = 0; s < 3; s++) {
-+        if (dma_hvx_memcpy_check(q, mdst, vtcm_slice, sizes[s], "VTCM->DDR", th->tid)) {
++        if (dma_hvx_memcpy_check(q, mdst, vtcm_slice, vtcm_sizes[s], "VTCM->DDR", th->tid)) {
 +            npass_total++;
 +        }
 +    }
 +    for (int s = 0; s < 3; s++) {
-+        if (dma_hvx_memcpy_check(q, mdst, msrc, sizes[s], "DDR->DDR", th->tid)) {
++        if (dma_hvx_memcpy_check(q, mdst, msrc, ddr_sizes[s], "DDR->DDR", th->tid)) {
 +            npass_total++;
 +        }
 +    }
@@ -8029,7 +8046,7 @@ index 712e898..f9abeed 100644
  AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
      struct htp_handle * h = (struct htp_handle *) handle;
      if (!h) {
-@@ -677,6 +1501,19 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -677,6 +1518,19 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
          dma_ptr_curr += size_dma_q;
      }
  
@@ -8049,7 +8066,7 @@ index 712e898..f9abeed 100644
      ctx->ddr_spad_size = HTP_DDR_SPAD_SIZE;
      ctx->ddr_spad_base = memalign(128, ctx->ddr_spad_size);
  
-@@ -685,6 +1522,64 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -685,6 +1539,64 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      void * wq_ptr = (void *) ((uintptr_t) block + offset_wq);
      ctx->hvx_queue = work_queue_init(wq_ptr, n_hvx, WORK_QUEUE_CAPACITY, WORK_QUEUE_STACK_SIZE, ctx->dma, ctx->trace);
  
@@ -8114,7 +8131,7 @@ index 712e898..f9abeed 100644
      ctx->hmx_enabled = n_hmx;
      ctx->hmx_queue   = NULL;
      if (n_hmx) {
-@@ -742,6 +1637,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
+@@ -742,6 +1654,14 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
          return err;
      }
  
