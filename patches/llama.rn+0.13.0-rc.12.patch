@@ -8217,80 +8217,91 @@ index 712e898..d06bd7c 100644
  
      *vtcm_size = vtcm_query_size();
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-index add9140..a5d8144 100644
+index add9140..6ad2b7c 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-@@ -191,6 +191,64 @@ int op_set_rows(struct htp_ops_context * octx) {
+@@ -191,6 +191,75 @@ int op_set_rows(struct htp_ops_context * octx) {
      const struct htp_set_rows_kernel_params * kparams = (const struct htp_set_rows_kernel_params *)octx->kernel_params;
      set_rows_preamble;
  
-+    /* v99 probe: entry — fires at the top of op_set_rows, before every
++    /* v100 probe: entry — fires at the top of op_set_rows, before every
 +     * early return. Logs first_idx (the KV position of the first token
 +     * in this call — a true position for both K writes and transposed-V
 +     * writes), max_idx (the last element of src[1]), n_idx, and dst_ne0
 +     * (1 = transposed-V flat write, >1 = K-like row write). The limiter
-+     * logs the first 10 calls and then once per position bucket
-+     * (first_idx/256), so decode-time calls are visible. Unlike v98,
-+     * the bucket uses first_idx (a true position) rather than max_idx:
-+     * for transposed-V writes max_idx is a flat index j*kv_size+pos
-+     * (e.g. 511*16384+pos = 8372480 for pos 256), whose huge bucket
-+     * numbers suppressed all K writes once a V write logged in v98.
-+     * The max_idx read is guarded by the extended check: src[1] is only
-+     * dereferenced when it is a 32-bit DSP-accessible pointer, never a
-+     * 64-bit host pointer. */
-+    static uint32_t v99_logged = 0;
-+    static int32_t v99_last_bucket = -1;
-+    int64_t v99_first_idx = -1;
-+    int64_t v99_max_idx = -1;
-+    uint32_t v99_call = 0;
-+    bool v99_log = false;
++     * logs the first 10 calls (prefill baseline) and then, for decode,
++     * the first call per (position, kind) with first_idx in [64, 512] —
++     * a dense window covering turn 2 and turn 3 (v100's decode write was
++     * already at position 256 during turn 1's response, so turn 2/3
++     * sit above 256; [64, 512] covers them with margin either way the
++     * conversation length varies). Dedup is by (first_idx, kind), not
++     * by first_idx alone: a K write and a transposed-V write at the
++     * same position have the SAME first_idx (both equal the position),
++     * so first_idx-only dedup would keep only whichever came first and
++     * could hide the other kind. The bitmap has one bit per
++     * (position, kind): (first_idx-64)*2 + kind, kind = 1 for
++     * transposed-V (dst_ne0==1), 0 for K-like (dst_ne0>1); 449
++     * positions x 2 kinds = 898 bits in 15 uint64_t words. This does
++     * NOT revert to v98's max_idx bucketing (whose huge flat-index
++     * buckets suppressed K writes). The max_idx read is guarded by the
++     * extended check: src[1] is only dereferenced when it is a 32-bit
++     * DSP-accessible pointer, never a 64-bit host pointer. */
++    static uint32_t v100_logged = 0;
++    static uint64_t v100_seen[15];
++    int64_t v100_first_idx = -1;
++    int64_t v100_max_idx = -1;
++    uint32_t v100_call = 0;
++    bool v100_log = false;
 +    if (!htp_tensor_is_extended(octx->src[1])) {
-+        const uint32_t v99_n_idx = octx->src[1]->ne[0];
-+        if (v99_n_idx > 0) {
++        const uint32_t v100_n_idx = octx->src[1]->ne[0];
++        if (v100_n_idx > 0) {
 +            if (octx->src[1]->type == HTP_TYPE_I32) {
-+                const int32_t * v99_idxp = (const int32_t *) (uintptr_t) octx->src[1]->data;
-+                v99_first_idx = (int64_t) v99_idxp[0];
-+                v99_max_idx = (int64_t) v99_idxp[v99_n_idx - 1];
++                const int32_t * v100_idxp = (const int32_t *) (uintptr_t) octx->src[1]->data;
++                v100_first_idx = (int64_t) v100_idxp[0];
++                v100_max_idx = (int64_t) v100_idxp[v100_n_idx - 1];
 +            } else {
-+                const int64_t * v99_idxp = (const int64_t *) (uintptr_t) octx->src[1]->data;
-+                v99_first_idx = v99_idxp[0];
-+                v99_max_idx = v99_idxp[v99_n_idx - 1];
++                const int64_t * v100_idxp = (const int64_t *) (uintptr_t) octx->src[1]->data;
++                v100_first_idx = v100_idxp[0];
++                v100_max_idx = v100_idxp[v100_n_idx - 1];
 +            }
 +        }
-+        if (v99_logged < 10) {
-+            v99_log = true;
-+            v99_call = ++v99_logged;
-+            if (v99_first_idx >= 0) {
-+                v99_last_bucket = (int32_t) (v99_first_idx / 256);
++        if (v100_logged < 10) {
++            v100_log = true;
++            v100_call = ++v100_logged;
++        } else if (v100_first_idx >= 64 && v100_first_idx <= 512) {
++            const uint32_t v100_kind = (octx->dst->ne[0] == 1) ? 1u : 0u;
++            const uint32_t v100_bit = (uint32_t) (v100_first_idx - 64) * 2u + v100_kind;
++            const uint32_t v100_word = v100_bit / 64u;
++            const uint64_t v100_mask = (uint64_t) 1 << (v100_bit % 64u);
++            if ((v100_seen[v100_word] & v100_mask) == 0) {
++                v100_seen[v100_word] |= v100_mask;
++                v100_log = true;
++                v100_call = ++v100_logged;
 +            }
-+        } else if (v99_first_idx >= 0 && (int32_t) (v99_first_idx / 256) > v99_last_bucket) {
-+            v99_log = true;
-+            v99_call = ++v99_logged;
-+            v99_last_bucket = (int32_t) (v99_first_idx / 256);
 +        }
 +    }
-+    if (v99_log) {
++    if (v100_log) {
 +        FARF(ALWAYS, "set-rows-entry: call=%u dst_type=%d src0_type=%d src1_type=%d total_tasks=%u n_idx=%u first_idx=%lld max_idx=%lld dst_ne0=%u\n",
-+             v99_call,
++             v100_call,
 +             (int) octx->dst->type,
 +             (int) octx->src[0]->type,
 +             (int) octx->src[1]->type,
 +             (unsigned) kparams->total_tasks,
 +             (unsigned) octx->src[1]->ne[0],
-+             (long long) v99_first_idx,
-+             (long long) v99_max_idx,
++             (long long) v100_first_idx,
++             (long long) v100_max_idx,
 +             (unsigned) octx->dst->ne[0]);
 +    }
 +
      if (htp_tensor_is_extended(octx->src[1])) {
          return HTP_STATUS_NO_SUPPORT;
      }
-@@ -251,5 +309,76 @@ int op_set_rows(struct htp_ops_context * octx) {
+@@ -251,5 +320,76 @@ int op_set_rows(struct htp_ops_context * octx) {
  
      work_queue_run(octx->ctx->hvx_queue, q_func, &srctx, n_hvx);
  
-+    /* v99 probe: read-back — fires after work_queue_run returns, for the
-+     * same logged calls as the entry probe (same v99_call). dma_ring_pop
++    /* v100 probe: read-back — fires after work_queue_run returns, for the
++     * same logged calls as the entry probe (same v100_call). dma_ring_pop
 +     * waits for each descriptor's done bit and dma_queue_flush pops them
 +     * all, so by the time work_queue_run returns every DMA write has
 +     * landed in DDR; a direct read here reflects what was written.
@@ -8304,60 +8315,60 @@ index add9140..a5d8144 100644
 +     * are never dereferenced, so an invalid index cannot fault here);
 +     * src_ext/dst_ext flag tensors whose data is a 64-bit host pointer
 +     * (those checksums are skipped). */
-+    if (v99_log) {
-+        uint32_t v99_src_xor = 0, v99_src_sum = 0;
-+        uint32_t v99_dst_xor = 0, v99_dst_sum = 0;
-+        int64_t v99_idx_first = -1, v99_idx_last = -1;
-+        uint32_t v99_dst_invalid = 0;
-+        const int v99_src_ext = htp_tensor_is_extended(octx->src[0]) ? 1 : 0;
-+        const int v99_dst_ext = htp_tensor_is_extended(octx->dst) ? 1 : 0;
-+        const uint32_t v99_src_n = ne00 < 16 ? ne00 : 16;
-+        const uint32_t v99_dst_n = ne0 < 16 ? ne0 : 16;
-+        const bool v99_is_i32 = (octx->src[1]->type == HTP_TYPE_I32);
-+        for (uint32_t v99_ri = task_start; v99_ri < task_start + tasks; ++v99_ri) {
-+            if (!v99_src_ext) {
-+                const float * v99_src_row = (const float *) (uintptr_t) (octx->src[0]->data + (uint64_t) v99_ri * nb01);
-+                for (uint32_t v99_j = 0; v99_j < v99_src_n; ++v99_j) {
-+                    uint32_t v99_w;
-+                    memcpy(&v99_w, &v99_src_row[v99_j], sizeof(v99_w));
-+                    v99_src_xor ^= v99_w;
-+                    v99_src_sum += v99_w;
++    if (v100_log) {
++        uint32_t v100_src_xor = 0, v100_src_sum = 0;
++        uint32_t v100_dst_xor = 0, v100_dst_sum = 0;
++        int64_t v100_idx_first = -1, v100_idx_last = -1;
++        uint32_t v100_dst_invalid = 0;
++        const int v100_src_ext = htp_tensor_is_extended(octx->src[0]) ? 1 : 0;
++        const int v100_dst_ext = htp_tensor_is_extended(octx->dst) ? 1 : 0;
++        const uint32_t v100_src_n = ne00 < 16 ? ne00 : 16;
++        const uint32_t v100_dst_n = ne0 < 16 ? ne0 : 16;
++        const bool v100_is_i32 = (octx->src[1]->type == HTP_TYPE_I32);
++        for (uint32_t v100_ri = task_start; v100_ri < task_start + tasks; ++v100_ri) {
++            if (!v100_src_ext) {
++                const float * v100_src_row = (const float *) (uintptr_t) (octx->src[0]->data + (uint64_t) v100_ri * nb01);
++                for (uint32_t v100_j = 0; v100_j < v100_src_n; ++v100_j) {
++                    uint32_t v100_w;
++                    memcpy(&v100_w, &v100_src_row[v100_j], sizeof(v100_w));
++                    v100_src_xor ^= v100_w;
++                    v100_src_sum += v100_w;
 +                }
 +            }
-+            int64_t v99_idx;
-+            if (v99_is_i32) {
-+                v99_idx = (int64_t) *(const int32_t *) (uintptr_t) (octx->src[1]->data + (uint64_t) v99_ri * nb10);
++            int64_t v100_idx;
++            if (v100_is_i32) {
++                v100_idx = (int64_t) *(const int32_t *) (uintptr_t) (octx->src[1]->data + (uint64_t) v100_ri * nb10);
 +            } else {
-+                v99_idx = *(const int64_t *) (uintptr_t) (octx->src[1]->data + (uint64_t) v99_ri * nb10);
++                v100_idx = *(const int64_t *) (uintptr_t) (octx->src[1]->data + (uint64_t) v100_ri * nb10);
 +            }
-+            if (v99_ri == task_start) {
-+                v99_idx_first = v99_idx;
++            if (v100_ri == task_start) {
++                v100_idx_first = v100_idx;
 +            }
-+            if (v99_ri == task_start + tasks - 1) {
-+                v99_idx_last = v99_idx;
++            if (v100_ri == task_start + tasks - 1) {
++                v100_idx_last = v100_idx;
 +            }
-+            if (!v99_dst_ext && v99_idx >= 0 && (uint64_t) v99_idx < (uint64_t) ne1) {
-+                const uint16_t * v99_dst_row = (const uint16_t *) (uintptr_t) (octx->dst->data + (uint64_t) v99_idx * nb1);
-+                for (uint32_t v99_j = 0; v99_j < v99_dst_n; ++v99_j) {
-+                    const uint32_t v99_w = (uint32_t) v99_dst_row[v99_j];
-+                    v99_dst_xor ^= v99_w;
-+                    v99_dst_sum += v99_w;
++            if (!v100_dst_ext && v100_idx >= 0 && (uint64_t) v100_idx < (uint64_t) ne1) {
++                const uint16_t * v100_dst_row = (const uint16_t *) (uintptr_t) (octx->dst->data + (uint64_t) v100_idx * nb1);
++                for (uint32_t v100_j = 0; v100_j < v100_dst_n; ++v100_j) {
++                    const uint32_t v100_w = (uint32_t) v100_dst_row[v100_j];
++                    v100_dst_xor ^= v100_w;
++                    v100_dst_sum += v100_w;
 +                }
 +            } else {
-+                ++v99_dst_invalid;
++                ++v100_dst_invalid;
 +            }
 +        }
 +        FARF(ALWAYS, "set-rows-readback: call=%u dst_type=%d src0_type=%d src1_type=%d total_tasks=%u idx_first=%lld idx_last=%lld src_xor=%08x src_sum=%08x dst_xor=%08x dst_sum=%08x dst_invalid=%u src_ext=%d dst_ext=%d\n",
-+             v99_call,
++             v100_call,
 +             (int) octx->dst->type,
 +             (int) octx->src[0]->type,
 +             (int) octx->src[1]->type,
 +             (unsigned) total_tasks,
-+             (long long) v99_idx_first,
-+             (long long) v99_idx_last,
-+             v99_src_xor, v99_src_sum,
-+             v99_dst_xor, v99_dst_sum,
-+             v99_dst_invalid, v99_src_ext, v99_dst_ext);
++             (long long) v100_idx_first,
++             (long long) v100_idx_last,
++             v100_src_xor, v100_src_sum,
++             v100_dst_xor, v100_dst_sum,
++             v100_dst_invalid, v100_src_ext, v100_dst_ext);
 +    }
 +
      return HTP_STATUS_OK;
