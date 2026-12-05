@@ -8217,35 +8217,100 @@ index 712e898..d06bd7c 100644
  
      *vtcm_size = vtcm_query_size();
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-index add9140..d4e05e4 100644
+index add9140..91e696b 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-@@ -191,6 +191,25 @@ int op_set_rows(struct htp_ops_context * octx) {
+@@ -191,6 +191,54 @@ int op_set_rows(struct htp_ops_context * octx) {
      const struct htp_set_rows_kernel_params * kparams = (const struct htp_set_rows_kernel_params *)octx->kernel_params;
      set_rows_preamble;
  
-+    // v97 diagnostic: prove whether SET_ROWS executes on the DSP at all.
-+    // FARF(ALWAYS) (not HIGH) so it prints unconditionally, like the
-+    // self-test and probe lines. Log only the first 10 calls; a single
-+    // firing answers "yes, it runs on DSP", zero firings answers "no".
-+    // Placed BEFORE the htp_tensor_is_extended early return and every
-+    // other early return in this function.
-+    {
-+        static uint32_t set_rows_entry_logged = 0;
-+        if (set_rows_entry_logged < 10) {
-+            set_rows_entry_logged++;
-+            FARF(ALWAYS, "set-rows-entry: call=%u dst_type=%d src0_type=%d src1_type=%d total_tasks=%u\n",
-+                 set_rows_entry_logged,
-+                 (int) octx->dst->type,
-+                 (int) octx->src[0]->type,
-+                 (int) octx->src[1]->type,
-+                 (unsigned) kparams->total_tasks);
++    /* v98 probe: three FARF(ALWAYS) points to answer whether op_set_rows
++     * gets past the early returns, completes the write, and runs during
++     * decode. v97 proved the op is ENTERED on the DSP (10 set-rows-entry
++     * lines, all during prefill) but could not show whether it returns
++     * early after entry, whether the write completes, or whether it runs
++     * during decode. The limiter logs the first 10 calls (prefill) and
++     * then once per S-bucket (max_idx/256) so decode-time calls are
++     * visible without flooding. The max_idx read is guarded by the
++     * extended check: src[1] is only dereferenced when it is a 32-bit
++     * DSP-accessible pointer, never a 64-bit host pointer. */
++    static uint32_t v98_logged = 0;
++    static int32_t v98_last_bucket = -1;
++    int64_t v98_max_idx = -1;
++    if (!htp_tensor_is_extended(octx->src[1])) {
++        const uint32_t v98_n_idx = octx->src[1]->ne[0];
++        if (v98_n_idx > 0) {
++            if (octx->src[1]->type == HTP_TYPE_I32) {
++                const int32_t * v98_idxp = (const int32_t *) (uintptr_t) octx->src[1]->data;
++                v98_max_idx = (int64_t) v98_idxp[v98_n_idx - 1];
++            } else {
++                const int64_t * v98_idxp = (const int64_t *) (uintptr_t) octx->src[1]->data;
++                v98_max_idx = v98_idxp[v98_n_idx - 1];
++            }
 +        }
++    }
++    bool v98_log = false;
++    uint32_t v98_call = 0;
++    if (v98_logged < 10) {
++        v98_log = true;
++        v98_call = ++v98_logged;
++        if (v98_max_idx >= 0) {
++            v98_last_bucket = (int32_t) (v98_max_idx / 256);
++        }
++    } else if (v98_max_idx >= 256 && (int32_t) (v98_max_idx / 256) > v98_last_bucket) {
++        v98_log = true;
++        v98_call = ++v98_logged;
++        v98_last_bucket = (int32_t) (v98_max_idx / 256);
++    }
++    if (v98_log) {
++        FARF(ALWAYS, "set-rows-entry: call=%u dst_type=%d src0_type=%d src1_type=%d total_tasks=%u max_idx=%lld\n",
++             v98_call,
++             (int) octx->dst->type,
++             (int) octx->src[0]->type,
++             (int) octx->src[1]->type,
++             (unsigned) kparams->total_tasks,
++             (long long) v98_max_idx);
 +    }
 +
      if (htp_tensor_is_extended(octx->src[1])) {
          return HTP_STATUS_NO_SUPPORT;
      }
+@@ -249,7 +297,35 @@ int op_set_rows(struct htp_ops_context * octx) {
+          srctx.vtcm_layout.dst_bytes_per_hvx  * n_hvx,
+          n_hvx);
+ 
++    /* v98 probe: past-check — fires only if the op got past every early
++     * return (the htp_tensor_is_extended check, tasks==0, the n_hvx
++     * setup, and the dst-type switch) and is committed to the write.
++     * If set-rows-entry fires but this never does, the op returns early. */
++    if (v98_log) {
++        FARF(ALWAYS, "set-rows-past-check: call=%u dst_type=%d src0_type=%d src1_type=%d total_tasks=%u ext=%d n_hvx=%u\n",
++             v98_call,
++             (int) octx->dst->type,
++             (int) octx->src[0]->type,
++             (int) octx->src[1]->type,
++             (unsigned) total_tasks,
++             (int) htp_tensor_is_extended(octx->src[1]),
++             (unsigned) n_hvx);
++    }
++
+     work_queue_run(octx->ctx->hvx_queue, q_func, &srctx, n_hvx);
+ 
++    /* v98 probe: completion — fires after work_queue_run returns, when
++     * the write should be complete. If past-check fires but this never
++     * does (or reports failure), the write is failing inside the op. */
++    if (v98_log) {
++        FARF(ALWAYS, "set-rows-done: call=%u dst_type=%d src0_type=%d src1_type=%d total_tasks=%u status=%d\n",
++             v98_call,
++             (int) octx->dst->type,
++             (int) octx->src[0]->type,
++             (int) octx->src[1]->type,
++             (unsigned) total_tasks,
++             (int) HTP_STATUS_OK);
++    }
++
+     return HTP_STATUS_OK;
+ }
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..4610ace 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
