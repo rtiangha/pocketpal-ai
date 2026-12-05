@@ -8217,28 +8217,35 @@ index 712e898..d06bd7c 100644
  
      *vtcm_size = vtcm_query_size();
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-index ea05937..9a6c875 100644
+index ea05937..854fe33 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-@@ -1162,6 +1162,96 @@ static void hvx_mv_2d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+@@ -1162,6 +1162,105 @@ static void hvx_mv_2d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
      }
  }
  
-+/* ---- v101 probe (set-rows-attn-check:) ----
++/* ---- v102 probe (set-rows-attn-check: kept from v101, plus the NEW
++ * set-rows-attn-entry: probe below) ----
 + * v99/v100 proved the set_rows WRITE lands correctly: source non-zero
 + * and destination non-zero right after the write, for turn 1 (v99) and
 + * for turn 2/3 (v100, 300 sampled K writes, positions 88-491). Yet v96
 + * proved the most recent K rows read as zeros in DDR at the time of the
-+ * attention read. So the write lands, but something zeroes/overwrites
-+ * the K rows BETWEEN the write and the attention read. v101 therefore
-+ * correlates the write and the read BY LAYER AND POSITION: this probe
-+ * (here, in the decode QK^T attention matmul, the same place as v94/v96)
-+ * reads the SAME K rows the attention is about to use, and logs the
-+ * layer ID (src0_addr, the K tensor's data pointer — each layer's KV
-+ * cache is a separate allocation) plus S and the first/last-row
-+ * checksums. The set-rows probe in set-rows-ops.c logs the same
-+ * src0_addr/dst_addr for the write, so a (layer, position) in the write
-+ * log can be matched to the same (layer, position) here.
++ * attention read. v101 then proved the write and the read target the
++ * SAME K caches (attn-check src0_addr values are a subset of the entry
++ * dst_addr values, 11 layers) and that the attention reads the first
++ * rows non-zero and the last rows ALL ZEROS in both VTCM and DDR, for
++ * all 11 layers at S=256. So the write lands, but something zeroes/
++ * overwrites the K rows BETWEEN the write and the attention read.
++ * v102 therefore pinpoints WHEN the rows become zeros: the attn-check
++ * (here, in the decode QK^T attention matmul, the same place as
++ * v94/v96/v101) reads the K rows DURING the matmul, and the NEW
++ * attn-entry probe reads the SAME K rows at matmul ENTRY, before any
++ * VTCM tile load for this matmul. Both log the layer ID (src0_addr,
++ * the K tensor's data pointer — each layer's KV cache is a separate
++ * allocation) plus S and the first/last-row checksums. The set-rows
++ * probe in set-rows-ops.c logs the same src0_addr/dst_addr for the
++ * write, so a (layer, position) in the write log can be matched to the
++ * same (layer, position) at entry and during the matmul.
 + * Reads the K rows TWO ways, as v96 did:
 + *  - VTCM: the prefetched tile (ss0), exactly as v94 did.
 + *  - DDR: the src0 view's DDR rows, read with scalar loads after an
@@ -8272,10 +8279,12 @@ index ea05937..9a6c875 100644
 + * Read-only: scalar reads from VTCM (after pop) and DDR (after
 + * invalidate), no change to any compute, prefetch, bypass or DMA-queue
 + * behaviour. */
-+static uint32_t s_v101_attn_seq = 0;
-+static uint32_t s_v101_attn_logged = 0;
++static uint32_t s_v102_attn_seq = 0;
++static uint32_t s_v102_attn_logged = 0;
++static uint32_t s_v102_attn_entry_seq = 0;
++static uint32_t s_v102_attn_entry_logged = 0;
 +
-+static uint32_t v101_attn_xorsum_f16(const uint8_t * tile, uint32_t n_vals, uint32_t * sum_out) {
++static uint32_t v102_attn_xorsum_f16(const uint8_t * tile, uint32_t n_vals, uint32_t * sum_out) {
 +    const uint16_t * v = (const uint16_t *) tile;
 +    uint32_t x = 0;
 +    uint32_t s = 0;
@@ -8293,7 +8302,7 @@ index ea05937..9a6c875 100644
 + * invalidate-only cache op. Returns xor; sum and first value via
 + * out-params. If the address is in VTCM, does NOT invalidate or read
 + * (returns 0) -- a VTCM address must never be invalidated. */
-+static uint32_t v101_attn_ddr_xorsum_f16(dma_queue * dma_q, dma_addr_t ddr_row, uint32_t nb00, uint32_t nchk, uint32_t * sum_out, uint16_t * first_out) {
++static uint32_t v102_attn_ddr_xorsum_f16(dma_queue * dma_q, dma_addr_t ddr_row, uint32_t nb00, uint32_t nchk, uint32_t * sum_out, uint16_t * first_out) {
 +    uint32_t x = 0;
 +    uint32_t s = 0;
 +    uint16_t first = 0;
@@ -8317,11 +8326,79 @@ index ea05937..9a6c875 100644
  static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned int ith, void * data) {
      htp_matmul_preamble;
  
-@@ -1231,6 +1321,64 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+@@ -1219,6 +1318,67 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+ 
+         const dma_addr_t src0_row = src0->data + ((size_t) i02 * nb02 + (size_t) i03 * nb03);
+ 
++        /* v102 probe (set-rows-attn-entry:), NEW: reads the SAME K rows
++         * the attention is about to use, but at matmul ENTRY — here,
++         * inside the batch loop right after src0_row is computed (so
++         * the batch offsets i02/i03 are folded in, exactly as the
++         * attn-check uses them) and BEFORE the prefetch push loop below
++         * issues any DMA tile load for this matmul. The reading
++         * therefore reflects the K cache as it is before this matmul
++         * touches it. DDR ONLY: no VTCM tile for this matmul exists yet
++         * (this thread's VTCM src0 scratchpad still holds the previous
++         * op's data, so a VTCM checksum here would be stale and
++         * meaningless); the DDR read uses the identical helper/method
++         * as the attn-check (invalidate-only + scalar loads), so
++         * entry-DDR vs during-matmul-DDR is directly comparable, and
++         * the attn-check's own vtcm-vs-ddr comparison already covers
++         * prefetch correctness. Same gate as the attn-check (decode
++         * QK^T only, S in [64, 512] AND S % 8 == 0) and the same thread
++         * restrictions (ith==0 for "first", last-row thread for
++         * "last"), with its own per-thread cap of 200 logs. The
++         * invalidate is the same one v96/v101 already perform on these
++         * rows during the matmul: it discards stale L2 copies without
++         * writing back, and the K cache is written by DSP DMA (not by
++         * CPU stores), so no dirty data is lost. */
++        if (src0->type == HTP_TYPE_F16 && ne11 == 1 && ne00 == 128
++                && nb01 != ne00 * 2) {
++            uint32_t nchk = ne00 < 64 ? ne00 : 64;
++            if (ith == 0
++                    && src0_nrows >= 64 && src0_nrows <= 512
++                    && (src0_nrows % 8) == 0
++                    && s_v102_attn_entry_logged < 200) {
++                ++s_v102_attn_entry_logged;
++                uint32_t dsum = 0;
++                uint16_t dfirst = 0;
++                dma_addr_t ddr_row = src0_row + (dma_addr_t) src0_start_row * (dma_addr_t) nb01;
++                uint32_t dxor = v102_attn_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
++                uint32_t seq = ++s_v102_attn_entry_seq;
++                FARF(ALWAYS, "set-rows-attn-entry: seq=%u which=first S=%u ne00=%u ne01=%u nb01=%u nb00=%u nchk=%u ddr_xor=0x%04x ddr_sum=0x%08x ddr_first=0x%04x src0=0x%p ddr_row=0x%p src0_addr=0x%llx\n",
++                     seq, src0_nrows, ne00, ne01, nb01, nb00, nchk,
++                     dxor, dsum, (unsigned) dfirst,
++                     (const void *) (uintptr_t) src0->data,
++                     (const void *) (uintptr_t) ddr_row,
++                     (unsigned long long) (uintptr_t) src0->data);
++            }
++            if (src0_end_row == mmctx->src0_row_end && src0_end_row_x2 >= 2
++                    && src0_end_row_x2 - 2 >= src0_start_row
++                    && src0_nrows >= 64 && src0_nrows <= 512
++                    && (src0_nrows % 8) == 0
++                    && s_v102_attn_entry_logged < 200) {
++                ++s_v102_attn_entry_logged;
++                uint32_t dsum = 0;
++                uint16_t dfirst = 0;
++                dma_addr_t ddr_row = src0_row + (dma_addr_t) (src0_end_row_x2 - 2) * (dma_addr_t) nb01;
++                uint32_t dxor = v102_attn_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
++                uint32_t seq = ++s_v102_attn_entry_seq;
++                FARF(ALWAYS, "set-rows-attn-entry: seq=%u which=last S=%u ne00=%u ne01=%u nb01=%u nb00=%u nchk=%u ddr_xor=0x%04x ddr_sum=0x%08x ddr_first=0x%04x src0=0x%p ddr_row=0x%p src0_addr=0x%llx\n",
++                     seq, src0_nrows, ne00, ne01, nb01, nb00, nchk,
++                     dxor, dsum, (unsigned) dfirst,
++                     (const void *) (uintptr_t) src0->data,
++                     (const void *) (uintptr_t) ddr_row,
++                     (unsigned long long) (uintptr_t) src0->data);
++            }
++        }
+         for (uint32_t ir0 = src0_start_row; ir0 < src0_end_row_x2; ir0 += 2) {
+             const int is0 = (ir0 - src0_start_row);
+             if (is0 >= (int)n_prefetch) {
+@@ -1231,6 +1391,64 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
          for (uint32_t ir0 = src0_start_row; ir0 < src0_end_row_x2; ir0 += 2) {
              const uint8_t * ss0 = (void *) dma_queue_pop(dma_q).dst;
  
-+            /* v101 probe (set-rows-attn-check:): decode QK^T attention
++            /* v102 probe (set-rows-attn-check:, kept from v101): decode QK^T attention
 +             * matmul only (src0 = permuted F16 K view, ne00==128
 +             * head_dim, ne11==1 single token). Fires only when S is in
 +             * [64, 512] and S % 8 == 0 (matching the write probe), plus
@@ -8338,15 +8415,15 @@ index ea05937..9a6c875 100644
 +                if (ith == 0 && ir0 == src0_start_row
 +                        && src0_nrows >= 64 && src0_nrows <= 512
 +                        && (src0_nrows % 8) == 0
-+                        && s_v101_attn_logged < 200) {
-+                    ++s_v101_attn_logged;
++                        && s_v102_attn_logged < 200) {
++                    ++s_v102_attn_logged;
 +                    uint32_t vsum = 0, dsum = 0;
 +                    uint16_t vfirst = 0, dfirst = 0;
-+                    uint32_t vxor = v101_attn_xorsum_f16(ss0, nchk, &vsum);
++                    uint32_t vxor = v102_attn_xorsum_f16(ss0, nchk, &vsum);
 +                    if (nchk > 0) vfirst = ((const uint16_t *) ss0)[0];
 +                    dma_addr_t ddr_row = src0_row + (dma_addr_t) ir0 * (dma_addr_t) nb01;
-+                    uint32_t dxor = v101_attn_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
-+                    uint32_t seq = ++s_v101_attn_seq;
++                    uint32_t dxor = v102_attn_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
++                    uint32_t seq = ++s_v102_attn_seq;
 +                    FARF(ALWAYS, "set-rows-attn-check: seq=%u which=first S=%u ne00=%u ne01=%u nb01=%u nb00=%u nchk=%u vtcm_xor=0x%04x vtcm_sum=0x%08x vtcm_first=0x%04x ddr_xor=0x%04x ddr_sum=0x%08x ddr_first=0x%04x src0=0x%p ddr_row=0x%p vtcm=0x%p src0_addr=0x%llx\n",
 +                         seq, src0_nrows, ne00, ne01, nb01, nb00, nchk,
 +                         vxor, vsum, (unsigned) vfirst,
@@ -8359,15 +8436,15 @@ index ea05937..9a6c875 100644
 +                if (src0_end_row == mmctx->src0_row_end && ir0 == src0_end_row_x2 - 2
 +                        && src0_nrows >= 64 && src0_nrows <= 512
 +                        && (src0_nrows % 8) == 0
-+                        && s_v101_attn_logged < 200) {
-+                    ++s_v101_attn_logged;
++                        && s_v102_attn_logged < 200) {
++                    ++s_v102_attn_logged;
 +                    uint32_t vsum = 0, dsum = 0;
 +                    uint16_t vfirst = 0, dfirst = 0;
-+                    uint32_t vxor = v101_attn_xorsum_f16(ss0, nchk, &vsum);
++                    uint32_t vxor = v102_attn_xorsum_f16(ss0, nchk, &vsum);
 +                    if (nchk > 0) vfirst = ((const uint16_t *) ss0)[0];
 +                    dma_addr_t ddr_row = src0_row + (dma_addr_t) ir0 * (dma_addr_t) nb01;
-+                    uint32_t dxor = v101_attn_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
-+                    uint32_t seq = ++s_v101_attn_seq;
++                    uint32_t dxor = v102_attn_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
++                    uint32_t seq = ++s_v102_attn_seq;
 +                    FARF(ALWAYS, "set-rows-attn-check: seq=%u which=last S=%u ne00=%u ne01=%u nb01=%u nb00=%u nchk=%u vtcm_xor=0x%04x vtcm_sum=0x%08x vtcm_first=0x%04x ddr_xor=0x%04x ddr_sum=0x%08x ddr_first=0x%04x src0=0x%p ddr_row=0x%p vtcm=0x%p src0_addr=0x%llx\n",
 +                         seq, src0_nrows, ne00, ne01, nb01, nb00, nchk,
 +                         vxor, vsum, (unsigned) vfirst,
@@ -8383,15 +8460,15 @@ index ea05937..9a6c875 100644
              for (uint32_t b = b_grp_start; b < b_grp_end; b++) {
                  const uint32_t b_m_start = b * ne11;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-index add9140..e0d818f 100644
+index add9140..64597c9 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-@@ -191,6 +191,80 @@ int op_set_rows(struct htp_ops_context * octx) {
+@@ -191,6 +191,82 @@ int op_set_rows(struct htp_ops_context * octx) {
      const struct htp_set_rows_kernel_params * kparams = (const struct htp_set_rows_kernel_params *)octx->kernel_params;
      set_rows_preamble;
  
 +
-+    /* v101 probe: entry — fires at the top of op_set_rows, before every
++    /* v102 probe: entry — fires at the top of op_set_rows, before every
 +     * early return. Logs first_idx (the KV position of the first token
 +     * in this call — a true position for both K writes and transposed-V
 +     * writes), max_idx (the last element of src[1]), n_idx, dst_ne0
@@ -8400,66 +8477,68 @@ index add9140..e0d818f 100644
 +     * separate allocation, so the address identifies the layer's cache
 +     * within a run; this is the layer ID for correlating the write with
 +     * the attention-side read in matmul-ops.c).
-+     * LIMITER (FIXED — v100's bitmap dedup did not bound the volume:
-+     * it logged ~60,000 calls / 74.5 MB because the static bitmap and
-+     * counter are effectively per-thread on this DSP — the call numbers
-+     * in the v100 log are non-monotonic in time, proving the statics are
-+     * not shared across HTP threads, so a cross-thread dedup structure
-+     * cannot work. v101 therefore uses NO shared dedup state: the log
-+     * decision is a pure function of first_idx plus a per-thread hard
-+     * cap. Log if (a) this thread's first 10 calls (prefill baseline),
-+     * or (b) first_idx is in [64, 512] AND first_idx % 8 == 0 (every
-+     * 8th position, spreading across the turn 2/3 window) — and in both
-+     * cases only while this thread's logged count is below 100. The
-+     * per-thread cap bounds the total to 100 x (number of threads):
-+     * hwinfo says 6 threads, so ~600 calls / ~1200 lines expected, and
-+     * even 10 threads stay under 1000 calls / 2000 lines. The modulo
-+     * spreads the logged positions across the whole window instead of
-+     * exhausting the cap on the earliest positions. Call numbers are
-+     * per-thread (not global), so correlate by (call, first_idx,
-+     * dst_addr, timestamp), not by call number alone. The max_idx read
-+     * is guarded by the extended check: src[1] is only dereferenced
-+     * when it is a 32-bit DSP-accessible pointer, never a 64-bit host
-+     * pointer. */
-+    static uint32_t v101_logged = 0;
-+    int64_t v101_first_idx = -1;
-+    int64_t v101_max_idx = -1;
-+    uint32_t v101_call = 0;
-+    bool v101_log = false;
++     * LIMITER (kept from v101 — v100's bitmap dedup did not bound the
++     * volume: it logged ~60,000 calls / 74.5 MB because the static bitmap
++     * and counter are effectively per-thread on this DSP — the call
++     * numbers in the v100 log are non-monotonic in time, proving the
++     * statics are not shared across HTP threads, so a cross-thread
++     * dedup structure cannot work. v101/v102 therefore use NO shared
++     * dedup state: the log decision is a pure function of first_idx
++     * plus a per-thread hard cap. Log if (a) this thread's first 10
++     * calls (prefill baseline), or (b) first_idx is in [64, 512] AND
++     * first_idx % 8 == 0 OR first_idx % 8 == 7 — v102 ADDS the % 8 == 7
++     * gate so the write log overlaps the positions the attention
++     * reads as "last" (e.g. position 255 at S=256, which v101's
++     * % 8 == 0 gate never logged) — and in both cases only while this
++     * thread's logged count is below 100. The per-thread cap still
++     * bounds the total to 100 x (number of threads): hwinfo says 6
++     * threads, so ~600 calls / ~1200 lines max, and even 10 threads
++     * stay under 1000 calls / 2000 lines. The modulo spreads the
++     * logged positions across the window instead of exhausting the cap
++     * on the earliest positions. Call numbers are per-thread (not
++     * global), so correlate by (call, first_idx, dst_addr, timestamp),
++     * not by call number alone. The max_idx read is guarded by the
++     * extended check: src[1] is only dereferenced when it is a 32-bit
++     * DSP-accessible pointer, never a 64-bit host pointer. */
++    static uint32_t v102_logged = 0;
++    int64_t v102_first_idx = -1;
++    int64_t v102_max_idx = -1;
++    uint32_t v102_call = 0;
++    bool v102_log = false;
 +    if (!htp_tensor_is_extended(octx->src[1])) {
-+        const uint32_t v101_n_idx = octx->src[1]->ne[0];
-+        if (v101_n_idx > 0) {
++        const uint32_t v102_n_idx = octx->src[1]->ne[0];
++        if (v102_n_idx > 0) {
 +            if (octx->src[1]->type == HTP_TYPE_I32) {
-+                const int32_t * v101_idxp = (const int32_t *) (uintptr_t) octx->src[1]->data;
-+                v101_first_idx = (int64_t) v101_idxp[0];
-+                v101_max_idx = (int64_t) v101_idxp[v101_n_idx - 1];
++                const int32_t * v102_idxp = (const int32_t *) (uintptr_t) octx->src[1]->data;
++                v102_first_idx = (int64_t) v102_idxp[0];
++                v102_max_idx = (int64_t) v102_idxp[v102_n_idx - 1];
 +            } else {
-+                const int64_t * v101_idxp = (const int64_t *) (uintptr_t) octx->src[1]->data;
-+                v101_first_idx = v101_idxp[0];
-+                v101_max_idx = v101_idxp[v101_n_idx - 1];
++                const int64_t * v102_idxp = (const int64_t *) (uintptr_t) octx->src[1]->data;
++                v102_first_idx = v102_idxp[0];
++                v102_max_idx = v102_idxp[v102_n_idx - 1];
 +            }
 +        }
-+        if (v101_logged < 100) {
-+            if (v101_logged < 10) {
-+                v101_log = true;
-+                v101_call = ++v101_logged;
-+            } else if (v101_first_idx >= 64 && v101_first_idx <= 512
-+                       && (v101_first_idx % 8) == 0) {
-+                v101_log = true;
-+                v101_call = ++v101_logged;
++        if (v102_logged < 100) {
++            if (v102_logged < 10) {
++                v102_log = true;
++                v102_call = ++v102_logged;
++            } else if (v102_first_idx >= 64 && v102_first_idx <= 512
++                       && ((v102_first_idx % 8) == 0 || (v102_first_idx % 8) == 7)) {
++                v102_log = true;
++                v102_call = ++v102_logged;
 +            }
 +        }
 +    }
-+    if (v101_log) {
++    if (v102_log) {
 +        FARF(ALWAYS, "set-rows-entry: call=%u dst_type=%d src0_type=%d src1_type=%d total_tasks=%u n_idx=%u first_idx=%lld max_idx=%lld dst_ne0=%u dst_addr=0x%llx\n",
-+             v101_call,
++             v102_call,
 +             (int) octx->dst->type,
 +             (int) octx->src[0]->type,
 +             (int) octx->src[1]->type,
 +             (unsigned) kparams->total_tasks,
 +             (unsigned) octx->src[1]->ne[0],
-+             (long long) v101_first_idx,
-+             (long long) v101_max_idx,
++             (long long) v102_first_idx,
++             (long long) v102_max_idx,
 +             (unsigned) octx->dst->ne[0],
 +             (unsigned long long) (uintptr_t) octx->dst->data);
 +    }
@@ -8467,12 +8546,12 @@ index add9140..e0d818f 100644
      if (htp_tensor_is_extended(octx->src[1])) {
          return HTP_STATUS_NO_SUPPORT;
      }
-@@ -251,5 +325,77 @@ int op_set_rows(struct htp_ops_context * octx) {
+@@ -251,5 +327,77 @@ int op_set_rows(struct htp_ops_context * octx) {
  
      work_queue_run(octx->ctx->hvx_queue, q_func, &srctx, n_hvx);
  
-+    /* v101 probe: read-back — fires after work_queue_run returns, for the
-+     * same logged calls as the entry probe (same v101_call). dma_ring_pop
++    /* v102 probe: read-back — fires after work_queue_run returns, for the
++     * same logged calls as the entry probe (same v102_call). dma_ring_pop
 +     * waits for each descriptor's done bit and dma_queue_flush pops them
 +     * all, so by the time work_queue_run returns every DMA write has
 +     * landed in DDR; a direct read here reflects what was written.
@@ -8486,60 +8565,60 @@ index add9140..e0d818f 100644
 +     * are never dereferenced, so an invalid index cannot fault here);
 +     * src_ext/dst_ext flag tensors whose data is a 64-bit host pointer
 +     * (those checksums are skipped). */
-+    if (v101_log) {
-+        uint32_t v101_src_xor = 0, v101_src_sum = 0;
-+        uint32_t v101_dst_xor = 0, v101_dst_sum = 0;
-+        int64_t v101_idx_first = -1, v101_idx_last = -1;
-+        uint32_t v101_dst_invalid = 0;
-+        const int v101_src_ext = htp_tensor_is_extended(octx->src[0]) ? 1 : 0;
-+        const int v101_dst_ext = htp_tensor_is_extended(octx->dst) ? 1 : 0;
-+        const uint32_t v101_src_n = ne00 < 16 ? ne00 : 16;
-+        const uint32_t v101_dst_n = ne0 < 16 ? ne0 : 16;
-+        const bool v101_is_i32 = (octx->src[1]->type == HTP_TYPE_I32);
-+        for (uint32_t v101_ri = task_start; v101_ri < task_start + tasks; ++v101_ri) {
-+            if (!v101_src_ext) {
-+                const float * v101_src_row = (const float *) (uintptr_t) (octx->src[0]->data + (uint64_t) v101_ri * nb01);
-+                for (uint32_t v101_j = 0; v101_j < v101_src_n; ++v101_j) {
-+                    uint32_t v101_w;
-+                    memcpy(&v101_w, &v101_src_row[v101_j], sizeof(v101_w));
-+                    v101_src_xor ^= v101_w;
-+                    v101_src_sum += v101_w;
++    if (v102_log) {
++        uint32_t v102_src_xor = 0, v102_src_sum = 0;
++        uint32_t v102_dst_xor = 0, v102_dst_sum = 0;
++        int64_t v102_idx_first = -1, v102_idx_last = -1;
++        uint32_t v102_dst_invalid = 0;
++        const int v102_src_ext = htp_tensor_is_extended(octx->src[0]) ? 1 : 0;
++        const int v102_dst_ext = htp_tensor_is_extended(octx->dst) ? 1 : 0;
++        const uint32_t v102_src_n = ne00 < 16 ? ne00 : 16;
++        const uint32_t v102_dst_n = ne0 < 16 ? ne0 : 16;
++        const bool v102_is_i32 = (octx->src[1]->type == HTP_TYPE_I32);
++        for (uint32_t v102_ri = task_start; v102_ri < task_start + tasks; ++v102_ri) {
++            if (!v102_src_ext) {
++                const float * v102_src_row = (const float *) (uintptr_t) (octx->src[0]->data + (uint64_t) v102_ri * nb01);
++                for (uint32_t v102_j = 0; v102_j < v102_src_n; ++v102_j) {
++                    uint32_t v102_w;
++                    memcpy(&v102_w, &v102_src_row[v102_j], sizeof(v102_w));
++                    v102_src_xor ^= v102_w;
++                    v102_src_sum += v102_w;
 +                }
 +            }
-+            int64_t v101_idx;
-+            if (v101_is_i32) {
-+                v101_idx = (int64_t) *(const int32_t *) (uintptr_t) (octx->src[1]->data + (uint64_t) v101_ri * nb10);
++            int64_t v102_idx;
++            if (v102_is_i32) {
++                v102_idx = (int64_t) *(const int32_t *) (uintptr_t) (octx->src[1]->data + (uint64_t) v102_ri * nb10);
 +            } else {
-+                v101_idx = *(const int64_t *) (uintptr_t) (octx->src[1]->data + (uint64_t) v101_ri * nb10);
++                v102_idx = *(const int64_t *) (uintptr_t) (octx->src[1]->data + (uint64_t) v102_ri * nb10);
 +            }
-+            if (v101_ri == task_start) {
-+                v101_idx_first = v101_idx;
++            if (v102_ri == task_start) {
++                v102_idx_first = v102_idx;
 +            }
-+            if (v101_ri == task_start + tasks - 1) {
-+                v101_idx_last = v101_idx;
++            if (v102_ri == task_start + tasks - 1) {
++                v102_idx_last = v102_idx;
 +            }
-+            if (!v101_dst_ext && v101_idx >= 0 && (uint64_t) v101_idx < (uint64_t) ne1) {
-+                const uint16_t * v101_dst_row = (const uint16_t *) (uintptr_t) (octx->dst->data + (uint64_t) v101_idx * nb1);
-+                for (uint32_t v101_j = 0; v101_j < v101_dst_n; ++v101_j) {
-+                    const uint32_t v101_w = (uint32_t) v101_dst_row[v101_j];
-+                    v101_dst_xor ^= v101_w;
-+                    v101_dst_sum += v101_w;
++            if (!v102_dst_ext && v102_idx >= 0 && (uint64_t) v102_idx < (uint64_t) ne1) {
++                const uint16_t * v102_dst_row = (const uint16_t *) (uintptr_t) (octx->dst->data + (uint64_t) v102_idx * nb1);
++                for (uint32_t v102_j = 0; v102_j < v102_dst_n; ++v102_j) {
++                    const uint32_t v102_w = (uint32_t) v102_dst_row[v102_j];
++                    v102_dst_xor ^= v102_w;
++                    v102_dst_sum += v102_w;
 +                }
 +            } else {
-+                ++v101_dst_invalid;
++                ++v102_dst_invalid;
 +            }
 +        }
 +        FARF(ALWAYS, "set-rows-readback: call=%u dst_type=%d src0_type=%d src1_type=%d total_tasks=%u idx_first=%lld idx_last=%lld src_xor=%08x src_sum=%08x dst_xor=%08x dst_sum=%08x dst_invalid=%u src_ext=%d dst_ext=%d dst_addr=0x%llx\n",
-+             v101_call,
++             v102_call,
 +             (int) octx->dst->type,
 +             (int) octx->src[0]->type,
 +             (int) octx->src[1]->type,
 +             (unsigned) total_tasks,
-+             (long long) v101_idx_first,
-+             (long long) v101_idx_last,
-+             v101_src_xor, v101_src_sum,
-+             v101_dst_xor, v101_dst_sum,
-+             v101_dst_invalid, v101_src_ext, v101_dst_ext,
++             (long long) v102_idx_first,
++             (long long) v102_idx_last,
++             v102_src_xor, v102_src_sum,
++             v102_dst_xor, v102_dst_sum,
++             v102_dst_invalid, v102_src_ext, v102_dst_ext,
 +             (unsigned long long) (uintptr_t) octx->dst->data);
 +    }
 +
