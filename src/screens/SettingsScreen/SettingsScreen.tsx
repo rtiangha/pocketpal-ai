@@ -56,6 +56,7 @@ import {useTheme} from '../../hooks';
 import {createStyles} from './styles';
 import {CacheTypeMenuRow} from './CacheTypeMenuRow';
 import {AutoCompactionRow} from './AutoCompactionRow';
+import {OpenClDriverRow} from './OpenClDriverRow';
 import {TurnipDriverRow} from './TurnipDriverRow';
 import {MaxToolTurnsRow} from './MaxToolTurnsRow';
 import {VoiceRow} from './VoiceRow';
@@ -507,6 +508,9 @@ export const SettingsScreen: React.FC = observer(() => {
 
                 {/* Custom Vulkan (Turnip) driver, Android only */}
                 {Platform.OS === 'android' && <TurnipDriverRow />}
+
+                {/* Bundled OpenCL driver and kernel warm-up, Android only */}
+                {Platform.OS === 'android' && <OpenClDriverRow />}
 
                 {/* OpenCL quantization note for Android */}
                 {Platform.OS === 'android' &&
