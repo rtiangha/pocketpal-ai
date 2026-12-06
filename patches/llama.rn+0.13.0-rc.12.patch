@@ -2100,7 +2100,7 @@ index 7a065cb..5012051 100644
  #if defined(__ANDROID__)
      void setAndroidLoadedLibrary(const std::string& name);
 diff --git a/node_modules/llama.rn/cpp/rn-completion.cpp b/node_modules/llama.rn/cpp/rn-completion.cpp
-index ae9eed9..2a08560 100644
+index ae9eed9..b0ece06 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.cpp
 +++ b/node_modules/llama.rn/cpp/rn-completion.cpp
 @@ -631,7 +631,17 @@ void llama_rn_context_completion::loadPrompt(const std::vector<std::string> &med
@@ -2218,7 +2218,29 @@ index ae9eed9..2a08560 100644
                  // Trim embd to what the memory actually contains so a later prefix
                  // match can't claim never-written cells.
                  embd.resize(n_past);
-@@ -1490,7 +1554,18 @@ size_t llama_rn_context_completion::findStoppingStrings(const std::string &text,
+@@ -1360,7 +1424,20 @@ completion_token_output llama_rn_context_completion::nextToken()
+         }
+     }
+ 
+-    // Prompt end not captured: the next turn's frontier capture covers it.
++    // Capture the prompt-end state: the next turn's loadPrompt may need to
++    // restore here (n_common) when seq_rm cannot roll back the recurrent
++    // state (hybrid models). Without this, the restore falls back to the
++    // oldest frontier checkpoint and reprocesses the whole diverged tail.
++    // Fires once per turn: only on the call where the prefill just
++    // completed (embd is still exactly the prompt; later calls have
++    // generated tokens appended, so embd.size() > num_prompt_tokens).
++    // TTS turns are excluded: the TTS prefill pads embd with BOS tokens
++    // (not real prompt tokens), so a checkpoint there would be junk.
++    if (tts == nullptr && state_cache_enabled && state_cache_capture_allowed &&
++        num_prompt_tokens > 0 && n_past >= (llama_pos) num_prompt_tokens &&
++        (llama_pos) embd.size() == (llama_pos) num_prompt_tokens) {
++        captureStateCheckpoint();
++    }
+     if (prompt_checkpoint_pending && n_past >= (llama_pos) num_prompt_tokens) {
+         prompt_checkpoint_pending = false;
+     }
+@@ -1490,7 +1567,18 @@ size_t llama_rn_context_completion::findStoppingStrings(const std::string &text,
  
  completion_token_output llama_rn_context_completion::doCompletion()
  {
