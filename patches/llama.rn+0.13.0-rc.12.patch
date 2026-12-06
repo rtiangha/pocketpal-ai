@@ -8217,7 +8217,7 @@ index 712e898..d06bd7c 100644
  
      *vtcm_size = vtcm_query_size();
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-index ea05937..64ba243 100644
+index ea05937..46e92aa 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
 @@ -259,9 +259,6 @@ static inline void hvx_mm_iq2xxs_lut_init(uint8_t * restrict base, const struct
@@ -8246,60 +8246,65 @@ index ea05937..64ba243 100644
      if (src0_start_row >= src0_end_row) {
          return;
      }
-@@ -1162,6 +1157,106 @@ static void hvx_mv_2d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+@@ -1162,6 +1157,111 @@ static void hvx_mv_2d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
      }
  }
  
-+/* ---- v108 verification probes (set-rows-attn-entry: and
-+ * set-rows-read-method: only, kept from v107) ----
-+ * v108 keeps the v107 FIX: op_set_rows in set-rows-ops.c flushes the
++/* ---- v109 verification probes (set-rows-attn-entry: and
++ * set-rows-read-method: only, kept from v107/v108) ----
++ * v109 keeps the v107 FIX: op_set_rows in set-rows-ops.c flushes the
 + * K/V rows just written from L2 to DDR (qurt_mem_cache_clean FLUSH)
 + * after work_queue_run, because v106 proved the K row at position 255
 + * is non-zero at the V write's exit but zero at the QK^T matmul entry
 + * by BOTH read methods — the write lands in L2 (dirty) but is never
 + * flushed to DDR before L2 is invalidated. v107 on-device showed the
-+ * flush did NOT make the K rows non-zero at matmul entry, so v108 adds
-+ * a flush-check probe in set-rows-ops.c (set-rows-flush-check:) to find
-+ * out why. These two probes verify the fix objectively (in addition to
-+ * the chat outcome):
++ * flush did NOT make the K rows non-zero at matmul entry, and v108
++ * on-device proved the flush WORKS in the scalar-load sense (K row 255
++ * NON-ZERO right after the flush) but the row is STILL ZERO at matmul
++ * entry — so v109 is a branching diagnostic: it extends the
++ * flush-check in set-rows-ops.c to read the row from DDR-only (not
++ * just L2/DDR) and to test a dccleaninva after the QuRT clean, and it
++ * re-adds the v104 V-check (set-rows-v-check:) to test whether the V
++ * set_rows (with its flush) zeroes the K row. These two probes verify
++ * the fix objectively (in addition to the chat outcome):
 + *  - set-rows-attn-entry: reads the K rows at matmul ENTRY (DDR-only,
 + *    which=first/last) — after the fix the last rows should be NON-ZERO.
 + *  - set-rows-read-method: reads row S-1 twice (plain scalar load AND
 + *    invalidate+load) — after the fix BOTH should be non-zero and agree.
 + * The v106 attn-check and attn-row probes are DROPPED (not needed to
 + * verify the fix). LIMITER: per-instance caps 10 (attention), narrow
-+ * gate S == 256 only, shared atomic budget (v108_budget_claim, cap
-+ * 1500); expected ~30-80 probe lines (three probes now, flush-check
-+ * included). Read-only probes: no change to
++ * gate S == 256 only, shared atomic budget (v109_budget_claim, cap
++ * 1500); expected ~50-100 probe lines (four probes now: flush-check v2,
++ * V-check, read-method, attn-entry). Read-only probes: no change to
 + * compute, prefetch, bypass or DMA-queue behaviour. */
-+static uint32_t s_v108_attn_entry_seq = 0;
-+static uint32_t s_v108_attn_entry_logged = 0;
-+static uint32_t s_v108_readmethod_seq = 0;
-+static uint32_t s_v108_readmethod_logged = 0;
++static uint32_t s_v109_attn_entry_seq = 0;
++static uint32_t s_v109_attn_entry_logged = 0;
++static uint32_t s_v109_readmethod_seq = 0;
++static uint32_t s_v109_readmethod_logged = 0;
 +
-+/* v108: shared log budget (defined in set-rows-ops.c). See the comment
++/* v109: shared log budget (defined in set-rows-ops.c). See the comment
 + * there for the v103 limiter-failure diagnosis: per-thread static caps
 + * do not bound the total (~19-33 counter instances each logging the
 + * same gated positions). Every printed line claims 1 unit from this
 + * file-scope atomic; a line is printed only while the claimed value
-+ * is <= V108_LOG_BUDGET (1500). V108_LOG_BUDGET is duplicated here
++ * is <= V109_LOG_BUDGET (1500). V109_LOG_BUDGET is duplicated here
 + * (same value as in set-rows-ops.c) so this file is self-contained. */
-+#define V108_LOG_BUDGET 1500u
-+extern atomic_uint v108_log_total;
++#define V109_LOG_BUDGET 1500u
++extern atomic_uint v109_log_total;
 +
-+/* v108: claim 1 unit of the shared log budget; true while the claimed
-+ * value is <= V108_LOG_BUDGET. Called only after the position/S gate
++/* v109: claim 1 unit of the shared log budget; true while the claimed
++ * value is <= V109_LOG_BUDGET. Called only after the position/S gate
 + * passes (short-circuit &&), so the budget is spent only on gated
 + * lines. */
-+static inline bool v108_budget_claim(void) {
-+    return atomic_fetch_add_explicit(&v108_log_total, 1, memory_order_relaxed) + 1 <= V108_LOG_BUDGET;
++static inline bool v109_budget_claim(void) {
++    return atomic_fetch_add_explicit(&v109_log_total, 1, memory_order_relaxed) + 1 <= V109_LOG_BUDGET;
 +}
 +
 +/* Read nchk fp16 values from a DDR row (base + col*nb00) after an
 + * invalidate-only cache op. Returns xor; sum and first value via
 + * out-params. If the address is in VTCM, does NOT invalidate or read
 + * (returns 0) -- a VTCM address must never be invalidated. */
-+static uint32_t v108_attn_ddr_xorsum_f16(dma_queue * dma_q, dma_addr_t ddr_row, uint32_t nb00, uint32_t nchk, uint32_t * sum_out, uint16_t * first_out) {
++static uint32_t v109_attn_ddr_xorsum_f16(dma_queue * dma_q, dma_addr_t ddr_row, uint32_t nb00, uint32_t nchk, uint32_t * sum_out, uint16_t * first_out) {
 +    uint32_t x = 0;
 +    uint32_t s = 0;
 +    uint16_t first = 0;
@@ -8320,19 +8325,19 @@ index ea05937..64ba243 100644
 +    return x;
 +}
 +
-+/* v108: read nchk fp16 values from a DDR row (base + col*nb00) with a
++/* v109: read nchk fp16 values from a DDR row (base + col*nb00) with a
 + * PLAIN scalar load — NO cache invalidate. This is the exact mirror of
-+ * v108_attn_ddr_xorsum_f16 above, minus the invalidate: same address,
++ * v109_attn_ddr_xorsum_f16 above, minus the invalidate: same address,
 + * same nchk values, same stride, same xor/sum/first. It is the same
 + * method the V-check/read-back in set-rows-ops.c uses
-+ * (v108_k_row_xorsum_f16 — direct pointer dereference, no cache op).
++ * (v109_k_row_xorsum_f16 — direct pointer dereference, no cache op).
 + * The read-method probe below calls this FIRST and the invalidate
 + * helper SECOND on the same row, so the two checksums are directly
 + * comparable. If the plain scalar load is non-zero while the
 + * invalidate+load is zero, the row's data lives in L2 (dirty, never
 + * flushed to DDR) and the invalidate discards it. If the address is
 + * in VTCM, does NOT read (returns 0) — same guard as the helper. */
-+static uint32_t v108_scalar_xorsum_f16(dma_queue * dma_q, dma_addr_t ddr_row, uint32_t nb00, uint32_t nchk, uint32_t * sum_out, uint16_t * first_out) {
++static uint32_t v109_scalar_xorsum_f16(dma_queue * dma_q, dma_addr_t ddr_row, uint32_t nb00, uint32_t nchk, uint32_t * sum_out, uint16_t * first_out) {
 +    uint32_t x = 0;
 +    uint32_t s = 0;
 +    uint16_t first = 0;
@@ -8353,7 +8358,7 @@ index ea05937..64ba243 100644
  static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned int ith, void * data) {
      htp_matmul_preamble;
  
-@@ -1188,7 +1283,6 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+@@ -1188,7 +1288,6 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
      uint8_t * restrict vtcm_src0_ptr = mmctx->vtcm_src0 + mmctx->vtcm_src0_size_per_hvx * ith;
      uint8_t * restrict act_data      = mmctx->vtcm_act;
  
@@ -8361,11 +8366,11 @@ index ea05937..64ba243 100644
      if (src0_start_row >= src0_end_row || cur_m_rows == 0) {
          return;
      }
-@@ -1219,6 +1313,119 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+@@ -1219,6 +1318,119 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
  
          const dma_addr_t src0_row = src0->data + ((size_t) i02 * nb02 + (size_t) i03 * nb03);
  
-+        /* v108 probe (set-rows-attn-entry:, kept from v107): reads the SAME K rows
++        /* v109 probe (set-rows-attn-entry:, kept from v107): reads the SAME K rows
 +         * the attention is about to use, but at matmul ENTRY — here,
 +         * inside the batch loop right after src0_row is computed (so
 +         * the batch offsets i02/i03 are folded in, exactly as the
@@ -8379,13 +8384,13 @@ index ea05937..64ba243 100644
 +         * as the attn-check (invalidate-only + scalar loads), so
 +         * entry-DDR vs during-matmul-DDR is directly comparable, and
 +         * the attn-check's own vtcm-vs-ddr comparison already covers
-+         * prefetch correctness. v108 GATE (narrowed — see the set-rows
++         * prefetch correctness. v109 GATE (narrowed — see the set-rows
 +         * entry comment for the v103 limiter diagnosis): S == 256 only
 +         * (the KV length at which the attention reads the last rows as
 +         * zeros), plus the same thread restrictions (ith==0 for
 +         * "first", last-row thread for "last"), a per-thread cap of 10
 +         * logs as a backstop, and a claim from the shared atomic
-+         * budget (v108_budget_claim). The invalidate is the same one
++         * budget (v109_budget_claim). The invalidate is the same one
 +         * v96/v101 already perform on these rows during the matmul: it
 +         * discards stale L2 copies without writing back, and the K
 +         * cache is written by DSP DMA (not by CPU stores), so no dirty
@@ -8393,7 +8398,7 @@ index ea05937..64ba243 100644
 +        if (src0->type == HTP_TYPE_F16 && ne11 == 1 && ne00 == 128
 +                && nb01 != ne00 * 2) {
 +            uint32_t nchk = ne00 < 64 ? ne00 : 64;
-+            /* v108 probe (set-rows-read-method:, kept from v107): do the two read
++            /* v109 probe (set-rows-read-method:, kept from v107): do the two read
 +             * methods agree about row S-1? v105 left a direct
 +             * contradiction: the V-check (plain scalar load, NO cache
 +             * invalidate, same method as the read-back) shows K row 255
@@ -8402,9 +8407,9 @@ index ea05937..64ba243 100644
 +             * 254, 255 ALL ZERO at matmul entry — same 11 K caches, same
 +             * run. This probe reads row S-1 (255 for S=256) TWICE at
 +             * matmul entry, once each way, and logs both checksums:
-+             *  - scalar: v108_scalar_xorsum_f16 — plain scalar loads,
++             *  - scalar: v109_scalar_xorsum_f16 — plain scalar loads,
 +             *    NO invalidate (the V-check/read-back method).
-+             *  - helper: v108_attn_ddr_xorsum_f16 — invalidate-only
++             *  - helper: v109_attn_ddr_xorsum_f16 — invalidate-only
 +             *    cache op + scalar loads (the attn-entry/attn-row
 +             *    method).
 +             * ORDER MATTERS and is deliberate: the scalar read MUST come
@@ -8420,20 +8425,20 @@ index ea05937..64ba243 100644
 +             * compute, prefetch, bypass or DMA-queue behaviour. Gate:
 +             * same as the attn-entry "last" (this thread owns the last
 +             * row, S == 256), per-thread cap 10 as a backstop, plus a
-+             * claim from the shared atomic budget (v108_budget_claim) —
++             * claim from the shared atomic budget (v109_budget_claim) —
 +             * one claim per line. */
 +            if (src0_end_row == mmctx->src0_row_end && src0_end_row_x2 >= 2
 +                    && src0_end_row_x2 - 2 >= src0_start_row
 +                    && src0_nrows == 256
-+                    && s_v108_readmethod_logged < 10
-+                    && v108_budget_claim()) {
-+                ++s_v108_readmethod_logged;
++                    && s_v109_readmethod_logged < 10
++                    && v109_budget_claim()) {
++                ++s_v109_readmethod_logged;
 +                uint32_t scalar_sum = 0, helper_sum = 0;
 +                uint16_t scalar_first = 0, helper_first = 0;
 +                dma_addr_t ddr_row_m1 = src0_row + (dma_addr_t) (src0_nrows - 1) * (dma_addr_t) nb01;
-+                uint32_t scalar_xor = v108_scalar_xorsum_f16(dma_q, ddr_row_m1, nb00, nchk, &scalar_sum, &scalar_first);
-+                uint32_t helper_xor = v108_attn_ddr_xorsum_f16(dma_q, ddr_row_m1, nb00, nchk, &helper_sum, &helper_first);
-+                uint32_t seq = ++s_v108_readmethod_seq;
++                uint32_t scalar_xor = v109_scalar_xorsum_f16(dma_q, ddr_row_m1, nb00, nchk, &scalar_sum, &scalar_first);
++                uint32_t helper_xor = v109_attn_ddr_xorsum_f16(dma_q, ddr_row_m1, nb00, nchk, &helper_sum, &helper_first);
++                uint32_t seq = ++s_v109_readmethod_seq;
 +                FARF(ALWAYS, "set-rows-read-method: seq=%u S=%u ne00=%u ne01=%u nb01=%u nb00=%u nchk=%u scalar_xor=0x%04x scalar_sum=0x%08x scalar_first=0x%04x helper_xor=0x%04x helper_sum=0x%08x helper_first=0x%04x ddr_row=0x%p src0=0x%p src0_addr=0x%llx\n",
 +                     seq, src0_nrows, ne00, ne01, nb01, nb00, nchk,
 +                     scalar_xor, scalar_sum, (unsigned) scalar_first,
@@ -8444,14 +8449,14 @@ index ea05937..64ba243 100644
 +            }
 +            if (ith == 0
 +                    && src0_nrows == 256
-+                    && s_v108_attn_entry_logged < 10
-+                    && v108_budget_claim()) {
-+                ++s_v108_attn_entry_logged;
++                    && s_v109_attn_entry_logged < 10
++                    && v109_budget_claim()) {
++                ++s_v109_attn_entry_logged;
 +                uint32_t dsum = 0;
 +                uint16_t dfirst = 0;
 +                dma_addr_t ddr_row = src0_row + (dma_addr_t) src0_start_row * (dma_addr_t) nb01;
-+                uint32_t dxor = v108_attn_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
-+                uint32_t seq = ++s_v108_attn_entry_seq;
++                uint32_t dxor = v109_attn_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
++                uint32_t seq = ++s_v109_attn_entry_seq;
 +                FARF(ALWAYS, "set-rows-attn-entry: seq=%u which=first S=%u ne00=%u ne01=%u nb01=%u nb00=%u nchk=%u ddr_xor=0x%04x ddr_sum=0x%08x ddr_first=0x%04x src0=0x%p ddr_row=0x%p src0_addr=0x%llx\n",
 +                     seq, src0_nrows, ne00, ne01, nb01, nb00, nchk,
 +                     dxor, dsum, (unsigned) dfirst,
@@ -8462,14 +8467,14 @@ index ea05937..64ba243 100644
 +            if (src0_end_row == mmctx->src0_row_end && src0_end_row_x2 >= 2
 +                    && src0_end_row_x2 - 2 >= src0_start_row
 +                    && src0_nrows == 256
-+                    && s_v108_attn_entry_logged < 10
-+                    && v108_budget_claim()) {
-+                ++s_v108_attn_entry_logged;
++                    && s_v109_attn_entry_logged < 10
++                    && v109_budget_claim()) {
++                ++s_v109_attn_entry_logged;
 +                uint32_t dsum = 0;
 +                uint16_t dfirst = 0;
 +                dma_addr_t ddr_row = src0_row + (dma_addr_t) (src0_end_row_x2 - 2) * (dma_addr_t) nb01;
-+                uint32_t dxor = v108_attn_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
-+                uint32_t seq = ++s_v108_attn_entry_seq;
++                uint32_t dxor = v109_attn_ddr_xorsum_f16(dma_q, ddr_row, nb00, nchk, &dsum, &dfirst);
++                uint32_t seq = ++s_v109_attn_entry_seq;
 +                FARF(ALWAYS, "set-rows-attn-entry: seq=%u which=last S=%u ne00=%u ne01=%u nb01=%u nb00=%u nchk=%u ddr_xor=0x%04x ddr_sum=0x%08x ddr_first=0x%04x src0=0x%p ddr_row=0x%p src0_addr=0x%llx\n",
 +                     seq, src0_nrows, ne00, ne01, nb01, nb00, nchk,
 +                     dxor, dsum, (unsigned) dfirst,
@@ -8481,7 +8486,7 @@ index ea05937..64ba243 100644
          for (uint32_t ir0 = src0_start_row; ir0 < src0_end_row_x2; ir0 += 2) {
              const int is0 = (ir0 - src0_start_row);
              if (is0 >= (int)n_prefetch) {
-@@ -1321,7 +1528,6 @@ static void hvx_mm_id_tiled(const htp_thread_t * th, unsigned int nth, unsigned
+@@ -1321,7 +1533,6 @@ static void hvx_mm_id_tiled(const htp_thread_t * th, unsigned int nth, unsigned
      const uint32_t src0_start_row  = mmctx->src0_row_start + src0_nrows_per_hvx * ith;
      const uint32_t src0_end_row    = MIN(src0_start_row + src0_nrows_per_hvx, mmctx->src0_row_end);
  
@@ -8489,7 +8494,7 @@ index ea05937..64ba243 100644
      if (src0_start_row >= src0_end_row) {
          return;
      }
-@@ -1408,7 +1614,6 @@ static void hvx_mv_id_tiled(const htp_thread_t * th, unsigned int nth, unsigned
+@@ -1408,7 +1619,6 @@ static void hvx_mv_id_tiled(const htp_thread_t * th, unsigned int nth, unsigned
      const uint32_t src0_start_row  = mmctx->src0_row_start + src0_nrows_per_hvx * ith;
      const uint32_t src0_end_row    = MIN(src0_start_row + src0_nrows_per_hvx, mmctx->src0_row_end);
  
@@ -8497,7 +8502,7 @@ index ea05937..64ba243 100644
      if (src0_start_row >= src0_end_row) {
          return;
      }
-@@ -1485,7 +1690,6 @@ static void hvx_mv_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
+@@ -1485,7 +1695,6 @@ static void hvx_mv_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
      const struct htp_tensor * restrict act  = octx->src[n_weights];
      const struct htp_tensor * restrict ids  = octx->src[n_weights + 1];
  
@@ -8505,7 +8510,7 @@ index ea05937..64ba243 100644
      struct htp_thread_trace * tr = th->trace;
  
      const uint32_t n_prefetch = kparams->n_prefetch;
-@@ -1574,7 +1778,6 @@ static void hvx_mm_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
+@@ -1574,7 +1783,6 @@ static void hvx_mm_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
      const struct htp_tensor * restrict act  = octx->src[n_weights];
      const struct htp_tensor * restrict ids  = octx->src[n_weights + 1];
  
@@ -8514,7 +8519,7 @@ index ea05937..64ba243 100644
  
      const uint32_t n_prefetch = kparams->n_prefetch;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-index add9140..522c7d7 100644
+index add9140..f607ab3 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
 @@ -7,6 +7,7 @@
@@ -8525,27 +8530,28 @@ index add9140..522c7d7 100644
  
  #include "dma-queue.h"
  #include "work-queue.h"
-@@ -187,6 +188,45 @@ SET_ROWS_THREAD_DMA_FN(f16,  int64_t, { hvx_copy_f16_f32_uu((uint8_t *)dst_spad,
+@@ -187,10 +188,153 @@ SET_ROWS_THREAD_DMA_FN(f16,  int64_t, { hvx_copy_f16_f32_uu((uint8_t *)dst_spad,
  SET_ROWS_THREAD_DMA_FN(q8_0, int32_t, { hvx_quantize_row_q8_0_f32(dst_spad, (const float *)src_spad, ne00); })
  SET_ROWS_THREAD_DMA_FN(q8_0, int64_t, { hvx_quantize_row_q8_0_f32(dst_spad, (const float *)src_spad, ne00); })
  
-+/* v108: shared log budget — a file-scope atomic counter bounding the
++/* v109: shared log budget — a file-scope atomic counter bounding the
 + * TOTAL probe lines (the per-instance caps in each probe are the real
 + * bound; v105 proved this atomic is effectively per-instance, not
-+ * shared). v108 keeps the read-method + attn-entry probes in
-+ * matmul-ops.c and adds the flush-check probe below, so the expected
-+ * volume is ~30-80 lines. */
-+#define V108_LOG_BUDGET 1500u
-+atomic_uint v108_log_total = 0;
++ * shared). v109 keeps the read-method + attn-entry probes in
++ * matmul-ops.c, extends the flush-check probe below (DDR-only reads +
++ * dccleaninva test), and re-adds the V-check, so the expected volume
++ * is ~50-100 lines. */
++#define V109_LOG_BUDGET 1500u
++atomic_uint v109_log_total = 0;
 +
-+/* v108: read the first 16 fp16 values of K-cache row idx (base +
++/* v109: read the first 16 fp16 values of K-cache row idx (base +
 + * idx*nb1) by direct pointer dereference — NO cache op. Same method
-+ * the v104-v106 V-check/read-back used (v108_k_row_xorsum_f16 is the
++ * the v104-v106 V-check/read-back used (v109_k_row_xorsum_f16 is the
 + * v106 helper renamed); the matmul-ops.c scalar helper
-+ * (v108_scalar_xorsum_f16) is its exact mirror. Returns xor; sum and
++ * (v109_scalar_xorsum_f16) is its exact mirror. Returns xor; sum and
 + * first value via out-params; ok = 1 iff idx is in range. Used by the
 + * flush-check probe below for the post-flush read-back of row 255. */
-+static uint32_t v108_k_row_xorsum_f16(uint64_t k_addr, uint64_t nb1, uint64_t ne1,
++static uint32_t v109_k_row_xorsum_f16(uint64_t k_addr, uint64_t nb1, uint64_t ne1,
 +                                      int64_t idx, uint32_t * sum_out,
 +                                      uint16_t * first_out, int * ok_out) {
 +    uint32_t x = 0;
@@ -8568,14 +8574,160 @@ index add9140..522c7d7 100644
 +    return x;
 +}
 +
++/* v109: DDR-only read of 16 fp16 values of K-cache row idx starting at
++ * element offset elem_off (base + idx*nb1 + elem_off*2). FIRST
++ * invalidates the 32-byte span (QURT_MEM_CACHE_INVALIDATE + syncht),
++ * THEN reads — so the values come from DDR, not from a dirty L2 copy.
++ * This is the exact mirror of the matmul-ops.c helper
++ * (v109_attn_ddr_xorsum_f16), adapted for the set-rows row layout
++ * (elem_off lets the flush-check probe read a DIFFERENT cache line
++ * after the dccleaninva than the one the pre-dccleaninva DDR-only read
++ * invalidated: the pre-dccleaninva read at elem_off 0 invalidates line
++ * 0 (bytes 0-127) and discards its dirty data, so a post-dccleaninva
++ * re-read at elem_off 0 could never recover it; the post-dccleaninva
++ * read uses elem_off 64 (line 1, bytes 128-255), which the first read
++ * did not touch). Caller must ensure the address is NOT VTCM (the
++ * flush-check probe only calls this in the non-VTCM branch). Returns
++ * xor; sum and first via out-params; ok = 0 iff idx is out of range or
++ * the 16 values would run past the row (elem_off + 16 > nb1/2). */
++static uint32_t v109_k_row_ddr_xorsum_f16(uint64_t k_addr, uint64_t nb1, uint64_t ne1,
++                                          int64_t idx, uint32_t elem_off,
++                                          uint32_t * sum_out,
++                                          uint16_t * first_out, int * ok_out) {
++    uint32_t x = 0;
++    uint32_t s = 0;
++    uint16_t first = 0;
++    int ok = 0;
++    if (idx >= 0 && (uint64_t) idx < ne1 && (uint64_t) elem_off + 16u <= nb1 / 2u) {
++        const uintptr_t row_addr = (uintptr_t) (k_addr + (uint64_t) idx * nb1 + (uint64_t) elem_off * 2u);
++        qurt_mem_cache_clean((qurt_addr_t) row_addr, (qurt_size_t) 32,
++                             QURT_MEM_CACHE_INVALIDATE, QURT_MEM_DCACHE);
++        asm volatile ("syncht" ::: "memory");
++        const uint16_t * row = (const uint16_t *) row_addr;
++        for (uint32_t j = 0; j < 16; ++j) {
++            const uint32_t w = (uint32_t) row[j];
++            x ^= w;
++            s += w;
++            if (j == 0) first = (uint16_t) w;
++        }
++        ok = 1;
++    }
++    if (sum_out) *sum_out = s;
++    if (first_out) *first_out = first;
++    if (ok_out) *ok_out = ok;
++    return x;
++}
++
++/* v109: V-check state (re-added from v104, renamed) — the most recent
++ * LOGGED K write's cache info, saved in the K write's post-flush block
++ * and consumed by the following V write (which re-reads those K rows at
++ * its entry and again at its exit). File-scope statics, only ever
++ * touched from op_set_rows on the DSP main thread (the K write and the
++ * following V write are consecutive ops in the same opbatch, both
++ * executed on the main thread — the v103 mid-check and v104 V-check
++ * used the same pattern and produced coherent pairings), so no
++ * cross-thread shared state is involved. v109_k_saved is set only when
++ * a K write at first_idx == 255 is logged and cleared on any V write,
++ * so a stale K address can never be reused for a later layer's V write.
++ * NOTE: v104 exonerated the V set_rows WITHOUT the v107/v108 flush
++ * present. In v109 the V set_rows carries a flush (with the V range
++ * fix below), so the V-check is re-run to test whether the V write
++ * AND/OR its flush zeroes the K row. phase=exit is read AFTER the V
++ * write's flush, so entry-non-zero + exit-zero means "the V set_rows
++ * (write and/or its flush) zeroed the K row". */
++static uint64_t v109_last_k_addr = 0;
++static uint64_t v109_last_k_nb1 = 0;
++static uint64_t v109_last_k_ne1 = 0;
++static int64_t v109_last_k_first_idx = -1;
++static int64_t v109_last_k_last_idx = -1;
++static bool v109_k_saved = false;
++
  int op_set_rows(struct htp_ops_context * octx) {
      const struct htp_set_rows_kernel_params * kparams = (const struct htp_set_rows_kernel_params *)octx->kernel_params;
      set_rows_preamble;
-@@ -251,5 +291,161 @@ int op_set_rows(struct htp_ops_context * octx) {
  
++    /* v109 V-check gate (from v104's entry gate, WITHOUT the
++     * set-rows-entry FARF line — that probe is DROPPED in v109; only
++     * the gate logic is kept). Computes first_idx/last_idx (the first
++     * and last elements of src[1]) and sets v109_log when
++     * first_idx == 255 — the "last" position the attention reads as
++     * zero at S=256. The narrow gate means the per-instance cap can
++     * never be exhausted by earlier positions, so position 255 IS
++     * captured when written. Fires at the top of op_set_rows, before
++     * every early return. The src[1] reads are guarded by the extended
++     * check: src[1] is only dereferenced when it is a 32-bit
++     * DSP-accessible pointer, never a 64-bit host pointer. */
++    static uint32_t v109_vcheck_logged = 0;
++    int64_t v109_first_idx = -1;
++    int64_t v109_last_idx = -1;
++    uint32_t v109_call = 0;
++    bool v109_log = false;
++    if (!htp_tensor_is_extended(octx->src[1])) {
++        const uint32_t v109_n_idx = octx->src[1]->ne[0];
++        if (v109_n_idx > 0) {
++            if (octx->src[1]->type == HTP_TYPE_I32) {
++                const int32_t * v109_idxp = (const int32_t *) (uintptr_t) octx->src[1]->data;
++                v109_first_idx = (int64_t) v109_idxp[0];
++                v109_last_idx = (int64_t) v109_idxp[v109_n_idx - 1];
++            } else {
++                const int64_t * v109_idxp = (const int64_t *) (uintptr_t) octx->src[1]->data;
++                v109_first_idx = v109_idxp[0];
++                v109_last_idx = v109_idxp[v109_n_idx - 1];
++            }
++        }
++        if (v109_vcheck_logged < 20 && v109_first_idx == 255) {
++            v109_log = true;
++            v109_call = ++v109_vcheck_logged;
++        }
++    }
++
+     if (htp_tensor_is_extended(octx->src[1])) {
+         return HTP_STATUS_NO_SUPPORT;
+     }
+@@ -249,7 +393,323 @@ int op_set_rows(struct htp_ops_context * octx) {
+          srctx.vtcm_layout.dst_bytes_per_hvx  * n_hvx,
+          n_hvx);
+ 
++    /* v109 V-check phase=entry (re-added from v104): directly tests
++     * whether the V SET_ROWS corrupts the K cache. Fires on a LOGGED V
++     * write (dst_ne0 == 1, first_idx == 255) when a K write at the same
++     * position was just logged and saved (v109_k_saved). Reads the
++     * saved K rows (first and last position — for a single-position
++     * decode write both are 255, so the two reads are the same row and
++     * must agree) with the identical direct scalar-load method as the
++     * flush-check, BEFORE this V write executes (here, just before
++     * work_queue_run). If these rows are non-zero here but zero at
++     * phase=exit (below, after work_queue_run and the V flush), the V
++     * write and/or its flush zeroed them during execution. If they are
++     * already zero here, they were zero before the V write ran (the V
++     * write is exonerated; the zeroing is between the K write's flush
++     * and this V write's entry, with no intervening op). Claims 1 unit
++     * of the shared budget; stays silent if the budget is exhausted.
++     * Does NOT consume v109_k_saved here — the exit read below still
++     * needs it. */
++    if (v109_log && octx->dst->ne[0] == 1 && v109_k_saved && v109_last_k_addr != 0) {
++        const uint32_t v109_vn = atomic_fetch_add_explicit(&v109_log_total, 1, memory_order_relaxed) + 1;
++        if (v109_vn <= V109_LOG_BUDGET) {
++            uint32_t v109_e_first_sum = 0, v109_e_last_sum = 0;
++            uint16_t v109_e_first = 0, v109_e_last = 0;
++            int v109_e_first_ok = 0, v109_e_last_ok = 0;
++            const uint32_t v109_e_first_xor = v109_k_row_xorsum_f16(v109_last_k_addr, v109_last_k_nb1, v109_last_k_ne1, v109_last_k_first_idx, &v109_e_first_sum, &v109_e_first, &v109_e_first_ok);
++            const uint32_t v109_e_last_xor = v109_k_row_xorsum_f16(v109_last_k_addr, v109_last_k_nb1, v109_last_k_ne1, v109_last_k_last_idx, &v109_e_last_sum, &v109_e_last, &v109_e_last_ok);
++            FARF(ALWAYS, "set-rows-v-check: call=%u phase=entry v_dst_addr=0x%llx k_addr=0x%llx k_first_idx=%lld k_last_idx=%lld first_ok=%d first_xor=%08x first_sum=%08x last_ok=%d last_xor=%08x last_sum=%08x\n",
++                 v109_call,
++                 (unsigned long long) (uintptr_t) octx->dst->data,
++                 (unsigned long long) v109_last_k_addr,
++                 (long long) v109_last_k_first_idx,
++                 (long long) v109_last_k_last_idx,
++                 v109_e_first_ok, v109_e_first_xor, v109_e_first_sum,
++                 v109_e_last_ok, v109_e_last_xor, v109_e_last_sum);
++        }
++    }
++
      work_queue_run(octx->ctx->hvx_queue, q_func, &srctx, n_hvx);
  
-+    /* v107 FIX (kept unchanged in v108): flush the K/V rows just written from L2 to DDR.
++    /* v107 FIX (kept in v109, with the V range clamp below): flush the
++     * K/V rows just written from L2 to DDR.
 +     * v106 proved the K row at position 255 is NON-ZERO at the V
 +     * write's exit (V-check, plain scalar load) but ZERO at the QK^T
 +     * matmul entry by BOTH read methods (read-method probe: scalar
@@ -8598,111 +8750,180 @@ index add9140..522c7d7 100644
 +     * src[1] or no valid index), fall back to flushing the whole dst
 +     * tensor (safe superset). v108 binds the flush call's return value
 +     * (QURT_EOK = 0 on success) so the flush-check probe below can log
-+     * it; the call itself (API, location, address range) is unchanged. */
++     * it; the call itself (API, location, address range) is unchanged.
++     * v109 adds ONLY the span clamp below (bounds the flush to the dst
++     * tensor — the V range fix) and the dccleaninva test inside the
++     * flush-check probe; the QuRT clean itself is unchanged. */
 +    {
-+        const uintptr_t v108_dst_addr = (uintptr_t) octx->dst->data;
-+        const uintptr_t v108_vtcm_lo = (uintptr_t) octx->ctx->vtcm_base;
-+        const uintptr_t v108_vtcm_hi = v108_vtcm_lo + octx->ctx->vtcm_size;
-+        const bool v108_dst_is_vtcm = (v108_dst_addr >= v108_vtcm_lo && v108_dst_addr < v108_vtcm_hi);
-+        if (!v108_dst_is_vtcm) {
-+            int64_t v108_min_idx = -1;
-+            int64_t v108_max_idx = -1;
++        const uintptr_t v109_dst_addr = (uintptr_t) octx->dst->data;
++        const uintptr_t v109_vtcm_lo = (uintptr_t) octx->ctx->vtcm_base;
++        const uintptr_t v109_vtcm_hi = v109_vtcm_lo + octx->ctx->vtcm_size;
++        const bool v109_dst_is_vtcm = (v109_dst_addr >= v109_vtcm_lo && v109_dst_addr < v109_vtcm_hi);
++        if (!v109_dst_is_vtcm) {
++            int64_t v109_min_idx = -1;
++            int64_t v109_max_idx = -1;
 +            if (!htp_tensor_is_extended(octx->src[1])) {
-+                const bool v108_is_i32 = (octx->src[1]->type == HTP_TYPE_I32);
-+                const uint32_t v108_n0 = octx->src[1]->ne[0];
-+                const uint32_t v108_n1 = octx->src[1]->ne[1];
-+                const uint32_t v108_n2 = octx->src[1]->ne[2];
-+                for (uint32_t v108_i2 = 0; v108_i2 < v108_n2; ++v108_i2) {
-+                    for (uint32_t v108_i1 = 0; v108_i1 < v108_n1; ++v108_i1) {
-+                        for (uint32_t v108_i0 = 0; v108_i0 < v108_n0; ++v108_i0) {
-+                            const uintptr_t v108_p = (uintptr_t) octx->src[1]->data
-+                                + (uint64_t) v108_i0 * nb10
-+                                + (uint64_t) v108_i1 * nb11
-+                                + (uint64_t) v108_i2 * nb12;
-+                            int64_t v108_idx;
-+                            if (v108_is_i32) {
-+                                v108_idx = (int64_t) *(const int32_t *) v108_p;
++                const bool v109_is_i32 = (octx->src[1]->type == HTP_TYPE_I32);
++                const uint32_t v109_n0 = octx->src[1]->ne[0];
++                const uint32_t v109_n1 = octx->src[1]->ne[1];
++                const uint32_t v109_n2 = octx->src[1]->ne[2];
++                for (uint32_t v109_i2 = 0; v109_i2 < v109_n2; ++v109_i2) {
++                    for (uint32_t v109_i1 = 0; v109_i1 < v109_n1; ++v109_i1) {
++                        for (uint32_t v109_i0 = 0; v109_i0 < v109_n0; ++v109_i0) {
++                            const uintptr_t v109_p = (uintptr_t) octx->src[1]->data
++                                + (uint64_t) v109_i0 * nb10
++                                + (uint64_t) v109_i1 * nb11
++                                + (uint64_t) v109_i2 * nb12;
++                            int64_t v109_idx;
++                            if (v109_is_i32) {
++                                v109_idx = (int64_t) *(const int32_t *) v109_p;
 +                            } else {
-+                                v108_idx = *(const int64_t *) v108_p;
++                                v109_idx = *(const int64_t *) v109_p;
 +                            }
-+                            if (v108_idx >= 0 && (uint64_t) v108_idx < (uint64_t) ne1) {
-+                                if (v108_min_idx < 0 || v108_idx < v108_min_idx) v108_min_idx = v108_idx;
-+                                if (v108_idx > v108_max_idx) v108_max_idx = v108_idx;
++                            if (v109_idx >= 0 && (uint64_t) v109_idx < (uint64_t) ne1) {
++                                if (v109_min_idx < 0 || v109_idx < v109_min_idx) v109_min_idx = v109_idx;
++                                if (v109_idx > v109_max_idx) v109_max_idx = v109_idx;
 +                            }
 +                        }
 +                    }
 +                }
 +            }
-+            const uint32_t v108_row_size = htp_tensor_get_row_size(octx->dst->type, ne00);
-+            uintptr_t v108_flush_addr;
-+            size_t v108_flush_span;
-+            if (v108_min_idx >= 0 && v108_max_idx >= v108_min_idx) {
-+                v108_flush_addr = v108_dst_addr + (uint64_t) v108_min_idx * nb1;
-+                v108_flush_span = (size_t)(ne3 - 1) * nb3 + (size_t)(ne2 - 1) * nb2
-+                                + (size_t)(v108_max_idx - v108_min_idx) * nb1 + v108_row_size;
++            const uint32_t v109_row_size = htp_tensor_get_row_size(octx->dst->type, ne00);
++            uintptr_t v109_flush_addr;
++            size_t v109_flush_span;
++            if (v109_min_idx >= 0 && v109_max_idx >= v109_min_idx) {
++                v109_flush_addr = v109_dst_addr + (uint64_t) v109_min_idx * nb1;
++                v109_flush_span = (size_t)(ne3 - 1) * nb3 + (size_t)(ne2 - 1) * nb2
++                                + (size_t)(v109_max_idx - v109_min_idx) * nb1 + v109_row_size;
 +            } else {
 +                /* Fallback: flush the whole dst tensor. */
-+                v108_flush_addr = v108_dst_addr;
-+                v108_flush_span = (size_t)(ne3 - 1) * nb3 + (size_t)(ne2 - 1) * nb2
++                v109_flush_addr = v109_dst_addr;
++                v109_flush_span = (size_t)(ne3 - 1) * nb3 + (size_t)(ne2 - 1) * nb2
 +                                + (size_t)(ne1 - 1) * nb1 + (size_t) ne0 * octx->dst->nb[0];
 +            }
-+            const int v108_flush_ret = qurt_mem_cache_clean((qurt_addr_t) v108_flush_addr, (qurt_size_t) v108_flush_span,
-+                                 QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
-+            asm volatile ("syncht" ::: "memory");
-+            /* v108 flush-check probe (set-rows-flush-check:): v107
-+             * on-device showed the flush did NOT make the K rows
-+             * non-zero at matmul entry (read-method still zero by both
-+             * methods), so this probe finds out WHY. Fires at the flush
-+             * site, right after the qurt_mem_cache_clean + syncht, and
-+             * logs whether the flush ran, what it covered, whether it
-+             * succeeded, and whether the K row is non-zero IMMEDIATELY
-+             * AFTER the flush — the same direct scalar-load method as
-+             * the v104-v106 V-check/read-back (v108_k_row_xorsum_f16
-+             * above), so it is directly comparable with the V-check
-+             * (non-zero at V exit) and the read-method (zero at matmul
-+             * entry). Gate: first_idx == 255 only (v108_min_idx, the
-+             * min target row — for a decode write the single written
-+             * position), per-instance cap 20 as a backstop, plus a
-+             * claim from the shared atomic budget. flush_ret is the
-+             * qurt_mem_cache_clean return (QURT_EOK = 0 on success).
-+             * Interpretation: flush ran + range covers row 255 +
-+             * ret 0 + post-flush NON-ZERO, but read-method still zero
-+             * → the flush worked here, the row is zeroed BETWEEN the
-+             * flush and the matmul (the V set_rows is the only op in
-+             * between — does IT invalidate/overwrite the K cache?);
-+             * flush ran but post-flush ZERO → the flush is a no-op or
-+             * ran too early (wrong API/range, or work_queue_run
-+             * returned before the write landed in L2); ret != 0 → the
-+             * flush call itself failed (bad address/range for v68);
-+             * range does not cover row 255 → the min/max from src[1]
-+             * is wrong; no flush-check lines at all → op_set_rows
-+             * never reached the flush for position-255 writes (or the
-+             * dst was VTCM — see the else branch below). */
-+            if (v108_min_idx == 255) {
-+                static uint32_t v108_flushcheck_logged = 0;
-+                if (v108_flushcheck_logged < 20) {
-+                    const uint32_t v108_n = atomic_fetch_add_explicit(&v108_log_total, 1, memory_order_relaxed) + 1;
-+                    if (v108_n <= V108_LOG_BUDGET) {
-+                        ++v108_flushcheck_logged;
-+                        uint32_t v108_pf_sum = 0;
-+                        uint16_t v108_pf_first = 0;
-+                        int v108_pf_ok = 0;
-+                        const uint32_t v108_pf_xor = v108_k_row_xorsum_f16(v108_dst_addr, (uint64_t) nb1, (uint64_t) ne1, 255, &v108_pf_sum, &v108_pf_first, &v108_pf_ok);
-+                        FARF(ALWAYS, "set-rows-flush-check: first_idx=%lld dst_addr=0x%llx flush_addr=0x%llx flush_span=%zu flush_ret=%d min_row=%lld max_row=%lld post_flush_ok=%d post_flush_xor=%08x post_flush_sum=%08x post_flush_first=%04x\n",
-+                             (long long) v108_min_idx,
-+                             (unsigned long long) v108_dst_addr,
-+                             (unsigned long long) v108_flush_addr,
-+                             v108_flush_span,
-+                             v108_flush_ret,
-+                             (long long) v108_min_idx,
-+                             (long long) v108_max_idx,
-+                             v108_pf_ok,
-+                             v108_pf_xor, v108_pf_sum, (unsigned) v108_pf_first);
++            /* v109 V flush range fix (v108 log): for V the min/max
++             * above are transposed-V flat indices (max 8,372,479 =
++             * element 511, position 255), not row numbers, so the span
++             * computed from them is ~16 MB — nearly the whole V cache
++             * — for a single written position. A single contiguous
++             * flush cannot be tight for the transposed V layout (one
++             * position's 512 elements are scattered at 32 KB stride),
++             * so the span stays large; but it must NEVER run past the
++             * dst tensor into the next allocation (the next layer's K
++             * cache). Clamp the span to the dst tensor's size
++             * (octx->dst->size) so flush_addr + flush_span <=
++             * dst_addr + dst_size. In the v108 log the V span already
++             * ended just inside the tensor, so the clamp is a safety
++             * bound, not a behaviour change for the observed runs; the
++             * K flush is unaffected (1 row, well inside). If the
++             * clamped span is empty (flush_addr outside the tensor —
++             * pathological, should never happen), skip the clean and
++             * report flush_ret = -3 so the probe line shows it. */
++            if (v109_flush_addr < v109_dst_addr) {
++                v109_flush_addr = v109_dst_addr;
++            }
++            {
++                const uint32_t v109_dst_size = octx->dst->size;
++                if (v109_dst_size > 0) {
++                    const uintptr_t v109_dst_end = v109_dst_addr + (uintptr_t) v109_dst_size;
++                    if (v109_flush_addr < v109_dst_end) {
++                        const size_t v109_max_span = (size_t)(v109_dst_end - v109_flush_addr);
++                        if (v109_flush_span > v109_max_span) {
++                            v109_flush_span = v109_max_span;
++                        }
++                    } else {
++                        v109_flush_span = 0;
++                    }
++                }
++            }
++            int v109_flush_ret = 0;
++            if (v109_flush_span > 0) {
++                v109_flush_ret = qurt_mem_cache_clean((qurt_addr_t) v109_flush_addr, (qurt_size_t) v109_flush_span,
++                                     QURT_MEM_CACHE_FLUSH, QURT_MEM_DCACHE);
++                asm volatile ("syncht" ::: "memory");
++            } else {
++                v109_flush_ret = -3;
++            }
++            /* v109 flush-check probe v2 (set-rows-flush-check:): v108
++             * on-device proved the flush WORKS in the scalar-load
++             * sense — K row 255 is NON-ZERO right after the flush
++             * (post_flush_ok=1, 10/10 K lines) — but the row is STILL
++             * ZERO at matmul entry by BOTH read methods. So the
++             * question is now: is the data actually in DDR after the
++             * flush, or only in L2? The v108 post-flush read-back is a
++             * plain scalar load, which reads L2 if the line is still
++             * there — it cannot distinguish L2 from DDR. This v2 probe
++             * reads the K row THREE ways at the flush site, right after
++             * the qurt_mem_cache_clean + syncht:
++             * (a) scalar load (post_flush_*, offset 0) — L2/DDR, as v108;
++             * (b) DDR-only read (post_flush_ddr_*, offset 0) —
++             * invalidate + load, so the values come from DDR only.
++             * This tests the QuRT clean alone. NOTE: (b) is
++             * DESTRUCTIVE — the invalidate discards the dirty L2 copy
++             * of line 0, so a later read of line 0 can never recover
++             * it;
++             * then a dccleaninva over the same flush range
++             * (hex_l2flush, Q6_dccleaninva_A per 128-byte line — the
++             * b12445 sanctioned primitive, also used by the upstream
++             * htp_dcache_flush_dirty_tensors) + syncht — this is BOTH
++             * a diagnostic AND a behaviour change (it invalidates L2
++             * for the flushed range);
++             * (c) DDR-only re-read (post_dccleaninva_ddr_*) at element
++             * offset 64 (line 1, bytes 128-255) — a DIFFERENT cache
++             * line from (b)'s line 0, so (b)'s invalidate cannot have
++             * destroyed this data. If (b) is zero but (c) is non-zero,
++             * the QuRT clean failed to reach DDR and the dccleaninva
++             * fixed it. Gate: first_idx == 255 only (v109_min_idx),
++             * per-instance cap 20, shared atomic budget. flush_ret is
++             * the qurt_mem_cache_clean return (QURT_EOK = 0; -2 =
++             * skipped: VTCM, see the else branch; -3 = skipped: empty
++             * range after the v109 clamp). Interpretation: (a)
++             * non-zero + (b) zero + (c) non-zero → data in L2 but NOT
++             * in DDR after the QuRT clean; dccleaninva is the fix. (a)
++             * + (b) both non-zero → data IS in DDR after the flush;
++             * the zeroing happens later (V-check / read-method tell
++             * where). (a) + (b) + (c) all zero → neither clean reached
++             * DDR. No flush-check lines at all → op_set_rows never
++             * reached the flush for position-255 writes. */
++            if (v109_min_idx == 255) {
++                static uint32_t v109_flushcheck_logged = 0;
++                if (v109_flushcheck_logged < 20) {
++                    const uint32_t v109_n = atomic_fetch_add_explicit(&v109_log_total, 1, memory_order_relaxed) + 1;
++                    if (v109_n <= V109_LOG_BUDGET) {
++                        ++v109_flushcheck_logged;
++                        uint32_t v109_pf_sum = 0;
++                        uint16_t v109_pf_first = 0;
++                        int v109_pf_ok = 0;
++                        const uint32_t v109_pf_xor = v109_k_row_xorsum_f16(v109_dst_addr, (uint64_t) nb1, (uint64_t) ne1, 255, &v109_pf_sum, &v109_pf_first, &v109_pf_ok);
++                        uint32_t v109_ddr_sum = 0;
++                        uint16_t v109_ddr_first = 0;
++                        int v109_ddr_ok = 0;
++                        const uint32_t v109_ddr_xor = v109_k_row_ddr_xorsum_f16(v109_dst_addr, (uint64_t) nb1, (uint64_t) ne1, 255, 0, &v109_ddr_sum, &v109_ddr_first, &v109_ddr_ok);
++                        hex_l2flush((void *) (uintptr_t) v109_flush_addr, v109_flush_span);
++                        asm volatile ("syncht" ::: "memory");
++                        uint32_t v109_dc_sum = 0;
++                        uint16_t v109_dc_first = 0;
++                        int v109_dc_ok = 0;
++                        const uint32_t v109_dc_xor = v109_k_row_ddr_xorsum_f16(v109_dst_addr, (uint64_t) nb1, (uint64_t) ne1, 255, 64, &v109_dc_sum, &v109_dc_first, &v109_dc_ok);
++                        FARF(ALWAYS, "set-rows-flush-check: first_idx=%lld dst_addr=0x%llx flush_addr=0x%llx flush_span=%zu flush_ret=%d min_row=%lld max_row=%lld post_flush_ok=%d post_flush_xor=%08x post_flush_sum=%08x post_flush_first=%04x post_flush_ddr_ok=%d post_flush_ddr_xor=%08x post_flush_ddr_sum=%08x post_flush_ddr_first=%04x post_dccleaninva_ddr_ok=%d post_dccleaninva_ddr_xor=%08x post_dccleaninva_ddr_sum=%08x post_dccleaninva_ddr_first=%04x\n",
++                             (long long) v109_min_idx,
++                             (unsigned long long) v109_dst_addr,
++                             (unsigned long long) v109_flush_addr,
++                             v109_flush_span,
++                             v109_flush_ret,
++                             (long long) v109_min_idx,
++                             (long long) v109_max_idx,
++                             v109_pf_ok,
++                             v109_pf_xor, v109_pf_sum, (unsigned) v109_pf_first,
++                             v109_ddr_ok,
++                             v109_ddr_xor, v109_ddr_sum, (unsigned) v109_ddr_first,
++                             v109_dc_ok,
++                             v109_dc_xor, v109_dc_sum, (unsigned) v109_dc_first);
 +                    }
 +                }
 +            }
 +        } else {
-+            /* v108: dst is VTCM, so the flush above was skipped by the
++            /* v109: dst is VTCM, so the flush above was skipped by the
 +             * guard (never a cache op on a VTCM address). Log one line
 +             * (capped, budgeted) so "no flush-check lines" cannot be
 +             * mistaken for "op_set_rows never reached the flush" — a
@@ -8712,23 +8933,77 @@ index add9140..522c7d7 100644
 +             * issue. The post-flush read is still performed (scalar
 +             * loads can access VTCM; only cache ops are forbidden
 +             * there). */
-+            static uint32_t v108_flushcheck_vtcm_logged = 0;
-+            if (v108_flushcheck_vtcm_logged < 20) {
-+                const uint32_t v108_n = atomic_fetch_add_explicit(&v108_log_total, 1, memory_order_relaxed) + 1;
-+                if (v108_n <= V108_LOG_BUDGET) {
-+                    ++v108_flushcheck_vtcm_logged;
-+                    uint32_t v108_pf_sum = 0;
-+                    uint16_t v108_pf_first = 0;
-+                    int v108_pf_ok = 0;
-+                    const uint32_t v108_pf_xor = v108_k_row_xorsum_f16(v108_dst_addr, (uint64_t) nb1, (uint64_t) ne1, 255, &v108_pf_sum, &v108_pf_first, &v108_pf_ok);
-+                    FARF(ALWAYS, "set-rows-flush-check: first_idx=-1 dst_addr=0x%llx flush_addr=0x%llx flush_span=0 flush_ret=-2 min_row=-1 max_row=-1 post_flush_ok=%d post_flush_xor=%08x post_flush_sum=%08x post_flush_first=%04x\n",
-+                         (unsigned long long) v108_dst_addr,
-+                         (unsigned long long) v108_dst_addr,
-+                         v108_pf_ok,
-+                         v108_pf_xor, v108_pf_sum, (unsigned) v108_pf_first);
++            static uint32_t v109_flushcheck_vtcm_logged = 0;
++            if (v109_flushcheck_vtcm_logged < 20) {
++                const uint32_t v109_n = atomic_fetch_add_explicit(&v109_log_total, 1, memory_order_relaxed) + 1;
++                if (v109_n <= V109_LOG_BUDGET) {
++                    ++v109_flushcheck_vtcm_logged;
++                    uint32_t v109_pf_sum = 0;
++                    uint16_t v109_pf_first = 0;
++                    int v109_pf_ok = 0;
++                    const uint32_t v109_pf_xor = v109_k_row_xorsum_f16(v109_dst_addr, (uint64_t) nb1, (uint64_t) ne1, 255, &v109_pf_sum, &v109_pf_first, &v109_pf_ok);
++                    FARF(ALWAYS, "set-rows-flush-check: first_idx=-1 dst_addr=0x%llx flush_addr=0x%llx flush_span=0 flush_ret=-2 min_row=-1 max_row=-1 post_flush_ok=%d post_flush_xor=%08x post_flush_sum=%08x post_flush_first=%04x post_flush_ddr_ok=0 post_flush_ddr_xor=%08x post_flush_ddr_sum=%08x post_flush_ddr_first=%04x post_dccleaninva_ddr_ok=0 post_dccleaninva_ddr_xor=%08x post_dccleaninva_ddr_sum=%08x post_dccleaninva_ddr_first=%04x\n",
++                         (unsigned long long) v109_dst_addr,
++                         (unsigned long long) v109_dst_addr,
++                         v109_pf_ok,
++                         v109_pf_xor, v109_pf_sum, (unsigned) v109_pf_first,
++                         0, 0, (unsigned) 0,
++                         0, 0, (unsigned) 0);
 +                }
 +            }
 +        }
++    }
++
++    /* v109 V-check: K-save on K write, exit-read on V write (re-added
++     * from v104). Runs AFTER the flush block above, so phase=exit
++     * reflects the state after the V write AND its flush. On a LOGGED K
++     * write (dst_ne0 > 1, first_idx == 255), save the K cache address,
++     * row stride, row count and the positions just written (first/last
++     * index from the gate above), so the following V write can re-read
++     * them. On the following LOGGED V write (dst_ne0 == 1), re-read
++     * those same K rows (first and last position, identical direct
++     * scalar-load method as the flush-check) and log the checksums with
++     * phase=exit. If the K rows were non-zero at phase=entry (above,
++     * before this V write executed) but are zero here, the V write
++     * and/or its flush zeroed them during execution — the V SET_ROWS
++     * (with its flush) is the culprit. If they were already zero at
++     * phase=entry, the V write is exonerated. Consumes the saved K info
++     * so a stale address is never reused. */
++    if (v109_log) {
++        if (octx->dst->ne[0] > 1) {
++            v109_last_k_addr = (uint64_t) (uintptr_t) octx->dst->data;
++            v109_last_k_nb1 = (uint64_t) nb1;
++            v109_last_k_ne1 = (uint64_t) ne1;
++            v109_last_k_first_idx = v109_first_idx;
++            v109_last_k_last_idx = v109_last_idx;
++            v109_k_saved = true;
++        } else if (v109_k_saved && v109_last_k_addr != 0) {
++            const uint32_t v109_xn = atomic_fetch_add_explicit(&v109_log_total, 1, memory_order_relaxed) + 1;
++            if (v109_xn <= V109_LOG_BUDGET) {
++                uint32_t v109_x_first_sum = 0, v109_x_last_sum = 0;
++                uint16_t v109_x_first = 0, v109_x_last = 0;
++                int v109_x_first_ok = 0, v109_x_last_ok = 0;
++                const uint32_t v109_x_first_xor = v109_k_row_xorsum_f16(v109_last_k_addr, v109_last_k_nb1, v109_last_k_ne1, v109_last_k_first_idx, &v109_x_first_sum, &v109_x_first, &v109_x_first_ok);
++                const uint32_t v109_x_last_xor = v109_k_row_xorsum_f16(v109_last_k_addr, v109_last_k_nb1, v109_last_k_ne1, v109_last_k_last_idx, &v109_x_last_sum, &v109_x_last, &v109_x_last_ok);
++                FARF(ALWAYS, "set-rows-v-check: call=%u phase=exit v_dst_addr=0x%llx k_addr=0x%llx k_first_idx=%lld k_last_idx=%lld first_ok=%d first_xor=%08x first_sum=%08x last_ok=%d last_xor=%08x last_sum=%08x\n",
++                     v109_call,
++                     (unsigned long long) (uintptr_t) octx->dst->data,
++                     (unsigned long long) v109_last_k_addr,
++                     (long long) v109_last_k_first_idx,
++                     (long long) v109_last_k_last_idx,
++                     v109_x_first_ok, v109_x_first_xor, v109_x_first_sum,
++                     v109_x_last_ok, v109_x_last_xor, v109_x_last_sum);
++            }
++            v109_k_saved = false;
++        }
++    }
++
++    /* v109 V-check safety net: a V write that was NOT logged (gate did
++     * not pass, or budget exhausted at its entry) still consumes any
++     * saved K info, so a stale K address from an earlier layer can
++     * never be re-read by a later V write. */
++    if (octx->dst->ne[0] == 1) {
++        v109_k_saved = false;
 +    }
 +
      return HTP_STATUS_OK;
