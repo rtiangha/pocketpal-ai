@@ -2282,10 +2282,261 @@ index 2234853..f3205fe 100644
      void startGenerationTiming();
      void updateGenerationTiming();
 diff --git a/node_modules/llama.rn/cpp/rn-llama.cpp b/node_modules/llama.rn/cpp/rn-llama.cpp
-index 24b402e..61e0180 100644
+index 24b402e..72bbe4a 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.cpp
 +++ b/node_modules/llama.rn/cpp/rn-llama.cpp
-@@ -170,6 +170,28 @@ void install_ggml_abort_handler() {
+@@ -15,6 +15,7 @@
+ #include <cstdarg>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
+ #if !defined(_MSC_VER)
+ #include <cxxabi.h>
+ #endif
+@@ -79,6 +80,242 @@ bool has_speculative_type(const common_params_speculative &speculative, common_s
+     return std::find(speculative.types.begin(), speculative.types.end(), type) != speculative.types.end();
+ }
+ 
++// ---------------------------------------------------------------------------
++// v114: first-attention-layer tensor dump (diagnostic, read-only).
++//
++// The four pure-attention models all fail Turn 1 on Hexagon and work on CPU,
++// and Qwen2.5-0.5B fails under BOTH FA settings, so the bug is in the shared
++// attention/KV path (RoPE, set_rows, Q/K/V projections), not in either
++// attention kernel. Reading the b12445 HTP code found no smoking gun, so this
++// dump compares intermediate attention tensors between Hexagon and CPU for
++// the same input: the first tensor whose checksum/samples diverge identifies
++// the buggy component.
++//
++// Mechanism: llama.cpp's backend scheduler calls the eval callback
++// (cparams.cb_eval) for every graph node, once before execution (ask=true)
++// and once after execution + backend synchronisation (ask=false). The dump
++// fires on ask=false, so the node's output is already computed. It runs on
++// BOTH backends from the same code, so Hexagon and CPU print identical dump
++// lines for the same input and the user can diff them directly. (This is the
++// same mechanism ggml_backend_compare_graph_backend uses.)
++//
++// Gate: first attention layer only (the first ROPE/kq/FA nodes encountered
++// in a prefill graph belong to the first attention layer; LFM3's layer 0 is
++// an SSM layer, so this dumps LFM3's first attention layer, layer 2, as a
++// control), prefill only (n_tokens >= 8; decode is 1 token and the
++// load-time warmup is 1-2 tokens), once per model load (latched; each
++// loadModel call re-arms it, and the test suite force-stops + fresh-starts
++// each run). A 16-line cap bounds the log even if the kqv_out latch is
++// missed. No computation changes, no writes, no flushes: the callback only
++// reads tensor data and logs it.
++//
++// Tensors dumped (one short line each, tag "attn-dump"):
++//   q_rope   - Q after RoPE (first ROPE node)
++//   k_rope   - K after RoPE, before the KV-cache write (second ROPE node)
++//   k_cache  - K cache rows for the prefill positions (src of kq / FA node)
++//   qkT      - QK^T output (FA off only; node "kq-<il>")
++//   softmax  - softmax output (FA off only; node "kq_soft_max-<il>")
++//   pv       - PV output (FA off only; node "kqv-<il>")
++//   attn_out - attention output (both; node "kqv_out-<il>")
++//
++// Divergence map: q_rope -> Q projection / RoPE; k_rope -> K projection /
++// RoPE; k_cache -> set_rows / KV-cache write (if k_rope is clean but k_cache
++// is not, the write is at fault); qkT -> QK^T matmul (incl. GQA broadcast);
++// softmax -> softmax; pv -> PV matmul; attn_out -> FA / output path. If
++// q_rope already diverges, the bug is upstream of attention. The K cache is
++// read from the host-mapped device buffer (same DDR the DSP reads); if the
++// K-cache dump looks identical but QK^T diverges, the matmul read path is
++// at fault rather than the cache contents.
++// ---------------------------------------------------------------------------
++
++namespace attn_dump {
++
++constexpr int64_t kMinPrefillTokens = 8;  // warmup is 1-2 tokens; decode is 1
++constexpr int kMaxDumpLines = 16;         // bounds the log if the latch is missed
++
++struct dump_state {
++    bool done = false;    // latched after attn_out is dumped
++    int  n_rope = 0;      // ROPE nodes dumped in the first attention layer
++    int  n_dumped = 0;    // dump lines printed
++    bool saw_kq = false;  // FA-off path seen (kq node)
++    bool saw_fa = false;  // FA-on path seen (FLASH_ATTN_EXT node)
++};
++
++dump_state g_state;
++
++void reset() {
++    g_state = dump_state{};
++}
++
++void attn_log(const char * format, ...) {
++    va_list args;
++    va_start(args, format);
++#if defined(__ANDROID__)
++    __android_log_vprint(ANDROID_LOG_INFO, "attn-dump", format, args);
++#else
++    std::fprintf(stderr, "[attn-dump] ");
++    std::vfprintf(stderr, format, args);
++#endif
++    va_end(args);
++}
++
++// Read one element of a (possibly strided/view) tensor as float, given
++// logical indices. Handles F16, BF16 and F32; anything else yields NaN
++// (visible in the dump line; the tensor type is printed alongside).
++float elem_as_float(const ggml_tensor * t, int64_t i0, int64_t i1, int64_t i2, int64_t i3) {
++    const char * p = static_cast<const char *>(t->data)
++        + i0 * static_cast<int64_t>(t->nb[0])
++        + i1 * static_cast<int64_t>(t->nb[1])
++        + i2 * static_cast<int64_t>(t->nb[2])
++        + i3 * static_cast<int64_t>(t->nb[3]);
++    switch (t->type) {
++        case GGML_TYPE_F32:
++            return *reinterpret_cast<const float *>(p);
++        case GGML_TYPE_F16:
++            return ggml_fp16_to_fp32(*reinterpret_cast<const ggml_fp16_t *>(p));
++        case GGML_TYPE_BF16:
++            return ggml_bf16_to_fp32(*reinterpret_cast<const ggml_bf16_t *>(p));
++        default:
++            return std::nanf("");
++    }
++}
++
++// Checksum (sum of |x|) + first 4 samples of a tensor, in logical order.
++// Prefill tensors here are small (QK^T is at most ~25k elements), so a full
++// pass is cheap. One short line, so logcat does not truncate it.
++void dump_tensor(const char * label, const ggml_tensor * t) {
++    if (t == nullptr || t->data == nullptr) {
++        attn_log("%s n/a (null)\n", label);
++        ++g_state.n_dumped;
++        return;
++    }
++    double sum = 0.0;
++    float samples[4] = {0.0f, 0.0f, 0.0f, 0.0f};
++    int64_t count = 0;
++    for (int64_t i3 = 0; i3 < t->ne[3]; ++i3) {
++        for (int64_t i2 = 0; i2 < t->ne[2]; ++i2) {
++            for (int64_t i1 = 0; i1 < t->ne[1]; ++i1) {
++                for (int64_t i0 = 0; i0 < t->ne[0]; ++i0) {
++                    const float v = elem_as_float(t, i0, i1, i2, i3);
++                    sum += std::fabs(static_cast<double>(v));
++                    if (count < 4) {
++                        samples[count] = v;
++                    }
++                    ++count;
++                }
++            }
++        }
++    }
++    attn_log("%s ne=[%lld,%lld,%lld,%lld] type=%d n=%lld checksum=%.6g s0=%.6g s1=%.6g s2=%.6g s3=%.6g\n",
++        label,
++        static_cast<long long>(t->ne[0]), static_cast<long long>(t->ne[1]),
++        static_cast<long long>(t->ne[2]), static_cast<long long>(t->ne[3]),
++        static_cast<int>(t->type), static_cast<long long>(count), sum,
++        static_cast<double>(samples[0]), static_cast<double>(samples[1]),
++        static_cast<double>(samples[2]), static_cast<double>(samples[3]));
++    ++g_state.n_dumped;
++}
++
++// Does the tensor name match "<prefix>-<digits>" exactly (e.g. "kq-2")?
++// This distinguishes "kq-2" from "kq_soft_max-2" and "kqv-2" from "kqv_out-2".
++bool name_is(const ggml_tensor * t, const char * prefix) {
++    const size_t plen = std::strlen(prefix);
++    if (std::strncmp(t->name, prefix, plen) != 0 || t->name[plen] != '-') {
++        return false;
++    }
++    if (t->name[plen + 1] == '\0') {
++        return false;
++    }
++    for (const char * p = t->name + plen + 1; *p != '\0'; ++p) {
++        if (*p < '0' || *p > '9') {
++            return false;
++        }
++    }
++    return true;
++}
++
++// Prefill gate: ROPE tensors carry n_tokens in ne[2]; kq / FA / kqv_out
++// carry it in ne[1]. Decode is 1 token and the load-time warmup is 1-2
++// tokens, so >= 8 admits only real prefill graphs.
++bool is_prefill(const ggml_tensor * t) {
++    const int64_t ntok = t->op == GGML_OP_ROPE ? t->ne[2] : t->ne[1];
++    return ntok >= kMinPrefillTokens;
++}
++
++bool eval_callback(ggml_tensor * t, bool ask, void * /*user_data*/) {
++    if (g_state.done || t == nullptr || g_state.n_dumped >= kMaxDumpLines) {
++        if (g_state.n_dumped >= kMaxDumpLines) {
++            g_state.done = true;
++        }
++        return false;
++    }
++    if (ask) {
++        // Returning true makes the scheduler compute up to this node and
++        // synchronise the backend before the ask=false call, so the dump
++        // reads computed values. Returning false leaves the graph whole.
++        if (t->op == GGML_OP_ROPE) {
++            return g_state.n_rope < 2 && is_prefill(t);
++        }
++        if (t->op == GGML_OP_MUL_MAT && name_is(t, "kq")) {
++            return is_prefill(t);
++        }
++        if (t->op == GGML_OP_FLASH_ATTN_EXT) {
++            return is_prefill(t);
++        }
++        if (t->op == GGML_OP_SOFT_MAX && name_is(t, "kq_soft_max")) {
++            return is_prefill(t);
++        }
++        if (t->op == GGML_OP_MUL_MAT && name_is(t, "kqv")) {
++            return is_prefill(t);
++        }
++        if (name_is(t, "kqv_out")) {
++            return is_prefill(t);
++        }
++        return false;
++    }
++    // ask == false: the node has been computed and the backend synchronised.
++    if (t->op == GGML_OP_ROPE) {
++        if (g_state.n_rope == 0) {
++            dump_tensor("q_rope", t);
++        } else if (g_state.n_rope == 1) {
++            dump_tensor("k_rope", t);
++        }
++        ++g_state.n_rope;
++        return true;
++    }
++    if (t->op == GGML_OP_MUL_MAT && name_is(t, "kq")) {
++        // src[0] is the K cache view, src[1] is Q; t itself is QK^T.
++        dump_tensor("k_cache", t->src[0]);
++        dump_tensor("qkT", t);
++        g_state.saw_kq = true;
++        return true;
++    }
++    if (t->op == GGML_OP_FLASH_ATTN_EXT) {
++        // src[0] is Q, src[1] is the K cache view, src[2] is V.
++        dump_tensor("k_cache", t->src[1]);
++        g_state.saw_fa = true;
++        return true;
++    }
++    if (t->op == GGML_OP_SOFT_MAX && name_is(t, "kq_soft_max")) {
++        dump_tensor("softmax", t);
++        return true;
++    }
++    if (t->op == GGML_OP_MUL_MAT && name_is(t, "kqv")) {
++        dump_tensor("pv", t);
++        return true;
++    }
++    if (name_is(t, "kqv_out")) {
++        dump_tensor("attn_out", t);
++        attn_log("done fa=%d std=%d\n", g_state.saw_fa ? 1 : 0, g_state.saw_kq ? 1 : 0);
++        ++g_state.n_dumped;
++        g_state.done = true;
++        return true;
++    }
++    return true;
++}
++
++} // namespace attn_dump
++
+ } // namespace
+ 
+ size_t backend_dev_count() {
+@@ -170,6 +407,28 @@ void install_ggml_abort_handler() {
      ggml_set_abort_callback(ggml_abort_log_callback);
  }
  
@@ -2314,7 +2565,7 @@ index 24b402e..61e0180 100644
  static const std::vector<ggml_type> kv_cache_types = {
      GGML_TYPE_F32,
      GGML_TYPE_F16,
-@@ -561,6 +583,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
+@@ -561,6 +820,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
  }
  
  llama_rn_context::~llama_rn_context() {
@@ -2328,7 +2579,7 @@ index 24b402e..61e0180 100644
      // Disable parallel mode first (cleans up slot_manager)
      disableParallelMode();
  
-@@ -582,6 +611,15 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -582,6 +848,15 @@ bool llama_rn_context::loadModel(common_params &params_)
      draft_model.reset();
      params = params_;
  
@@ -2344,7 +2595,21 @@ index 24b402e..61e0180 100644
      // common_init_from_params() now creates its threadpools directly, so CPU
      // defaults must be resolved just as the upstream CLI parser resolves them.
      // In particular, n_threads_batch=-1 means "inherit n_threads"; passing -1
-@@ -620,6 +658,7 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -598,6 +873,13 @@ bool llama_rn_context::loadModel(common_params &params_)
+         LOG_INFO("Using n_parallel: %d (enables up to %d parallel slots)", params.n_parallel, params.n_parallel);
+     }
+ 
++    // v114: arm the first-attention-layer tensor dump (diagnostic, read-only;
++    // see the attn_dump block above). Registered on common_params so it flows
++    // into the main context via common_context_params_to_llama.
++    attn_dump::reset();
++    params.cb_eval = attn_dump::eval_callback;
++    params.cb_eval_user_data = nullptr;
++
+     llama_init = common_init_from_params(params);
+     model = llama_init != nullptr ? llama_init->model() : nullptr;
+     ctx = llama_init != nullptr ? llama_init->context() : nullptr;
+@@ -620,6 +902,7 @@ bool llama_rn_context::loadModel(common_params &params_)
              if (llama_vocab_is_eog(vocab, t)) eog_tokens.push_back(t);
          }
      }
@@ -2352,7 +2617,7 @@ index 24b402e..61e0180 100644
  
      // Load the draft model for embedded MTP drafts and for classic standalone draft models
      // (draft-simple) alike. Gating this on MTP alone silently disabled speculation for
-@@ -772,7 +811,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
+@@ -772,7 +1055,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
          cparams.ctx_other = ctx;
      }
  
