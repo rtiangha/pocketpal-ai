@@ -2282,7 +2282,7 @@ index 2234853..f3205fe 100644
      void startGenerationTiming();
      void updateGenerationTiming();
 diff --git a/node_modules/llama.rn/cpp/rn-llama.cpp b/node_modules/llama.rn/cpp/rn-llama.cpp
-index 24b402e..040734d 100644
+index 24b402e..dcd18c3 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.cpp
 +++ b/node_modules/llama.rn/cpp/rn-llama.cpp
 @@ -15,6 +15,7 @@
@@ -2293,7 +2293,7 @@ index 24b402e..040734d 100644
  #if !defined(_MSC_VER)
  #include <cxxabi.h>
  #endif
-@@ -79,6 +80,330 @@ bool has_speculative_type(const common_params_speculative &speculative, common_s
+@@ -79,6 +80,385 @@ bool has_speculative_type(const common_params_speculative &speculative, common_s
      return std::find(speculative.types.begin(), speculative.types.end(), type) != speculative.types.end();
  }
  
@@ -2359,6 +2359,7 @@ index 24b402e..040734d 100644
 +    int  first_layer = -1;  // v115: layer of the first kq/FA node dumped
 +    bool saw_vcur = false;  // v115: Vcur (V projection output) dumped
 +    bool saw_fa_first = false;  // v115: first FLASH_ATTN_EXT node dumped
++    bool saw_kqv_out_dbg = false;  // v116: kqv_out diagnostic printed (once per load)
 +};
 +
 +dump_state g_state;
@@ -2486,11 +2487,21 @@ index 24b402e..040734d 100644
 +    return std::atoi(dash + 1);
 +}
 +
-+// Prefill gate: ROPE tensors carry n_tokens in ne[2]; kq / FA / kqv_out
-+// carry it in ne[1]. Decode is 1 token and the load-time warmup is 1-2
-+// tokens, so >= 8 admits only real prefill graphs.
++// Prefill gate: which dimension holds n_tokens depends on the op.
++// ROPE tensors carry it in ne[2]; kq / kqv / kqv_out / Vcur carry it in
++// ne[1]. FLASH_ATTN_EXT is the exception: its output is [head_dim,
++// n_head, n_tokens] (ggml_flash_attn_ext_impl permutes the dims), so
++// n_tokens is ne[2] and ne[1] is n_head — reading ne[1] gives 14 (Qwen)
++// / 16 (LFM3) even for the 2-token warmup, which is why v115 dumped
++// warmup values on FA-on runs. Decode is 1 token and the load-time
++// warmup is 1-2 tokens, so >= 8 admits only real prefill graphs.
 +bool is_prefill(const ggml_tensor * t) {
-+    const int64_t ntok = t->op == GGML_OP_ROPE ? t->ne[2] : t->ne[1];
++    int64_t ntok;
++    if (t->op == GGML_OP_ROPE || t->op == GGML_OP_FLASH_ATTN_EXT) {
++        ntok = t->ne[2];
++    } else {
++        ntok = t->ne[1];
++    }
 +    return ntok >= kMinPrefillTokens;
 +}
 +
@@ -2525,7 +2536,34 @@ index 24b402e..040734d 100644
 +            return is_prefill(t) && first_layer_ok;
 +        }
 +        if (name_is(t, "kqv_out")) {
-+            return is_prefill(t) && first_layer_ok;
++            // v116: diagnostic for the LFM3 FA-off case, where the
++            // kqv_out dump never fires although the gate should pass
++            // (is_prefill true, layer 2 == first_layer). If the gate
++            // fails for a first-layer node after the latch, print why
++            // (once per load). The warmup evaluation is excluded
++            // (first_layer is still -1 then) and later layers are
++            // excluded (layer_of != first_layer), so this cannot spam;
++            // decode graphs are excluded by the once-flag (a decode
++            // kqv_out has ne[1] == 1 and would otherwise print every
++            // step). Prints the layer, the node name, the shape, the
++            // n_tokens value is_prefill read (ne[1]), and both gate
++            // components, so the log shows which one failed.
++            const bool prefill_ok = is_prefill(t);
++            if (!prefill_ok || !first_layer_ok) {
++                if (!g_state.saw_kqv_out_dbg && g_state.first_layer >= 0 &&
++                    layer_of(t) == g_state.first_layer) {
++                    attn_log("kqv_out-dbg reason=ask-gate layer=%d name=%s ne=[%lld,%lld,%lld,%lld] ne1=%lld is_prefill=%d first_layer_ok=%d first_layer=%d\n",
++                        layer_of(t), t->name,
++                        static_cast<long long>(t->ne[0]), static_cast<long long>(t->ne[1]),
++                        static_cast<long long>(t->ne[2]), static_cast<long long>(t->ne[3]),
++                        static_cast<long long>(t->ne[1]),
++                        prefill_ok ? 1 : 0, first_layer_ok ? 1 : 0, g_state.first_layer);
++                    ++g_state.n_dumped;
++                    g_state.saw_kqv_out_dbg = true;
++                }
++                return false;
++            }
++            return true;
 +        }
 +        // v115: V projection output ("Vcur-<il>"). Named only on the
 +        // separate Q/K/V path; fused-QKV models do not name Vcur, so the
@@ -2602,6 +2640,23 @@ index 24b402e..040734d 100644
 +    }
 +    if (name_is(t, "kqv_out")) {
 +        if (layer_of(t) != g_state.first_layer) {
++            // v116: the dump was asked for (ask=true passed) but the
++            // layer check skips it. Print once per load (first skipped
++            // node only) — a literal one-per-node print would add one
++            // line per later attention layer per prefill and repeat
++            // every turn, since done is never set when attn_out is
++            // missing (the LFM3 FA-off case). Code reading says this
++            // branch is unreachable while the latch behaves (ask=true
++            // requires first_layer_ok, which already implies the layer
++            // matches unless first_layer was still -1 at ask time, and
++            // first_layer cannot change between ask and ask=false), so
++            // if this fires on-device it is itself informative.
++            if (!g_state.saw_kqv_out_dbg) {
++                attn_log("kqv_out-dbg reason=layer-skip layer=%d name=%s first_layer=%d\n",
++                    layer_of(t), t->name, g_state.first_layer);
++                ++g_state.n_dumped;
++                g_state.saw_kqv_out_dbg = true;
++            }
 +            return true;  // later layer: skip without dumping
 +        }
 +        dump_tensor("attn_out", t);
@@ -2624,7 +2679,7 @@ index 24b402e..040734d 100644
  } // namespace
  
  size_t backend_dev_count() {
-@@ -170,6 +495,28 @@ void install_ggml_abort_handler() {
+@@ -170,6 +550,28 @@ void install_ggml_abort_handler() {
      ggml_set_abort_callback(ggml_abort_log_callback);
  }
  
@@ -2653,7 +2708,7 @@ index 24b402e..040734d 100644
  static const std::vector<ggml_type> kv_cache_types = {
      GGML_TYPE_F32,
      GGML_TYPE_F16,
-@@ -561,6 +908,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
+@@ -561,6 +963,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
  }
  
  llama_rn_context::~llama_rn_context() {
@@ -2667,7 +2722,7 @@ index 24b402e..040734d 100644
      // Disable parallel mode first (cleans up slot_manager)
      disableParallelMode();
  
-@@ -582,6 +936,15 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -582,6 +991,15 @@ bool llama_rn_context::loadModel(common_params &params_)
      draft_model.reset();
      params = params_;
  
@@ -2683,7 +2738,7 @@ index 24b402e..040734d 100644
      // common_init_from_params() now creates its threadpools directly, so CPU
      // defaults must be resolved just as the upstream CLI parser resolves them.
      // In particular, n_threads_batch=-1 means "inherit n_threads"; passing -1
-@@ -598,6 +961,13 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -598,6 +1016,13 @@ bool llama_rn_context::loadModel(common_params &params_)
          LOG_INFO("Using n_parallel: %d (enables up to %d parallel slots)", params.n_parallel, params.n_parallel);
      }
  
@@ -2697,7 +2752,7 @@ index 24b402e..040734d 100644
      llama_init = common_init_from_params(params);
      model = llama_init != nullptr ? llama_init->model() : nullptr;
      ctx = llama_init != nullptr ? llama_init->context() : nullptr;
-@@ -620,6 +990,7 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -620,6 +1045,7 @@ bool llama_rn_context::loadModel(common_params &params_)
              if (llama_vocab_is_eog(vocab, t)) eog_tokens.push_back(t);
          }
      }
@@ -2705,7 +2760,7 @@ index 24b402e..040734d 100644
  
      // Load the draft model for embedded MTP drafts and for classic standalone draft models
      // (draft-simple) alike. Gating this on MTP alone silently disabled speculation for
-@@ -772,7 +1143,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
+@@ -772,7 +1198,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
          cparams.ctx_other = ctx;
      }
  
