@@ -230,6 +230,47 @@ jobs:
       - name: Set up ccache
         uses: ./.github/actions/setup-ccache
 
+      - name: Stage Adreno OpenCL driver libraries
+        env:
+          OPENCL_BUNDLE_URL: ${{ secrets.ADRENO_OPENCL_BUNDLE_URL }}
+          OPENCL_BUNDLE_SHA256: ${{ secrets.ADRENO_OPENCL_BUNDLE_SHA256 }}
+        run: |
+          set -euo pipefail
+          DEST_DIR="android/app/src/main/assets/opencl/arm64-v8a"
+          WORK_DIR="${RUNNER_TEMP}/opencl-stage"
+
+          rm -rf "$DEST_DIR" "$WORK_DIR"
+          mkdir -p "$DEST_DIR" "$WORK_DIR"
+
+          curl -fsSL "$OPENCL_BUNDLE_URL" -o "$WORK_DIR/opencl-libs.tar.gz"
+          if [ -n "${OPENCL_BUNDLE_SHA256:-}" ]; then
+            echo "${OPENCL_BUNDLE_SHA256}  ${WORK_DIR}/opencl-libs.tar.gz" | sha256sum -c -
+          fi
+
+          tar -xzf "$WORK_DIR/opencl-libs.tar.gz" -C "$DEST_DIR"
+          ls -lh "$DEST_DIR"
+
+          # Everything the app brings up at run time (OpenClDriverManager.REQUIRED_FILES). Checked
+          # by presence, size and ELF type, so a truncated, partial or wrong-architecture tarball
+          # fails the build here instead of turning into a silent "no GPU" on a phone.
+          REQUIRED="libOpenCL_adreno.so libCB.so libgsl.so libadreno_utils.so libllvm-qcom.so libadreno_compiler_cl.so libdmabufheap.so"
+          for f in $REQUIRED; do
+            if [ ! -s "$DEST_DIR/$f" ]; then
+              echo "::error::The OpenCL driver bundle is missing $f (or it is empty)."
+              exit 1
+            fi
+            python3 - "$DEST_DIR/$f" <<'PY'
+          import struct, sys
+          path = sys.argv[1]
+          with open(path, "rb") as fh:
+              head = fh.read(20)
+          # ELF magic, 64-bit class, e_machine 183 = EM_AARCH64 (little-endian).
+          if head[:4] != b"\x7fELF" or head[4] != 2 or struct.unpack("<H", head[18:20])[0] != 183:
+              sys.exit("::error::%s is not a 64-bit AArch64 ELF shared object." % path)
+          PY
+          done
+          echo "OK: the OpenCL driver bundle has all required libraries."
+
       - name: Create dummy google-services.json for CI
         run: |
           cat > android/app/google-services.json << 'EOL'
@@ -349,6 +390,69 @@ jobs:
           node scripts/verify-android-payload.js \
             --apk android/app/build/outputs/apk/prod/release/app-prod-release.apk \
             --report payload-report.txt
+
+      # The staging step proves the tarball is complete; this proves the APK actually carries the
+      # driver and the code that brings it up. Without the exported function or the loader hook
+      # the app still builds and runs, it just silently has no OpenCL GPU path.
+      - name: Verify the bundled Adreno OpenCL driver payload
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/prod/release/app-prod-release.apk
+          WORK=$(mktemp -d)
+          FAIL=0
+
+          # 1. The driver libraries are in the APK's assets.
+          for f in libOpenCL_adreno.so libCB.so libgsl.so libadreno_utils.so libllvm-qcom.so libadreno_compiler_cl.so libdmabufheap.so; do
+            # `|| true`: under pipefail a missing member (unzip exits 11) must not abort the step
+            # before the message below is printed.
+            size=$({ unzip -p "$APK" "assets/opencl/arm64-v8a/$f" 2>/dev/null || true; } | wc -c)
+            if [ "$size" -eq 0 ]; then
+              echo "FAIL: assets/opencl/arm64-v8a/$f is missing from the APK"
+              FAIL=1
+            else
+              echo "ok:   assets/opencl/arm64-v8a/$f ($size bytes)"
+            fi
+          done
+
+          # 2. The app library defines the function llama.rn's ICD loader looks up by name.
+          unzip -p "$APK" lib/arm64-v8a/libappmodules.so > "$WORK/libappmodules.so" || true
+          if readelf -W --dyn-syms "$WORK/libappmodules.so" 2>/dev/null \
+              | awk '$7 != "UND" && $8 == "pocketpal_open_bundled_icd_driver" { found = 1 } END { exit !found }'; then
+            echo "ok:   libappmodules.so exports pocketpal_open_bundled_icd_driver"
+          else
+            echo "FAIL: libappmodules.so does not define pocketpal_open_bundled_icd_driver"
+            FAIL=1
+          fi
+
+          # 3. The OpenCL rnllama variants carry the ICD loader hook and no longer link libOpenCL.so.
+          mapfile -t CL_LIBS < <(unzip -Z1 "$APK" | grep -E '^lib/arm64-v8a/librnllama(_jni)?_.*opencl\.so$' || true)
+          if [ "${#CL_LIBS[@]}" -eq 0 ]; then
+            echo "FAIL: the APK has no OpenCL rnllama variant"
+            FAIL=1
+          fi
+          for lib in "${CL_LIBS[@]}"; do
+            unzip -p "$APK" "$lib" > "$WORK/variant.so"
+            if readelf -d "$WORK/variant.so" | grep -q 'libOpenCL\.so'; then
+              echo "FAIL: $lib still depends on libOpenCL.so"
+              FAIL=1
+            fi
+            case "$(basename "$lib")" in
+              librnllama_jni_*) ;;  # JNI wrapper: it contains no OpenCL loader
+              *)
+                if grep -aq 'pocketpal-bundled-opencl' "$WORK/variant.so"; then
+                  echo "ok:   $lib carries the bundled-driver hook"
+                else
+                  echo "FAIL: $lib lacks the bundled-driver hook"
+                  FAIL=1
+                fi
+                ;;
+            esac
+          done
+
+          if [ "$FAIL" -ne 0 ]; then
+            echo "::error::The bundled Adreno OpenCL driver payload is incomplete."
+            exit 1
+          fi
 
       # The report is evidence about the artifact, not the artifact, so it
       # uploads whether or not the check passed. The APK below does not.

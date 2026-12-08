@@ -14,6 +14,10 @@ const OPENCL_DIR = path.join(
   'ggml-opencl',
 );
 const INTEGER_DOT_GATE = 'backend_ctx->has_integer_dot';
+// Experimental opt-in for devices that only expose cl_qcom_dot_product8.
+// The load path under this flag builds non-fatally, so it is a valid gate.
+const FORCE_Q4_0_DP4A_GATE = 'backend_ctx->force_q4_0_dp4a';
+const INTEGER_DOT_GATES = new Set([INTEGER_DOT_GATE, FORCE_Q4_0_DP4A_GATE]);
 const INTEGER_DOT_BUILTIN = /\bdot(?:_acc_sat)?_4x8packed_\w+\s*\(/;
 const FUNCTION_HEAD =
   /^(?!(?:if|for|while|switch|else)\b)[\w:<>*&\s]+\b\w+\s*\([^()]*\)\s*(?:const\s*)?$/;
@@ -189,7 +193,7 @@ function isGateCondition(cond: string): boolean {
   const e = unwrap(cond);
   return (
     topLevelSplit(e, '||').length === 1 &&
-    topLevelSplit(e, '&&').some(part => unwrap(part) === INTEGER_DOT_GATE)
+    topLevelSplit(e, '&&').some(part => INTEGER_DOT_GATES.has(unwrap(part)))
   );
 }
 
@@ -227,6 +231,8 @@ function returnsUnlessIntegerDot(code: string, fn: Opener): boolean {
 /**
  * Programs whose load site in ggml-opencl.cpp can run on a device without
  * cl_khr_integer_dot_product. A failed build there is fatal (`exit(1)`).
+ * Load sites gated on backend_ctx->force_q4_0_dp4a are allowed: that path is
+ * experimental, builds non-fatally, and only runs when has_integer_dot is false.
  */
 function ungatedIntegerDotLoads(
   cppSource: string,
@@ -435,6 +441,14 @@ static void load_x(ggml_backend_opencl_context * backend_ctx) {
         P,
         'if (backend_ctx->has_integer_dot && backend_ctx->gpu_family == GPU_FAMILY::ADRENO) {',
       ),
+    ],
+    [
+      'a block gated on force_q4_0_dp4a (experimental non-fatal path)',
+      load(P, 'if (backend_ctx->force_q4_0_dp4a) {'),
+    ],
+    [
+      'an else-if gated on force_q4_0_dp4a',
+      load(P, 'else if (backend_ctx->force_q4_0_dp4a) {'),
     ],
     [
       'a bare block nested in a gated block',
