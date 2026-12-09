@@ -276,7 +276,7 @@ jobs:
       # skel and the Hexagon backend stays off on that DSP, as before.
       - name: Build the experimental Hexagon v68 skel
         continue-on-error: true
-        run: ./scripts/build-htp-v68.sh
+        run: bash ./scripts/build-htp-v68.sh
 
       - name: Create dummy google-services.json for CI
         run: |
