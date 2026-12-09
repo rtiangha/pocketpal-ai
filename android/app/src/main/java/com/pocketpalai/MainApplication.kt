@@ -1,6 +1,7 @@
 package com.pocketpal
 
 import android.app.Application
+import android.os.Build
 import android.system.Os
 import com.facebook.react.PackageList
 import com.facebook.react.ReactApplication
@@ -49,43 +50,48 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
-    // Enable Adreno large buffer support on Qualcomm A7X/A8X GPUs.
-    // The OpenCL backend in llama.rn self-gates on GPU family and the
-    // cl_qcom_large_buffer extension — this is a no-op on non-Adreno devices.
-    // Must be set before SoLoader.init so the native library picks it up.
+    // Adreno large buffer support makes ggml-opencl compile its kernels with
+    // "-qcom-enable-large-buffer", which only newer drivers (Adreno 7xx/8xx,
+    // cl_qcom_large_buffer) accept. Older GPUs such as the Adreno 660 fail the
+    // kernel compile ("Unsupported OpenCL user option") and ggml-opencl then calls
+    // exit(1), killing the app as soon as a model uses the OpenCL backend. The
+    // variable is read when the backend initialises, so it is only set on
+    // SoCs known to have a supporting GPU; everything else leaves it unset.
     // See: https://github.com/ggml-org/llama.cpp/pull/20997
-    Os.setenv("GGML_OPENCL_ADRENO_USE_LARGE_BUFFER", "1", true)
-    // Hexagon HMX re-enable test (v90): NHMX=1, MM_SELECT=2.
-    // v89 proved HVX memcpy for VTCM is correct but decode did NOT speed
-    // up (2.31/2.31/2.18 t/s vs v88's 2.12-2.23 t/s) — the memcpy was
-    // never the bottleneck; the limit is the HVX matmul itself. HMX is
-    // the matrix accelerator and the lever that changes the matmul, so
-    // v90 re-enables it — but GATED by a drain-path self-test on the
-    // DSP (dma_hmx_selftest in main.c): HMX is used only if the
-    // self-test passes on all workers; if it fails, the backend falls
-    // back to HVX-only (v89 behavior) and the build is never worse
-    // than v89. NHMX=1 enables HMX (n_hmx = 1); MM_SELECT=2 selects
-    // HMX -> HVX -> CPU (2 = HMX first, fall back to HVX then CPU;
-    // 1 = HVX -> CPU; 0 = CPU only, unsupported). The old v68 comment
-    // that "v68 doesn't have HMX" is wrong: v68 HAS HMX (first
-    // generation, LLVM gates 8 of its instructions to v68), but its
-    // drain path (cvt / mxmem=cvt, and llama.cpp's combined
-    // mxmem:after.hf store) is unproven on v68 — that is what the
-    // self-test proves. Must be set before SoLoader.init, like the
-    // OpenCL var above, so ggml_hexagon_init (which getenv()s these at
-    // backend registration) sees them.
-    Os.setenv("GGML_HEXAGON_NHMX", "1", true)
-    Os.setenv("GGML_HEXAGON_MM_SELECT", "2", true)
-    // Hexagon HOSTBUF=0 (upstream llama.cpp PR #1125, PocketPal 1.25.0):
-    // disable host buffers — on v73 they overflow the DSP address space
-    // and abort at load; on the S21 (v68) the v83 run stalled on a DMA
-    // transfer to a host-buffer address (0x40a00000) the engine cannot
-    // complete. Must be set before SoLoader.init, like the lines above.
-    Os.setenv("GGML_HEXAGON_HOSTBUF", "0", true)
+    if (adrenoLargeBufferSupported()) {
+      Os.setenv("GGML_OPENCL_ADRENO_USE_LARGE_BUFFER", "1", true)
+    }
+    // Hexagon knob test (branch: hexagon): force HVX-only, no HMX.
+    // The S21's Hexagon 780 DSP is arch v68; llama.cpp PR #24954 removed
+    // support for arch < v73 because HMX is now required, and the backend
+    // caps v68 up to v73 and tries to use HMX, which v68 doesn't have —
+    // that's why any DSP offload hangs. NHMX=0 is the global HMX
+    // kill-switch (n_hmx = 0, no HMX threads); MM_SELECT=1 forces the
+    // matmul path to HVX -> CPU. If this works, the DSP path is viable on
+    // v68 without reverting ggml-hexagon; if it still hangs, the revert
+    // (or the v68 bypass fix from PR #17394) is the next step.
+    // Must be set before SoLoader.init, like the OpenCL var above, so
+    // ggml_hexagon_init (which getenv()s these at backend registration)
+    // sees them.
+    Os.setenv("GGML_HEXAGON_NHMX", "0", true)
+    Os.setenv("GGML_HEXAGON_MM_SELECT", "1", true)
     SoLoader.init(this, OpenSourceMergedSoMapping)
+    // Needs SoLoader (it loads libappmodules.so, which holds the JNI shim), so it
+    // runs after init. llama.rn only loads its OpenCL backend later, from JS.
+    OpenClDriverManager.prepareAndLoad(this)
     if (BuildConfig.IS_NEW_ARCHITECTURE_ENABLED) {
       // If you opted-in for the New Architecture, we load the native entry point for this app.
       load()
     }
   }
+
+  // Allowlist (fail closed): unknown SoCs simply don't get the optimisation.
+  // SM8450/SM8475 = Snapdragon 8 Gen 1 / 8+ Gen 1 (Adreno 730), SM8550 = 8 Gen 2
+  // (740), SM8650 = 8 Gen 3 (750), SM8750 = 8 Elite (830), SM8850 = 8 Elite Gen 5.
+  private fun adrenoLargeBufferSupported(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    return Build.SOC_MODEL.uppercase() in
+        setOf("SM8450", "SM8475", "SM8550", "SM8650", "SM8750", "SM8850")
+  }
 }
+

@@ -89,7 +89,7 @@ function buildSignature({name, arch, flags}) {
     arch,
     flags,
     hexagon: /_hexagon/.test(name),
-    opencl: /_opencl$/.test(name),
+    opencl: /_opencl/.test(name),
     vulkan: /_vulkan$/.test(name),
     genericSources: arch === 'generic',
   });
@@ -127,9 +127,9 @@ describe('the parse itself', () => {
     ['library', librarySites],
     ['JNI wrapper', jniSites],
   ])('finds the expected %s call sites', (_label, sites) => {
-    expect(sites).toHaveLength(11);
+    expect(sites).toHaveLength(12);
     expect(sites.filter(site => site.abi === null)).toHaveLength(1);
-    expect(sites.filter(site => site.abi === 'arm64-v8a')).toHaveLength(9);
+    expect(sites.filter(site => site.abi === 'arm64-v8a')).toHaveLength(10);
     expect(sites.filter(site => site.abi === 'x86_64')).toHaveLength(1);
   });
 });

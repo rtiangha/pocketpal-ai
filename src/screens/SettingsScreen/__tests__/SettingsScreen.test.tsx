@@ -1,6 +1,6 @@
 import React from 'react';
-import {getBackendDevicesInfo} from 'llama.rn';
-import {Platform, Keyboard, StyleSheet} from 'react-native';
+import {getBackendDevicesInfo, type LlamaContext} from 'llama.rn';
+import {Alert, Platform, Keyboard, StyleSheet} from 'react-native';
 import {runInAction} from 'mobx';
 
 import {
@@ -10,6 +10,7 @@ import {
   act,
   screen,
 } from '../../../../jest/test-utils';
+import {createModel} from '../../../../jest/fixtures/models';
 
 import {SettingsScreen} from '../SettingsScreen';
 
@@ -1821,6 +1822,213 @@ describe('SettingsScreen', () => {
 
       expect(visibleMenus()).toHaveLength(0);
       expect(searchProviderStore.setActiveProvider).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Backend switch without restart', () => {
+    const originalOS = Platform.OS;
+    // The combined library reports all four backends directly.
+    const combinedDevices = [
+      {deviceName: 'Adreno (TM) 660', type: 'gpu', backend: 'OpenCL'},
+      {deviceName: 'Vulkan0', type: 'igpu', backend: 'Vulkan'},
+      {deviceName: 'HTP3', type: 'accel', backend: 'HTP'},
+    ];
+
+    let originalSettings: typeof modelStore.contextInitParams;
+    let originalModels: typeof modelStore.models;
+
+    beforeEach(() => {
+      originalSettings = {...modelStore.contextInitParams};
+      originalModels = modelStore.models;
+      Platform.OS = 'android';
+      (getBackendDevicesInfo as jest.Mock).mockResolvedValue(combinedDevices);
+      runInAction(() => {
+        modelStore.contextInitParams.devices = ['CPU'];
+        modelStore.contextInitParams.flash_attn_type = 'off';
+        // Other tests in this file reassign modelStore.models, so use a
+        // dedicated model instead of relying on a fixture id being present.
+        modelStore.models = [
+          createModel({
+            id: 'phase4-test-model',
+            name: 'Phase 4 test model',
+            isDownloaded: true,
+            filename: 'phase4-test-model-Q4_0.gguf',
+          }),
+        ];
+      });
+    });
+
+    afterEach(() => {
+      Platform.OS = originalOS;
+      runInAction(() => {
+        modelStore.contextInitParams = originalSettings;
+        modelStore.models = originalModels;
+        modelStore.context = undefined;
+        modelStore.activeModelId = undefined;
+      });
+      (getBackendDevicesInfo as jest.Mock).mockReset().mockResolvedValue([]);
+      // Drop any once-implementations a test left behind so the next
+      // test starts from the mock defaults.
+      (modelStore.reinitializeContext as jest.Mock)
+        .mockReset()
+        .mockResolvedValue(null);
+      (modelStore.initContext as jest.Mock)
+        .mockReset()
+        .mockResolvedValue(Promise.resolve());
+    });
+
+    const setLoadedModel = () => {
+      modelStore.setActiveModel('phase4-test-model');
+      runInAction(() => {
+        modelStore.context = {} as LlamaContext;
+      });
+    };
+
+    const renderSettings = async () => {
+      const rendered = await render(<SettingsScreen />, {
+        withSafeArea: true,
+        withNavigation: true,
+      });
+      // Wait for the device options to load from the mocked native list.
+      await waitFor(() => {
+        expect(rendered.getByTestId('device-option-vulkan')).toBeTruthy();
+      });
+      return rendered;
+    };
+
+    it('reloads the loaded model on the new backend when a tab is tapped', async () => {
+      setLoadedModel();
+      const {getByTestId} = await renderSettings();
+      await act(async () => {
+        await fireEvent.press(getByTestId('device-option-vulkan'));
+      });
+      expect(modelStore.setDevices).toHaveBeenCalledWith(['Vulkan0']);
+      expect(modelStore.reinitializeContext).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reload when no model is loaded', async () => {
+      const {getByTestId} = await renderSettings();
+      await act(async () => {
+        await fireEvent.press(getByTestId('device-option-vulkan'));
+      });
+      expect(modelStore.setDevices).toHaveBeenCalledWith(['Vulkan0']);
+      expect(modelStore.reinitializeContext).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when the active backend is tapped again', async () => {
+      const {getByTestId} = await renderSettings();
+      await act(async () => {
+        await fireEvent.press(getByTestId('device-option-cpu'));
+      });
+      expect(modelStore.setDevices).not.toHaveBeenCalled();
+      expect(modelStore.reinitializeContext).not.toHaveBeenCalled();
+    });
+
+    it('restores the previous backend when the reload fails', async () => {
+      setLoadedModel();
+      (modelStore.reinitializeContext as jest.Mock).mockRejectedValueOnce(
+        new Error('load failed'),
+      );
+      const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        const {getByTestId} = await renderSettings();
+        await act(async () => {
+          await fireEvent.press(getByTestId('device-option-vulkan'));
+        });
+        await waitFor(() => {
+          expect(alertSpy).toHaveBeenCalledWith(
+            'Could not switch backend',
+            expect.stringContaining('reloaded on the previous backend'),
+            [{text: 'OK'}],
+          );
+        });
+        expect(modelStore.setDevices).toHaveBeenCalledWith(['CPU']);
+        expect(modelStore.reinitializeContext).toHaveBeenCalledTimes(1);
+        expect(modelStore.initContext).toHaveBeenCalledTimes(1);
+      } finally {
+        alertSpy.mockRestore();
+      }
+    });
+
+    it('shows a reload-manually error when the fallback reload also fails', async () => {
+      setLoadedModel();
+      // The failed reload released the context (as the real store does),
+      // so the fallback has nothing loaded to fall back to.
+      (modelStore.reinitializeContext as jest.Mock).mockImplementationOnce(
+        async () => {
+          runInAction(() => {
+            modelStore.context = undefined;
+          });
+          throw new Error('load failed');
+        },
+      );
+      (modelStore.initContext as jest.Mock).mockRejectedValueOnce(
+        new Error('fallback failed'),
+      );
+      const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        const {getByTestId} = await renderSettings();
+        await act(async () => {
+          await fireEvent.press(getByTestId('device-option-vulkan'));
+        });
+        await waitFor(() => {
+          expect(alertSpy).toHaveBeenCalledWith(
+            'Could not switch backend',
+            expect.stringContaining('reload the model manually'),
+            [{text: 'OK'}],
+          );
+        });
+      } finally {
+        alertSpy.mockRestore();
+      }
+    });
+
+    it('shows no restart marker on any device option', async () => {
+      const {queryByText} = await renderSettings();
+      expect(queryByText(/↻/)).toBeNull();
+    });
+
+    it('warns before switching a non-Q4_0/Q6_K model to OpenCL', async () => {
+      setLoadedModel();
+      const model = modelStore.models.find(m => m.id === 'phase4-test-model');
+      if (!model) {
+        throw new Error('Phase 4 test model is missing');
+      }
+      const origFilename = model.filename;
+      runInAction(() => {
+        model.filename = 'test-model-Q4_K_M.gguf';
+      });
+      const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        const {getByTestId} = await renderSettings();
+        await act(async () => {
+          await fireEvent.press(getByTestId('device-option-gpu'));
+        });
+        expect(alertSpy).toHaveBeenCalledWith(
+          'OpenCL quantization',
+          expect.stringContaining('Q4_K_M'),
+          expect.any(Array),
+        );
+        // The switch is blocked until the user confirms.
+        expect(modelStore.setDevices).not.toHaveBeenCalled();
+        expect(modelStore.reinitializeContext).not.toHaveBeenCalled();
+        // Confirming proceeds with the switch.
+        const buttons = alertSpy.mock.calls[0][2] as Array<{
+          text: string;
+          onPress?: () => void;
+        }>;
+        const switchAnyway = buttons.find(b => b.text === 'Switch anyway');
+        await act(async () => {
+          switchAnyway?.onPress?.();
+        });
+        expect(modelStore.setDevices).toHaveBeenCalledWith(['Adreno (TM) 660']);
+        expect(modelStore.reinitializeContext).toHaveBeenCalledTimes(1);
+      } finally {
+        runInAction(() => {
+          model.filename = origFilename;
+        });
+        alertSpy.mockRestore();
+      }
     });
   });
 });

@@ -56,6 +56,7 @@ import {useTheme} from '../../hooks';
 import {createStyles} from './styles';
 import {CacheTypeMenuRow} from './CacheTypeMenuRow';
 import {AutoCompactionRow} from './AutoCompactionRow';
+import {OpenClDriverRow} from './OpenClDriverRow';
 import {TurnipDriverRow} from './TurnipDriverRow';
 import {MaxToolTurnsRow} from './MaxToolTurnsRow';
 import {VoiceRow} from './VoiceRow';
@@ -94,11 +95,9 @@ import {checkGpuSupport} from '../../utils/deviceCapabilities';
 import {exportLegacyChatSessions} from '../../utils/exportUtils';
 import {
   getDeviceOptions,
-  getPendingDeviceId,
-  setPendingDeviceId,
+  validateModelQuantizationForDevice,
   DeviceOption,
 } from '../../utils/deviceSelection';
-import {setTurnipEnabled} from '../../utils/turnipDriver';
 import {
   inferBackendType,
   getAllowedCacheTypeKOptions,
@@ -133,6 +132,21 @@ const applyDeviceOption = (option: DeviceOption) => {
     modelStore.setFlashAttnType(option.default_flash_attn_type);
   }
   // Otherwise, keep the user's current flash attention preference
+};
+
+// True when two device selections point at the same backend (same device
+// names, in order). Used to skip a no-op tap on the already-active tab.
+// Compare the device names, not the derived tab id: a saved wildcard
+// (e.g. 'HTP*') maps to the Hexagon tab but still needs to be resolved
+// to the discovered device name when the tab is tapped.
+const devicesEqual = (a?: string[], b?: string[]): boolean => {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b || a.length !== b.length) {
+    return false;
+  }
+  return a.every((device, i) => device === b[i]);
 };
 
 export const SettingsScreen: React.FC = observer(() => {
@@ -184,20 +198,6 @@ export const SettingsScreen: React.FC = observer(() => {
       try {
         const options = await getDeviceOptions();
         setDeviceOptions(options);
-        // One-tap backend switch, applied after the restart: if the user
-        // tapped a backend in the other library, the Turnip switch was
-        // flipped and the pending device was recorded. Now that the other
-        // library has loaded, the option exists — apply it. If it doesn't
-        // exist (the other library failed to load), drop the pending switch
-        // and leave the device as it was.
-        const pendingId = await getPendingDeviceId();
-        if (pendingId) {
-          const pendingOption = options.find(o => o.id === pendingId);
-          if (pendingOption && !pendingOption.requiresRestart) {
-            applyDeviceOption(pendingOption);
-          }
-          await setPendingDeviceId(null);
-        }
       } catch (error) {
         console.warn('Failed to load device options:', error);
       }
@@ -379,38 +379,100 @@ export const SettingsScreen: React.FC = observer(() => {
     return 'gpu';
   };
 
-  const handleDeviceSelect = (option: DeviceOption) => {
-    // One-tap backend switch: this backend lives in the other native
-    // library, so the device can't be applied until the app restarts and
-    // the other library loads. Flip the Turnip driver switch, record the
-    // pending device (applied on the next Settings load), and ask the user
-    // to restart. The device itself is not set yet — setting it now would
-    // point at a backend that isn't loaded and the next model load would fail.
-    if (option.requiresRestart) {
-      const toVulkan = option.id === 'vulkan';
-      setTurnipEnabled(toVulkan)
-        .then(() => setPendingDeviceId(option.id))
-        .then(() => {
-          Alert.alert(
-            'Restart to switch',
-            `Switching to ${option.label} needs an app restart — the driver switch is set, just restart the app and ${option.label} will be selected.`,
-            [{text: 'OK'}],
-          );
-        })
-        .catch(error => {
-          console.warn('Failed to switch backend:', error);
-          Alert.alert(
-            'Could not switch',
-            'The backend switch could not be saved. Try toggling the Vulkan driver switch below and restarting the app manually.',
-            [{text: 'OK'}],
-          );
-        });
+  // Apply a backend option and, when a model is loaded, reload it on the
+  // new backend so the switch takes effect immediately (no app restart).
+  // The params are updated before the reload, so the tab shows the new
+  // backend while the model re-inits in the background (loading state
+  // comes from initContext; the operation lives in the store, so
+  // navigating away mid-reload is safe). On failure the previous params
+  // are restored and the model is reloaded on the previous backend, so
+  // the app is never left with no model loaded and a stale selection.
+  const switchBackend = (option: DeviceOption) => {
+    const prevDevices = modelStore.contextInitParams.devices;
+    const prevFlashAttn = modelStore.contextInitParams.flash_attn_type;
+    const prevCacheK = modelStore.contextInitParams.cache_type_k;
+    const prevCacheV = modelStore.contextInitParams.cache_type_v;
+    const model = modelStore.activeModel;
+
+    applyDeviceOption(option);
+
+    // No model loaded: params updated, the new backend takes effect at
+    // the next load.
+    if (!model || !modelStore.context) {
       return;
     }
 
-    // Same library: clear any pending switch and apply immediately.
-    setPendingDeviceId(null).catch(() => {});
-    applyDeviceOption(option);
+    modelStore.reinitializeContext().catch(async error => {
+      console.warn('Backend switch reload failed:', error);
+      // Restore the previous backend (flash attention first: setting it
+      // to 'off' resets the cache types to F16, so the cache types are
+      // restored after it).
+      modelStore.setDevices(prevDevices);
+      if (prevFlashAttn !== undefined) {
+        modelStore.setFlashAttnType(prevFlashAttn);
+      }
+      if (prevCacheK !== undefined) {
+        // CacheType's values are these same strings; the cast bridges
+        // the string-union param type and the enum setter type.
+        modelStore.setCacheTypeK(prevCacheK as CacheType);
+      }
+      if (prevCacheV !== undefined) {
+        modelStore.setCacheTypeV(prevCacheV as CacheType);
+      }
+      try {
+        // Reload on the previous backend. initContext directly, not
+        // reinitializeContext: the failed reload released the context, so
+        // reinitializeContext would return null without loading anything.
+        // If the context was never released (e.g. the reload was rejected
+        // while a benchmark is active), initContext is a no-op returning
+        // the loaded context.
+        await modelStore.initContext(model);
+        Alert.alert(
+          'Could not switch backend',
+          `Switching to ${option.label} failed, so the model was reloaded on the previous backend.`,
+          [{text: 'OK'}],
+        );
+      } catch (retryError) {
+        console.warn('Backend switch fallback reload failed:', retryError);
+        Alert.alert(
+          'Could not switch backend',
+          modelStore.context
+            ? `Switching to ${option.label} failed. The model is still loaded on the previous backend.`
+            : `Switching to ${option.label} failed and the model could not be reloaded. Please reload the model manually.`,
+          [{text: 'OK'}],
+        );
+      }
+    });
+  };
+
+  const handleDeviceSelect = (option: DeviceOption) => {
+    // Already on this backend (same devices) — nothing to do.
+    if (devicesEqual(modelStore.contextInitParams.devices, option.devices)) {
+      return;
+    }
+
+    // OpenCL quantization guard: OpenCL only supports Q4_0/Q6_K, so a
+    // model with another quantization would silently fall back to CPU and
+    // run very slowly. Warn first; the user can still switch anyway.
+    const activeModel = modelStore.activeModel;
+    if (option.id === 'gpu' && activeModel?.filename) {
+      const validation = validateModelQuantizationForDevice(
+        activeModel.filename,
+        option,
+      );
+      if (!validation.valid) {
+        const message = [validation.warning, validation.recommendation]
+          .filter(Boolean)
+          .join('\n\n');
+        Alert.alert('OpenCL quantization', message, [
+          {text: 'Cancel', style: 'cancel'},
+          {text: 'Switch anyway', onPress: () => switchBackend(option)},
+        ]);
+        return;
+      }
+    }
+
+    switchBackend(option);
   };
 
   const activeSearchProvider = searchProviderStore.providers.find(
@@ -458,9 +520,7 @@ export const SettingsScreen: React.FC = observer(() => {
                       density="medium"
                       buttons={deviceOptions.map(option => ({
                         value: option.id,
-                        label: option.requiresRestart
-                          ? `${option.label} ↻`
-                          : option.label,
+                        label: option.label,
                         labelStyle: {
                           fontSize: 10,
                         },
@@ -468,12 +528,6 @@ export const SettingsScreen: React.FC = observer(() => {
                       }))}
                       style={styles.segmentedButtons}
                     />
-                    {deviceOptions.some(o => o.requiresRestart) && (
-                      <Text variant="labelSmall" style={styles.textDescription}>
-                        A ↻ option lives in the other driver build — tapping it
-                        sets the driver switch and restarts the app to switch.
-                      </Text>
-                    )}
 
                     {/* GPU Layers Slider */}
                     <InputSlider
@@ -507,6 +561,9 @@ export const SettingsScreen: React.FC = observer(() => {
 
                 {/* Custom Vulkan (Turnip) driver, Android only */}
                 {Platform.OS === 'android' && <TurnipDriverRow />}
+
+                {/* Bundled OpenCL driver and kernel warm-up, Android only */}
+                {Platform.OS === 'android' && <OpenClDriverRow />}
 
                 {/* OpenCL quantization note for Android */}
                 {Platform.OS === 'android' &&

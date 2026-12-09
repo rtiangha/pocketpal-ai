@@ -1,6 +1,5 @@
 import {Platform} from 'react-native';
 import {getBackendDevicesInfo} from 'llama.rn';
-import NativeHardwareInfo from '../../specs/NativeHardwareInfo';
 
 import {
   getDeviceOptions,
@@ -182,10 +181,8 @@ describe('Vulkan (Turnip) device selection', () => {
   });
 });
 
-describe('One-tap backend switch', () => {
+describe('Backend options (no restart)', () => {
   const originalOS = Platform.OS;
-  const gpuInfo = NativeHardwareInfo.getGPUInfo as jest.Mock;
-  const chipsetFn = NativeHardwareInfo.getChipset as jest.Mock | undefined;
 
   beforeEach(() => {
     Platform.OS = 'android';
@@ -194,18 +191,6 @@ describe('One-tap backend switch', () => {
 
   afterEach(() => {
     Platform.OS = originalOS;
-    // Restore the global hardware mocks so other suites are unaffected.
-    gpuInfo.mockResolvedValue({
-      renderer: 'Mock GPU',
-      vendor: 'Mock Vendor',
-      version: 'Mock Version',
-      hasAdreno: false,
-      hasMali: false,
-      hasPowerVR: false,
-      supportsOpenCL: false,
-      gpuType: 'Mock GPU',
-    });
-    chipsetFn?.mockResolvedValue('Mock Chipset');
   });
 
   const openclDevice = (deviceName: string) => ({
@@ -222,59 +207,53 @@ describe('One-tap backend switch', () => {
     maxMemorySize: 0,
   });
 
-  it('synthesizes OpenCL + Hexagon as restart options when Vulkan is loaded', async () => {
-    gpuInfo.mockResolvedValue({
-      renderer: 'Adreno (TM) 660',
-      vendor: 'Qualcomm',
-      version: 'Mock Version',
-      hasAdreno: true,
-      hasMali: false,
-      hasPowerVR: false,
-      supportsOpenCL: true,
-      gpuType: 'Adreno',
-    });
-    chipsetFn?.mockResolvedValue('SM8350');
-    discover.mockResolvedValue([vulkanDevice('Vulkan0')]);
+  it('offers all four backends when the combined library reports them', async () => {
+    // Adreno first: the old single-GPU lookup would have hidden the
+    // Vulkan device behind a synthesized placeholder.
+    discover.mockResolvedValue([
+      openclDevice('Adreno (TM) 660'),
+      vulkanDevice('Vulkan0'),
+      device('HTP3'),
+    ]);
 
     const options = await getDeviceOptions();
     expect(options.map(o => o.id)).toEqual(['cpu', 'gpu', 'vulkan', 'hexagon']);
+    expect(options.every(o => !('requiresRestart' in o))).toBe(true);
     const opencl = options.find(o => o.id === 'gpu');
-    expect(opencl?.requiresRestart).toBe(true);
-    expect(opencl?.label).toBe('GPU (OpenCL)');
+    expect(opencl?.devices).toEqual(['Adreno (TM) 660']);
     const vulkan = options.find(o => o.id === 'vulkan');
-    expect(vulkan?.requiresRestart).toBeUndefined();
     expect(vulkan?.devices).toEqual(['Vulkan0']);
     const hexagon = options.find(o => o.id === 'hexagon');
-    expect(hexagon?.requiresRestart).toBe(true);
+    expect(hexagon?.devices).toEqual(['HTP3']);
   });
 
-  it('synthesizes Vulkan as a restart option when the standard library is loaded', async () => {
-    gpuInfo.mockResolvedValue({
-      renderer: 'Adreno (TM) 660',
-      vendor: 'Qualcomm',
-      version: 'Mock Version',
-      hasAdreno: true,
-      hasMali: false,
-      hasPowerVR: false,
-      supportsOpenCL: true,
-      gpuType: 'Adreno',
-    });
+  it('offers only the reported backends when Vulkan is loaded', async () => {
+    discover.mockResolvedValue([vulkanDevice('Vulkan0')]);
+
+    const options = await getDeviceOptions();
+    expect(options.map(o => o.id)).toEqual(['cpu', 'vulkan']);
+    expect(options.every(o => !('requiresRestart' in o))).toBe(true);
+    const vulkan = options.find(o => o.id === 'vulkan');
+    expect(vulkan?.devices).toEqual(['Vulkan0']);
+  });
+
+  it('offers only the reported backends when the standard library is loaded', async () => {
     discover.mockResolvedValue([openclDevice('Adreno (TM) 660')]);
 
     const options = await getDeviceOptions();
-    expect(options.map(o => o.id)).toEqual(['cpu', 'gpu', 'vulkan']);
-    const vulkan = options.find(o => o.id === 'vulkan');
-    expect(vulkan?.requiresRestart).toBe(true);
-    expect(vulkan?.label).toBe('GPU (Vulkan)');
+    expect(options.map(o => o.id)).toEqual(['cpu', 'gpu']);
+    expect(options.every(o => !('requiresRestart' in o))).toBe(true);
     const opencl = options.find(o => o.id === 'gpu');
-    expect(opencl?.requiresRestart).toBeUndefined();
     expect(opencl?.devices).toEqual(['Adreno (TM) 660']);
   });
 
-  it('does not synthesize the other library when there is no Adreno GPU', async () => {
-    // Global mock already has hasAdreno: false.
-    discover.mockResolvedValue([vulkanDevice('Vulkan0')]);
+  it('does not offer Hexagon when no HTP device is reported', async () => {
+    discover.mockResolvedValue([
+      openclDevice('Adreno (TM) 660'),
+      vulkanDevice('Vulkan0'),
+    ]);
+
     const options = await getDeviceOptions();
-    expect(options.map(o => o.id)).toEqual(['cpu', 'vulkan']);
+    expect(options.map(o => o.id)).toEqual(['cpu', 'gpu', 'vulkan']);
   });
 });

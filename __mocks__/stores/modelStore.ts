@@ -68,6 +68,7 @@ class MockModelStore {
   setNGPULayers: jest.Mock;
   resetModels: jest.Mock;
   initContext: jest.Mock;
+  reinitializeContext: jest.Mock;
   selectModel: jest.Mock;
   setRemoteModel: jest.Mock;
   lastUsedModelId: any;
@@ -134,6 +135,7 @@ class MockModelStore {
       setNGPULayers: false,
       resetModels: false,
       initContext: false,
+      reinitializeContext: false,
       selectModel: false,
       setRemoteModel: false,
       reprobeRemoteCapsAfterCompletion: false,
@@ -205,6 +207,7 @@ class MockModelStore {
     this.setNGPULayers = jest.fn();
     this.resetModels = jest.fn();
     this.initContext = jest.fn().mockResolvedValue(Promise.resolve());
+    this.reinitializeContext = jest.fn().mockResolvedValue(null);
     this.selectModel = jest.fn().mockResolvedValue(Promise.resolve());
     this.setRemoteModel = jest.fn().mockResolvedValue(Promise.resolve());
     this.reprobeRemoteCapsAfterCompletion = jest.fn();
