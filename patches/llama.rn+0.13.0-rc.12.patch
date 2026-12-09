@@ -7665,6 +7665,108 @@ index 28d0611..297a560 100644
      }
  
      c->src[i] = src_addr;
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-kernels-tiled.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-kernels-tiled.h
+index 37c5296..ad1bf6d 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-kernels-tiled.h
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-kernels-tiled.h
+@@ -1163,6 +1163,26 @@ void convert_bf16_weight_to_fp16_tiles_task(
+ 
+ // --- End tiled dequantizers ---
+ 
++// --- v120 in-kernel V-projection probe ---
++// Flags are defined in matmul-ops.c (this header is included only
++// there, so there is a single instance). armed is set by
++// hmx_mm_op_matmul when the matmul matches the layer-0 V projection
++// shape (Q8_0, n=256, k=1152, m>=8); done is set by the kernel after
++// it fires once. The probe lives in the long path of
++// core_dot_chunk_fp16 below.
++extern uint32_t g_v120_vproj_armed;
++extern uint32_t g_v120_vproj_done;
++
++// v120: scale a float for FARF printing (FARF has no %f precedent in
++// this file): micro = x * 1e6 as signed. NaN prints as a sentinel so
++// it cannot be mistaken for zero. Same pattern as the v115 helpers
++// in matmul-ops.c, duplicated here because this header is included
++// before those helpers are defined.
++static inline long long v120_micro(float x) {
++    if (x != x) return 0x7FFFFFFFFFFFFFFFLL;
++    return (long long) ((double) x * 1000000.0);
++}
++
+ // dot-chunk functions require external HMX lock
+ 
+ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *restrict activation,
+@@ -1222,12 +1242,47 @@ static void core_dot_chunk_fp16(__fp16 *restrict output, const __fp16 *restrict
+             const uint32_t n_loops = n_dot_tiles / 32;
+             const uint32_t rem = n_dot_tiles % 32;
+ 
++            /* v120: in-kernel V-projection probe. Fires once per load,
++             * first tile (r=0, c=0) only. The check short-circuits on
++             * r/c first so the hot loop pays only a compare per tile.
++             * The arrays are written under the same condition they are
++             * read under, so no zeroing overhead when not probing. */
++            const int v120_is_probe = (r == 0 && c == 0 && g_v120_vproj_armed && !g_v120_vproj_done);
++            float v120_acc32[4];
++            float v120_act[4];
++            float v120_wgt[4];
++
+             for (uint32_t l = 0; l < n_loops; ++l) {
+                 asm volatile(HMX_LOAD_MPY_DEEP_F16("%1", "%2", "%0") : : "r"(65535), "r"(row_tiles), "r"(col_tiles));
+                 row_tiles += 32 * HTP_MM_HMX_TILE_N_ELMS;
+                 col_tiles += 32 * HTP_MM_HMX_TILE_N_ELMS;
+             }
+ 
++            if (v120_is_probe) {
++                /* v120: store the partial accumulator (k=0..n_loops*32-1)
++                 * to out_tile and read it back. The store does NOT clear
++                 * the accumulator (only mxclracc does), so the rem :deep
++                 * below continues accumulating into it; the final store
++                 * then overwrites out_tile with the final value. The
++                 * fence enforces store->load ordering for the scalar
++                 * reads. row_base[0..3] = activation (m=0, k=0..3);
++                 * col_base[0..3] = weight tile (k=0, n=0..3). */
++                asm volatile(HMX_STORE_AFTER_F16("%0", "%1") : : "r"(out_tile), "r"(0) : "memory");
++                __sync_synchronize();
++                v120_acc32[0] = (float) out_tile[0];
++                v120_acc32[1] = (float) out_tile[1];
++                v120_acc32[2] = (float) out_tile[2];
++                v120_acc32[3] = (float) out_tile[3];
++                v120_act[0] = (float) row_base[0];
++                v120_act[1] = (float) row_base[1];
++                v120_act[2] = (float) row_base[2];
++                v120_act[3] = (float) row_base[3];
++                v120_wgt[0] = (float) col_base[0];
++                v120_wgt[1] = (float) col_base[1];
++                v120_wgt[2] = (float) col_base[2];
++                v120_wgt[3] = (float) col_base[3];
++            }
++
+             if (rem > 0) {
+                 const uint32_t range = 2048u * rem - 1;
+                 asm volatile(HMX_LOAD_MPY_DEEP_F16("%1", "%2", "%0") : : "r"(range), "r"(row_tiles), "r"(col_tiles));
+@@ -1235,6 +1290,22 @@ static void core_dot_chunk_fp16(__fp16 *restrict output, const __fp16 *restrict
+ 
+             asm volatile(HMX_STORE_AFTER_F16("%0", "%1") : : "r"(out_tile), "r"(0) : "memory");
+ 
++            if (v120_is_probe) {
++                __sync_synchronize();
++                float v120_acc36[4];
++                v120_acc36[0] = (float) out_tile[0];
++                v120_acc36[1] = (float) out_tile[1];
++                v120_acc36[2] = (float) out_tile[2];
++                v120_acc36[3] = (float) out_tile[3];
++                g_v120_vproj_done = 1;
++                FARF(ALWAYS, "vproj-acc: n_dot_tiles=%u acc32_micro=%lld,%lld,%lld,%lld acc36_micro=%lld,%lld,%lld,%lld act_micro=%lld,%lld,%lld,%lld wgt_micro=%lld,%lld,%lld,%lld\n",
++                     n_dot_tiles,
++                     v120_micro(v120_acc32[0]), v120_micro(v120_acc32[1]), v120_micro(v120_acc32[2]), v120_micro(v120_acc32[3]),
++                     v120_micro(v120_acc36[0]), v120_micro(v120_acc36[1]), v120_micro(v120_acc36[2]), v120_micro(v120_acc36[3]),
++                     v120_micro(v120_act[0]), v120_micro(v120_act[1]), v120_micro(v120_act[2]), v120_micro(v120_act[3]),
++                     v120_micro(v120_wgt[0]), v120_micro(v120_wgt[1]), v120_micro(v120_wgt[2]), v120_micro(v120_wgt[3]));
++            }
++
+             col_base += dot_stride;
+             out_tile += HTP_MM_HMX_TILE_N_ELMS;
+         }
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 index e87a30d..0576cb7 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
@@ -9033,7 +9135,7 @@ index 712e898..a7288c6 100644
  
      octx->src0_spad.src = NULL;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-index ea05937..ebf95a5 100644
+index ea05937..d4f7bc6 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
 @@ -259,9 +259,6 @@ static inline void hvx_mm_iq2xxs_lut_init(uint8_t * restrict base, const struct
@@ -9062,7 +9164,7 @@ index ea05937..ebf95a5 100644
      if (src0_start_row >= src0_end_row) {
          return;
      }
-@@ -1162,6 +1157,297 @@ static void hvx_mv_2d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+@@ -1162,6 +1157,306 @@ static void hvx_mv_2d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
      }
  }
  
@@ -9116,6 +9218,15 @@ index ea05937..ebf95a5 100644
 + * also gates on ith == 0, and the hmx site runs once per op. */
 +static bool s_v115_qkt_entry_hvx_flat_logged = false;
 +static bool s_v115_qkt_entry_hmx_logged = false;
++
++/* v120: in-kernel V-projection probe flags. Declared extern in
++ * hmx-mm-kernels-tiled.h (which is included only by this file, so
++ * there is a single instance); set by hmx_mm_op_matmul when the
++ * matmul matches the layer-0 V projection shape, read by
++ * core_dot_chunk_fp16 (long path). armed = the shape matched;
++ * done = the probe already fired once this load. */
++uint32_t g_v120_vproj_armed = 0;
++uint32_t g_v120_vproj_done = 0;
 +
 +/* v110: rows sampled by the row-extent probe (see the probe site in
 + * hvx_mm_4d_flat). Dense at the tail (253-255) where v105 showed the
@@ -9360,7 +9471,7 @@ index ea05937..ebf95a5 100644
  static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned int ith, void * data) {
      htp_matmul_preamble;
  
-@@ -1188,11 +1474,56 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+@@ -1188,11 +1483,56 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
      uint8_t * restrict vtcm_src0_ptr = mmctx->vtcm_src0 + mmctx->vtcm_src0_size_per_hvx * ith;
      uint8_t * restrict act_data      = mmctx->vtcm_act;
  
@@ -9418,7 +9529,7 @@ index ea05937..ebf95a5 100644
      const uint32_t total_batches = ne12 * ne13;
      const uint32_t b_start = fastdiv(cur_m_start, &kparams->div_ne1);
      uint32_t b_end = fastdiv(cur_m_start + cur_m_rows + ne11 - 1, &kparams->div_ne1);
-@@ -1219,6 +1550,238 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
+@@ -1219,6 +1559,238 @@ static void hvx_mm_4d_flat(const htp_thread_t * th, unsigned int nth, unsigned i
  
          const dma_addr_t src0_row = src0->data + ((size_t) i02 * nb02 + (size_t) i03 * nb03);
  
@@ -9657,7 +9768,7 @@ index ea05937..ebf95a5 100644
          for (uint32_t ir0 = src0_start_row; ir0 < src0_end_row_x2; ir0 += 2) {
              const int is0 = (ir0 - src0_start_row);
              if (is0 >= (int)n_prefetch) {
-@@ -1321,7 +1884,6 @@ static void hvx_mm_id_tiled(const htp_thread_t * th, unsigned int nth, unsigned
+@@ -1321,7 +1893,6 @@ static void hvx_mm_id_tiled(const htp_thread_t * th, unsigned int nth, unsigned
      const uint32_t src0_start_row  = mmctx->src0_row_start + src0_nrows_per_hvx * ith;
      const uint32_t src0_end_row    = MIN(src0_start_row + src0_nrows_per_hvx, mmctx->src0_row_end);
  
@@ -9665,7 +9776,7 @@ index ea05937..ebf95a5 100644
      if (src0_start_row >= src0_end_row) {
          return;
      }
-@@ -1408,7 +1970,6 @@ static void hvx_mv_id_tiled(const htp_thread_t * th, unsigned int nth, unsigned
+@@ -1408,7 +1979,6 @@ static void hvx_mv_id_tiled(const htp_thread_t * th, unsigned int nth, unsigned
      const uint32_t src0_start_row  = mmctx->src0_row_start + src0_nrows_per_hvx * ith;
      const uint32_t src0_end_row    = MIN(src0_start_row + src0_nrows_per_hvx, mmctx->src0_row_end);
  
@@ -9673,7 +9784,7 @@ index ea05937..ebf95a5 100644
      if (src0_start_row >= src0_end_row) {
          return;
      }
-@@ -1485,7 +2046,6 @@ static void hvx_mv_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
+@@ -1485,7 +2055,6 @@ static void hvx_mv_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
      const struct htp_tensor * restrict act  = octx->src[n_weights];
      const struct htp_tensor * restrict ids  = octx->src[n_weights + 1];
  
@@ -9681,7 +9792,7 @@ index ea05937..ebf95a5 100644
      struct htp_thread_trace * tr = th->trace;
  
      const uint32_t n_prefetch = kparams->n_prefetch;
-@@ -1574,7 +2134,6 @@ static void hvx_mm_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
+@@ -1574,7 +2143,6 @@ static void hvx_mm_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
      const struct htp_tensor * restrict act  = octx->src[n_weights];
      const struct htp_tensor * restrict ids  = octx->src[n_weights + 1];
  
@@ -9689,7 +9800,7 @@ index ea05937..ebf95a5 100644
      struct htp_thread_trace * tr = th->trace;
  
      const uint32_t n_prefetch = kparams->n_prefetch;
-@@ -3703,6 +4262,36 @@ static int hmx_mm_op_matmul(struct htp_ops_context * octx, const struct htp_mm_k
+@@ -3703,6 +4271,50 @@ static int hmx_mm_op_matmul(struct htp_ops_context * octx, const struct htp_mm_k
          return HTP_STATUS_OK;
      }
  
@@ -9721,6 +9832,20 @@ index ea05937..ebf95a5 100644
 +             v115_milli(q_sum_s), v115_micro(q_first_s),
 +             v115_milli(q_sum_d), v115_micro(q_first_d),
 +             (unsigned long long) (uintptr_t) src1->data);
++    }
++
++    /* v120: arm the in-kernel V-projection probe. Gate is shape-based
++     * (HTP tensors carry no name): Q8_0 weight (the V projection;
++     * Q/K are Q5_0), n=256, k=1152 (Gemma V projection shape),
++     * m>=8 (prefill chunk m=17, not 2-token warmup or 1-token
++     * decode), once per load. The first firing is layer 0's V
++     * projection (layers run in order; ops are sequential). The
++     * kernel itself fires only on the long path (n_dot_tiles > 32),
++     * first tile (r=0, c=0). Qwen's V (n=128, k=896) does not match,
++     * so the probe does not fire there (regression only). */
++    if (src0->type == HTP_TYPE_Q8_0 && n == 256 && k == 1152 && m_rows >= 8
++            && !g_v120_vproj_done) {
++        g_v120_vproj_armed = 1;
 +    }
 +
      dma_addr_t src2_addr = 0;
