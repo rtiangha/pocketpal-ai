@@ -424,7 +424,7 @@ index 0000000..6315268
 +    message(STATUS "rnllama Vulkan backend enabled for ${target_name}")
 +endfunction()
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-index da47b6c..98ee501 100644
+index da47b6c..51f030a 100644
 --- a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 +++ b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 @@ -24,6 +24,7 @@ public class RNLlama {
@@ -684,7 +684,7 @@ index da47b6c..98ee501 100644
    public static synchronized boolean loadNative(ReactApplicationContext context) {
      if (libsLoaded) return true;
  
-@@ -193,18 +411,60 @@ public class RNLlama {
+@@ -193,18 +411,64 @@ public class RNLlama {
  
      boolean hasAdreno = hasAdrenoGpuHint();
      boolean hasHexagon = isHexagonSupported();
@@ -710,7 +710,11 @@ index da47b6c..98ee501 100644
 +          }
 +        }
 +
-+        if (useTurnipVulkan && hasDotProd && hasAdreno) {
++        // v122: added the !jniLoaded guard (was missing): without it the
++        // Vulkan JNI loaded even after the combined JNI above succeeded,
++        // and loadedLib wrongly reported the Vulkan variant (Dec 9 log:
++        // both JNI libs loaded 5 ms apart).
++        if (!jniLoaded && useTurnipVulkan && hasDotProd && hasAdreno) {
 +          if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_vulkan")) {
 +            jniLoaded = true;
 +            loadedLib = "rnllama_jni_v8_2_dotprod_vulkan";
@@ -746,7 +750,7 @@ index da47b6c..98ee501 100644
          if (!jniLoaded && hasDotProd && hasI8mm) {
            if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm")) {
              jniLoaded = true;
-@@ -258,6 +518,9 @@ public class RNLlama {
+@@ -258,6 +522,9 @@ public class RNLlama {
        }
  
        System.loadLibrary("rnllama");
@@ -756,7 +760,7 @@ index da47b6c..98ee501 100644
        nativeSetLoadedLibrary(loadedLib);
        libsLoaded = true;
        return true;
-@@ -305,7 +568,8 @@ public class RNLlama {
+@@ -305,7 +572,8 @@ public class RNLlama {
      try {
        System.loadLibrary(libraryName);
        return true;
@@ -2456,7 +2460,7 @@ index 2234853..f3205fe 100644
      void startGenerationTiming();
      void updateGenerationTiming();
 diff --git a/node_modules/llama.rn/cpp/rn-llama.cpp b/node_modules/llama.rn/cpp/rn-llama.cpp
-index 24b402e..cc54167 100644
+index 24b402e..2ce5d21 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.cpp
 +++ b/node_modules/llama.rn/cpp/rn-llama.cpp
 @@ -15,6 +15,7 @@
@@ -2467,7 +2471,7 @@ index 24b402e..cc54167 100644
  #if !defined(_MSC_VER)
  #include <cxxabi.h>
  #endif
-@@ -79,6 +80,465 @@ bool has_speculative_type(const common_params_speculative &speculative, common_s
+@@ -79,6 +80,487 @@ bool has_speculative_type(const common_params_speculative &speculative, common_s
      return std::find(speculative.types.begin(), speculative.types.end(), type) != speculative.types.end();
  }
  
@@ -2596,6 +2600,28 @@ index 24b402e..cc54167 100644
 +        attn_log("%s n/a (null)\n", label);
 +        ++g_state.n_dumped;
 +        return;
++    }
++    // v122: skip tensors whose buffer base is not a real host pointer.
++    // OpenCL/Vulkan tensors carry a FAKE t->data: their get_base returns a
++    // small alignment/offset value (0x80 / 0x1000), not a host address, so
++    // reading t->data on the host faults (Dec 9 SIGSEGV 0x500080 on OpenCL).
++    // NOTE: ggml_backend_buffer_is_host is NOT the right test here — the
++    // Hexagon device buffer type reports is_host=false even though its base
++    // is a real host-mapped rpcmem pointer, so that test would wrongly skip
++    // Hexagon dumps. Test the base address itself instead: a real host
++    // pointer is always >= 1 MiB on 64-bit; the fake bases are <= 0x1000.
++    if (t->buffer == nullptr) {
++        attn_log("%s n/a (no buffer)\n", label);
++        ++g_state.n_dumped;
++        return;
++    }
++    {
++        void * base = ggml_backend_buffer_get_base(t->buffer);
++        if (base == nullptr || reinterpret_cast<uintptr_t>(base) < 0x100000) {
++            attn_log("%s n/a (device)\n", label);
++            ++g_state.n_dumped;
++            return;
++        }
 +    }
 +    if (n_samples < 0) n_samples = 0;
 +    if (n_samples > 16) n_samples = 16;
@@ -2933,7 +2959,7 @@ index 24b402e..cc54167 100644
  } // namespace
  
  size_t backend_dev_count() {
-@@ -170,6 +630,28 @@ void install_ggml_abort_handler() {
+@@ -170,6 +652,28 @@ void install_ggml_abort_handler() {
      ggml_set_abort_callback(ggml_abort_log_callback);
  }
  
@@ -2962,7 +2988,7 @@ index 24b402e..cc54167 100644
  static const std::vector<ggml_type> kv_cache_types = {
      GGML_TYPE_F32,
      GGML_TYPE_F16,
-@@ -561,6 +1043,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
+@@ -561,6 +1065,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
  }
  
  llama_rn_context::~llama_rn_context() {
@@ -2976,7 +3002,7 @@ index 24b402e..cc54167 100644
      // Disable parallel mode first (cleans up slot_manager)
      disableParallelMode();
  
-@@ -582,6 +1071,15 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -582,6 +1093,15 @@ bool llama_rn_context::loadModel(common_params &params_)
      draft_model.reset();
      params = params_;
  
@@ -2992,7 +3018,7 @@ index 24b402e..cc54167 100644
      // common_init_from_params() now creates its threadpools directly, so CPU
      // defaults must be resolved just as the upstream CLI parser resolves them.
      // In particular, n_threads_batch=-1 means "inherit n_threads"; passing -1
-@@ -598,6 +1096,13 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -598,6 +1118,13 @@ bool llama_rn_context::loadModel(common_params &params_)
          LOG_INFO("Using n_parallel: %d (enables up to %d parallel slots)", params.n_parallel, params.n_parallel);
      }
  
@@ -3006,7 +3032,7 @@ index 24b402e..cc54167 100644
      llama_init = common_init_from_params(params);
      model = llama_init != nullptr ? llama_init->model() : nullptr;
      ctx = llama_init != nullptr ? llama_init->context() : nullptr;
-@@ -620,6 +1125,7 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -620,6 +1147,7 @@ bool llama_rn_context::loadModel(common_params &params_)
              if (llama_vocab_is_eog(vocab, t)) eog_tokens.push_back(t);
          }
      }
@@ -3014,7 +3040,7 @@ index 24b402e..cc54167 100644
  
      // Load the draft model for embedded MTP drafts and for classic standalone draft models
      // (draft-simple) alike. Gating this on MTP alone silently disabled speculation for
-@@ -772,7 +1278,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
+@@ -772,7 +1300,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
          cparams.ctx_other = ctx;
      }
  
