@@ -6667,7 +6667,7 @@ index fea5770..ea11eb3 100644
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/arm64"      WINSDK_BIN0_ARM64)
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/x86"        WINSDK_BIN0_X86)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index 7f90c0d..5dbbd9c 100644
+index 7f90c0d..b4a15d5 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 @@ -2386,6 +2386,34 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
@@ -6705,7 +6705,110 @@ index 7f90c0d..5dbbd9c 100644
      GGML_LOG_INFO("ggml-hex: %s power mode: %s\n", this->c_name(), htp_power_mode_to_str(opt_power_mode));
  
      if (opt_profile) {
-@@ -3592,9 +3620,9 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -2509,6 +2537,42 @@ static inline bool ggml_hexagon_op_is_compute(const struct ggml_tensor * node) {
+     return !ggml_op_is_empty(node->op) && !ggml_is_empty(node) && (node->flags & GGML_TENSOR_FLAG_COMPUTE);
+ }
+ 
++// v119: dequantized-value checksum for a weight buffer.
++//
++// Sums |dequantized(x)| over the tensor's elements, row by row, using
++// ggml's own dequantizer for the tensor's type (the same function the
++// CPU backend uses), so the result is directly comparable between the
++// stored weight and the repacked (tiled) weight. Returns the sum; also
++// returns the first dequantized element via first_out. Returns a
++// negative value if the type has no dequantizer.
++static double ggml_hexagon_v119_dequant_abs_sum(
++        const void * data, enum ggml_type type, int64_t ne0, int64_t ne1,
++        float * first_out) {
++    const struct ggml_type_traits * traits = ggml_get_type_traits(type);
++    if (traits == nullptr || traits->to_float == nullptr) {
++        return -1.0;
++    }
++    const size_t row_bytes = ggml_row_size(type, ne0);
++    std::vector<float> row((size_t) ne0);
++    double sum = 0.0;
++    float first = 0.0f;
++    for (int64_t r = 0; r < ne1; r++) {
++        const uint8_t * src = (const uint8_t *) data + (size_t) r * row_bytes;
++        traits->to_float(src, row.data(), ne0);
++        for (int64_t i = 0; i < ne0; i++) {
++            const float v = row[(size_t) i];
++            sum += fabsf(v);
++            if (r == 0 && i == 0) {
++                first = v;
++            }
++        }
++    }
++    if (first_out != nullptr) {
++        *first_out = first;
++    }
++    return sum;
++}
++
+ static void ggml_hexagon_tensor_repack(ggml_tensor * tensor, ggml_hexagon_session * sess) {
+     if (tensor->data == nullptr || ggml_hexagon_tensor_is_tiled(tensor) || !ggml_hexagon_tensor_can_tile(tensor)) {
+         return;
+@@ -2518,6 +2582,59 @@ static void ggml_hexagon_tensor_repack(ggml_tensor * tensor, ggml_hexagon_sessio
+     memcpy(raw.data(), tensor->data, raw.size());
+     htp_repack_tensor_tiled(tensor, raw.data(), raw.size());
+     ggml_hexagon_tensor_set_flags(tensor, HTP_TENSOR_TILED);
++
++    // v119 weight-side probe: compare the layer-0 Q/K/V projection
++    // weights as the DSP matmul sees them (repacked tiled layout)
++    // against the stored weights, over dequantized VALUES. The DSP
++    // repacks weights into a tiled/interleaved layout while the CPU
++    // dequantizes to F32/F16, so a checksum over raw repacked bytes
++    // would not match the CPU side. This probe instead dequantizes
++    // both sides with ggml's own dequantizer for the tensor's type
++    // (the same function the CPU backend uses):
++    //   orig_sum   = sum|x| of dequantized `raw` (the stored weight,
++    //                i.e. the CPU-side reference)
++    //   repack_sum = sum|x| of the repacked tiled data, unpacked back
++    //                with htp_unpack_tensor_tiled and then dequantized
++    //                the same way (i.e. the weight as the DSP sees it)
++    // If orig_sum ~= repack_sum, the repack preserves the weight
++    // values and the bug is in the matmul computation. If they differ
++    // by a large factor, the repack corrupts the values and the bug is
++    // in the dequant/repack. A DSP-side probe was not feasible: the
++    // weight as the kernel sees it is the tiled layout, and comparing
++    // dequantized values on the DSP would require porting the
++    // tile-unpack + dequant to DSP C. The repack itself is host-side
++    // code, so the probe belongs here, where the transformation
++    // happens. The unpack is the exact inverse of the repack
++    // (htp_unpack_tensor_tiled), so this is a read-only check that
++    // does not change computation. Fire once per weight. Log via
++    // GGML_LOG_INFO (unconditional) with a "ggml-hex: " prefix, so it
++    // is captured by the existing logcat filter (ggml-hex /
++    // PocketPalStderr). No filter change is needed.
++    static bool v119_fired_q = false;
++    static bool v119_fired_k = false;
++    static bool v119_fired_v = false;
++    bool * fired = nullptr;
++    if (strcmp(tensor->name, "blk.0.attn_q.weight") == 0) {
++        fired = &v119_fired_q;
++    } else if (strcmp(tensor->name, "blk.0.attn_k.weight") == 0) {
++        fired = &v119_fired_k;
++    } else if (strcmp(tensor->name, "blk.0.attn_v.weight") == 0) {
++        fired = &v119_fired_v;
++    }
++    if (fired != nullptr && !(*fired)) {
++        *fired = true;
++        float orig_first = 0.0f;
++        float repack_first = 0.0f;
++        const double orig_sum = ggml_hexagon_v119_dequant_abs_sum(
++            raw.data(), tensor->type, tensor->ne[0], tensor->ne[1], &orig_first);
++        std::vector<uint8_t> unpacked(ggml_nbytes(tensor));
++        htp_unpack_tensor_tiled(unpacked.data(), tensor, 0, unpacked.size());
++        const double repack_sum = ggml_hexagon_v119_dequant_abs_sum(
++            unpacked.data(), tensor->type, tensor->ne[0], tensor->ne[1], &repack_first);
++        GGML_LOG_INFO("ggml-hex: wgt-probe: %s ne=[%lld,%lld] type=%d orig_sum=%.6g orig_first=%.6g repack_sum=%.6g repack_first=%.6g\n",
++            tensor->name, (long long) tensor->ne[0], (long long) tensor->ne[1],
++            (int) tensor->type, orig_sum, orig_first, repack_sum, repack_first);
++    }
+ }
+ 
+ static void ggml_hexagon_graph_repack(const ggml_cgraph * graph, ggml_hexagon_session * sess) {
+@@ -3592,9 +3709,9 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
              GGML_LOG_ERROR("ggml-hex: failed to query HTP version (err %d) defaulting to v73\n", err);
              opt_arch = 73;
          } else {
