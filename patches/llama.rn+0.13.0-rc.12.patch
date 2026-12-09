@@ -2282,7 +2282,7 @@ index 2234853..f3205fe 100644
      void startGenerationTiming();
      void updateGenerationTiming();
 diff --git a/node_modules/llama.rn/cpp/rn-llama.cpp b/node_modules/llama.rn/cpp/rn-llama.cpp
-index 24b402e..cb091de 100644
+index 24b402e..cc54167 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.cpp
 +++ b/node_modules/llama.rn/cpp/rn-llama.cpp
 @@ -15,6 +15,7 @@
@@ -2293,7 +2293,7 @@ index 24b402e..cb091de 100644
  #if !defined(_MSC_VER)
  #include <cxxabi.h>
  #endif
-@@ -79,6 +80,411 @@ bool has_speculative_type(const common_params_speculative &speculative, common_s
+@@ -79,6 +80,465 @@ bool has_speculative_type(const common_params_speculative &speculative, common_s
      return std::find(speculative.types.begin(), speculative.types.end(), type) != speculative.types.end();
  }
  
@@ -2327,6 +2327,12 @@ index 24b402e..cb091de 100644
 +// reads tensor data and logs it.
 +//
 +// Tensors dumped (one short line each, tag "attn-dump"):
++//   embd     - layer-0 input embeddings (node "embd", or "inp_scaled" on
++//              Gemma-family builders, which rename it — v118)
++//   attn_norm - first attention layer's input-norm output, i.e. the tensor
++//              that enters the Q/K/V projection matmuls (node
++//              "attn_norm-<il>"; Gemma/Qwen name it so, LFM3 does not —
++//              v118)
 +//   q_rope   - Q after RoPE (first ROPE node)
 +//   k_rope   - K after RoPE, before the KV-cache write (second ROPE node)
 +//   k_cache  - K cache rows for the prefill positions (src of kq / FA node)
@@ -2335,14 +2341,18 @@ index 24b402e..cb091de 100644
 +//   pv       - PV output (FA off only; node "kqv-<il>")
 +//   attn_out - attention output (both; node "kqv_out-<il>", or "attn_out-<il>" on LFM3, whose layer builder renames it — v117)
 +//
-+// Divergence map: q_rope -> Q projection / RoPE; k_rope -> K projection /
-+// RoPE; k_cache -> set_rows / KV-cache write (if k_rope is clean but k_cache
-+// is not, the write is at fault); qkT -> QK^T matmul (incl. GQA broadcast);
-+// softmax -> softmax; pv -> PV matmul; attn_out -> FA / output path. If
-+// q_rope already diverges, the bug is upstream of attention. The K cache is
-+// read from the host-mapped device buffer (same DDR the DSP reads); if the
-+// K-cache dump looks identical but QK^T diverges, the matmul read path is
-+// at fault rather than the cache contents.
++// Divergence map: embd -> token embeddings / dequant (if embd diverges,
++// the corruption starts at or before the embeddings); attn_norm -> input
++// RMSNorm (if embd is clean but attn_norm is not, the norm is at fault);
++// q_rope -> Q projection / RoPE; k_rope -> K projection / RoPE; k_cache ->
++// set_rows / KV-cache write (if k_rope is clean but k_cache is not, the
++// write is at fault); qkT -> QK^T matmul (incl. GQA broadcast); softmax ->
++// softmax; pv -> PV matmul; attn_out -> FA / output path. If q_rope
++// already diverges but embd/attn_norm are clean, the bug is in the
++// projection matmuls. The K cache is read from the host-mapped device
++// buffer (same DDR the DSP reads); if the K-cache dump looks identical
++// but QK^T diverges, the matmul read path is at fault rather than the
++// cache contents.
 +// ---------------------------------------------------------------------------
 +
 +namespace attn_dump {
@@ -2360,6 +2370,8 @@ index 24b402e..cb091de 100644
 +    bool saw_vcur = false;  // v115: Vcur (V projection output) dumped
 +    bool saw_fa_first = false;  // v115: first FLASH_ATTN_EXT node dumped
 +    bool saw_kqv_out_dbg = false;  // v116: kqv_out diagnostic printed (once per load)
++    bool saw_embd = false;         // v118: layer-0 input embeddings dumped
++    bool saw_attn_norm = false;    // v118: first attention layer's attn_norm dumped
 +};
 +
 +dump_state g_state;
@@ -2467,6 +2479,14 @@ index 24b402e..cb091de 100644
 +        }
 +    }
 +    return true;
++}
++
++// v118: exact-name match for nodes with no layer suffix. The embedding
++// output is named "embd" by build_inp_embd (llama-graph.cpp), but
++// Gemma-family builders rename the same tensor to "inp_scaled"
++// (models/gemma3.cpp:90); Qwen keeps "embd". Match either.
++bool name_exact(const ggml_tensor * t, const char * name) {
++    return t != nullptr && t->name != nullptr && std::strcmp(t->name, name) == 0;
 +}
 +
 +// v115: layer index parsed from the integer after the last '-' in the node
@@ -2585,6 +2605,23 @@ index 24b402e..cb091de 100644
 +        if (name_is(t, "Vcur")) {
 +            return !g_state.saw_vcur && is_prefill(t);
 +        }
++        // v118: layer-0 input embeddings. The node is the first in the
++        // graph (build_inp_embd output, [n_embd, n_tokens]), so
++        // is_prefill (ne[1]) admits only prefill graphs; the once flag
++        // keeps it to the first prefill. Fires on both backends.
++        if (name_exact(t, "embd") || name_exact(t, "inp_scaled")) {
++            return !g_state.saw_embd && is_prefill(t);
++        }
++        // v118: first attention layer's input-norm output — the tensor
++        // that enters the Q/K/V projection matmuls. Named "attn_norm-<il>"
++        // by Gemma/Qwen (and most models); LFM3 names it
++        // "model.layers.{}.operator_norm", so this never fires there.
++        // The first attn_norm in a prefill graph is the first attention
++        // layer's (layers evaluate in order); the once flag keeps it to
++        // that one. is_prefill (ne[1]) admits only prefill graphs.
++        if (name_is(t, "attn_norm")) {
++            return !g_state.saw_attn_norm && is_prefill(t);
++        }
 +        return false;
 +    }
 +    // ask == false: the node has been computed and the backend synchronised.
@@ -2697,6 +2734,23 @@ index 24b402e..cb091de 100644
 +        g_state.saw_vcur = true;
 +        return true;
 +    }
++    // v118: layer-0 input embeddings (see the ask handler). Dumped first
++    // in the graph, before any attention dump. The label is "embd" on
++    // both backends regardless of which name the builder left on the node.
++    if (name_exact(t, "embd") || name_exact(t, "inp_scaled")) {
++        dump_tensor("embd", t);
++        g_state.saw_embd = true;
++        return true;
++    }
++    // v118: first attention layer's input-norm output — the projection
++    // input (see the ask handler). The once flag keeps it to the first
++    // attention layer; later layers' attn_norm nodes return without
++    // dumping (same pattern as Vcur).
++    if (name_is(t, "attn_norm")) {
++        dump_tensor("attn_norm", t);
++        g_state.saw_attn_norm = true;
++        return true;
++    }
 +    return true;
 +}
 +
@@ -2705,7 +2759,7 @@ index 24b402e..cb091de 100644
  } // namespace
  
  size_t backend_dev_count() {
-@@ -170,6 +576,28 @@ void install_ggml_abort_handler() {
+@@ -170,6 +630,28 @@ void install_ggml_abort_handler() {
      ggml_set_abort_callback(ggml_abort_log_callback);
  }
  
@@ -2734,7 +2788,7 @@ index 24b402e..cb091de 100644
  static const std::vector<ggml_type> kv_cache_types = {
      GGML_TYPE_F32,
      GGML_TYPE_F16,
-@@ -561,6 +989,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
+@@ -561,6 +1043,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
  }
  
  llama_rn_context::~llama_rn_context() {
@@ -2748,7 +2802,7 @@ index 24b402e..cb091de 100644
      // Disable parallel mode first (cleans up slot_manager)
      disableParallelMode();
  
-@@ -582,6 +1017,15 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -582,6 +1071,15 @@ bool llama_rn_context::loadModel(common_params &params_)
      draft_model.reset();
      params = params_;
  
@@ -2764,7 +2818,7 @@ index 24b402e..cb091de 100644
      // common_init_from_params() now creates its threadpools directly, so CPU
      // defaults must be resolved just as the upstream CLI parser resolves them.
      // In particular, n_threads_batch=-1 means "inherit n_threads"; passing -1
-@@ -598,6 +1042,13 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -598,6 +1096,13 @@ bool llama_rn_context::loadModel(common_params &params_)
          LOG_INFO("Using n_parallel: %d (enables up to %d parallel slots)", params.n_parallel, params.n_parallel);
      }
  
@@ -2778,7 +2832,7 @@ index 24b402e..cb091de 100644
      llama_init = common_init_from_params(params);
      model = llama_init != nullptr ? llama_init->model() : nullptr;
      ctx = llama_init != nullptr ? llama_init->context() : nullptr;
-@@ -620,6 +1071,7 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -620,6 +1125,7 @@ bool llama_rn_context::loadModel(common_params &params_)
              if (llama_vocab_is_eog(vocab, t)) eog_tokens.push_back(t);
          }
      }
@@ -2786,7 +2840,7 @@ index 24b402e..cb091de 100644
  
      // Load the draft model for embedded MTP drafts and for classic standalone draft models
      // (draft-simple) alike. Gating this on MTP alone silently disabled speculation for
-@@ -772,7 +1224,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
+@@ -772,7 +1278,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
          cparams.ctx_other = ctx;
      }
  
