@@ -2280,40 +2280,6 @@ index e63f5a9..9c29110 100644
        "#{llama_cpp}/ggml/src/ggml-blas/*.{h,cpp}",
        "#{llama_cpp}/common/**/*.{h,cpp}",
        "#{llama_cpp}/tools/mtmd/**/*.{h,cpp}",
-diff --git a/node_modules/llama.rn/scripts/build-hexagon-htp.sh b/node_modules/llama.rn/scripts/build-hexagon-htp.sh
-index 1628547..a824f22 100755
---- a/node_modules/llama.rn/scripts/build-hexagon-htp.sh
-+++ b/node_modules/llama.rn/scripts/build-hexagon-htp.sh
-@@ -113,6 +113,12 @@ mkdir -p "$HTP_OUTPUT_DIR"
- DSP_VERSIONS=("v73" "v75" "v79" "v81" "v85")
- PREBUILT_DIRS=("toolv21_v73" "toolv21_v75" "toolv21_v79" "toolv21_v81" "toolv21_v85")
- 
-+# Experimental HVX-only skel for v68 (Snapdragon 888 / Galaxy S21; the v69 DSP runs the same binary).
-+# It is built without HMX and with software int<->float conversions (see htp/hvx-base.h). A failure
-+# here must not stop the v73+ skels from being produced, so it is built separately and only warns.
-+OPTIONAL_DSP_VERSIONS=("v68")
-+OPTIONAL_PREBUILT_DIRS=("toolv21_v68")
-+
- # Function to build for a specific DSP version
- build_htp_version() {
-     local dsp_version=$1
-@@ -172,6 +178,16 @@ for i in "${!DSP_VERSIONS[@]}"; do
-     build_htp_version "${DSP_VERSIONS[$i]}" "${PREBUILT_DIRS[$i]}"
- done
- 
-+# Optional skels: a failure is reported but does not fail the build (the app then simply has no
-+# skel for that DSP and the Hexagon backend stays off on it). Run in a subshell with -e off so
-+# the failure of one step cannot abort the script.
-+for i in "${!OPTIONAL_DSP_VERSIONS[@]}"; do
-+    if ! ( build_htp_version "${OPTIONAL_DSP_VERSIONS[$i]}" "${OPTIONAL_PREBUILT_DIRS[$i]}" ); then
-+        echo "WARNING: optional HTP library for ${OPTIONAL_DSP_VERSIONS[$i]} failed to build; continuing without it"
-+        rm -f "${HTP_OUTPUT_DIR}/libggml-htp-${OPTIONAL_DSP_VERSIONS[$i]}.so"
-+    fi
-+done
-+
- echo ""
- echo "=========================================="
- echo "Build Complete!"
 diff --git a/node_modules/llama.rn/src/index.ts b/node_modules/llama.rn/src/index.ts
 index c49adbc..372f8b1 100644
 --- a/node_modules/llama.rn/src/index.ts

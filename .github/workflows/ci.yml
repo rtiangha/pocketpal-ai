@@ -271,6 +271,13 @@ jobs:
           done
           echo "OK: the OpenCL driver bundle has all required libraries."
 
+      # Experimental: HVX-only skel for Hexagon v68 (Galaxy S21). llama.rn ships prebuilt v73+ skels
+      # only. A failure here must not block the rest of the build; the app then simply has no v68
+      # skel and the Hexagon backend stays off on that DSP, as before.
+      - name: Build the experimental Hexagon v68 skel
+        continue-on-error: true
+        run: ./scripts/build-htp-v68.sh
+
       - name: Create dummy google-services.json for CI
         run: |
           cat > android/app/google-services.json << 'EOL'
