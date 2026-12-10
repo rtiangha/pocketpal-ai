@@ -74,6 +74,7 @@ class LocalApiServerStore {
   lastError: LocalApiServerError | undefined = undefined;
   port = DEFAULT_LOCAL_API_PORT;
   lanEnabled = false;
+  webAppsEnabled = false;
   hasApiKey = false;
   lanAddress: string | undefined = undefined;
 
@@ -103,7 +104,7 @@ class LocalApiServerStore {
     });
     makePersistable(this, {
       name: 'LocalApiServerStore',
-      properties: ['port', 'lanEnabled'],
+      properties: ['port', 'lanEnabled', 'webAppsEnabled'],
       storage: AsyncStorage,
     });
     this.readApiKey().then(read => {
@@ -156,6 +157,14 @@ class LocalApiServerStore {
       return false;
     }
     this.lanEnabled = lanEnabled;
+    return true;
+  }
+
+  setWebAppsEnabled(webAppsEnabled: boolean): boolean {
+    if (this.status !== 'stopped') {
+      return false;
+    }
+    this.webAppsEnabled = webAppsEnabled;
     return true;
   }
 
@@ -295,6 +304,7 @@ class LocalApiServerStore {
   private connectionContext(): ConnectionContext {
     return {
       openConnections: this.openConnections,
+      webAppsEnabled: this.webAppsEnabled,
       getApiKey: () => this.apiKey,
       getServedModelId: () => this.servedModelId,
       listenerStartedAt: Math.floor(Date.now() / 1000),
