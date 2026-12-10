@@ -17715,7 +17715,7 @@ index 0000000..067537f
 +}
 \ No newline at end of file
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index 7f90c0d..a3ca274 100644
+index 7f90c0d..1610dd8 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 @@ -2288,7 +2288,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
@@ -17741,7 +17741,7 @@ index 7f90c0d..a3ca274 100644
  
      // Start dspqueue/opbatch processing
 -    err = htp_iface_start(this->handle, this->session_id, this->queue_id, this->n_hvx, opt_nhmx, opt_vtcm_size, this->max_vmem,
-+    err = htp_iface_start(this->handle, this->session_id, this->queue_id, this->n_hvx, this->n_hmx, opt_vtcm_size, this->max_vmem,
++    err = htp_iface_start(this->handle, this->session_id, this->queue_id, this->n_hvx, (opt_arch < 73) ? (uint32_t) (opt_nhmx >= 16 ? opt_nhmx : 0) : this->n_hmx, opt_vtcm_size, this->max_vmem,
                            (uint32_t) opt_power_mode);
      if (err != 0) {
          GGML_LOG_ERROR("ggml-hex: %s failed to start session: 0x%08x\n", this->c_name(), (unsigned) err);
@@ -17825,39 +17825,65 @@ index 67e8ec6..8f0eef0 100644
                                   :: "r"(rs), "r"(rt_last), "r"(w), "r"(wr_last));
                      w += HMX_FP16_TILE_N_ELMS;
                  }
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
+index 11d52a9..1fef467 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
+@@ -6,6 +6,11 @@
+ 
+ #pragma clang diagnostic ignored "-Wunused-function"
+ 
++#if defined(__HVX_ARCH__) && __HVX_ARCH__ < 73
++volatile uint32_t htp_dma_src_bypass = 1;
++volatile uint32_t htp_dma_dst_bypass = 0;
++#endif
++
+ static inline uint32_t pow2_ceil(uint32_t x) {
+     if (x <= 1) {
+         return 1;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..de8960b 100644
+index 28d0611..66c060b 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-@@ -11,6 +11,14 @@
+@@ -11,6 +11,20 @@
  
  #include "htp-trace.h"
  
 +// DMA destination L2 bypass. v68/v69 fault when it is enabled and the destination is VTCM (found
 +// while bringing up the original v68 port), so it stays off there; v73+ keep it on.
 +#if defined(__HVX_ARCH__) && __HVX_ARCH__ < 73
-+#define HTP_DMA_DST_BYPASS 0
++// v68/v69 bring-up: the flags are variables so they can be changed at run time (see
++// htp_iface_start: GGML_HEXAGON_NHMX=16..19 selects src/dst bypass). Defaults: src 1, dst 0.
++extern volatile uint32_t htp_dma_src_bypass;
++extern volatile uint32_t htp_dma_dst_bypass;
++#define HTP_DMA_SRC_BYPASS htp_dma_src_bypass
++#define HTP_DMA_DST_BYPASS htp_dma_dst_bypass
 +#else
++#define HTP_DMA_SRC_BYPASS 1
 +#define HTP_DMA_DST_BYPASS 1
 +#endif
 +
  #ifdef __cplusplus
  extern "C" {
  #endif
-@@ -204,7 +212,7 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -203,8 +217,8 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+     if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
-         desc->src_bypass = 1;
+-        desc->src_bypass = 1;
 -        desc->dst_bypass = 1;
++        desc->src_bypass = HTP_DMA_SRC_BYPASS;
 +        desc->dst_bypass = HTP_DMA_DST_BYPASS;
          desc->order      = 0;
          desc->done       = 0;
  
-@@ -237,7 +245,7 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -236,8 +250,8 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+     desc->next           = NULL;
      desc->reserved1      = 0;
      desc->desc_size      = 1; // 2d mode
-     desc->src_bypass     = 1;
+-    desc->src_bypass     = 1;
 -    desc->dst_bypass     = 1;
++    desc->src_bypass     = HTP_DMA_SRC_BYPASS;
 +    desc->dst_bypass     = HTP_DMA_DST_BYPASS;
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
@@ -17997,10 +18023,28 @@ index 5d60c50..ad4e202 100644
              }
  
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..8b52d9a 100644
+index 712e898..ea7c748 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -568,6 +568,11 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -452,6 +452,17 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+         FARF(ERROR, "invalid power-mode %u, falling back to burst", (unsigned) power_mode);
+         power_mode = HTP_POWER_MODE_BURST;
+     }
++#ifndef HTP_HAS_HMX
++    // HMX-less build (v68/v69): n_hmx is meaningless here. The host passes GGML_HEXAGON_NHMX through
++    // for bring-up experiments: 16 + (dst_bypass << 1) + src_bypass overrides the DMA descriptor
++    // bypass flags (16: 0/0, 17: src 1/dst 0 = default, 18: src 0/dst 1, 19: 1/1).
++    if (n_hmx >= 16) {
++        htp_dma_src_bypass = (n_hmx - 16) & 1;
++        htp_dma_dst_bypass = ((n_hmx - 16) >> 1) & 1;
++        FARF(ALWAYS, "DMA bypass override: src %u dst %u", (unsigned) htp_dma_src_bypass, (unsigned) htp_dma_dst_bypass);
++    }
++    n_hmx = 0;
++#endif
+     const struct htp_power_profile * pwr = &htp_power_profiles[power_mode];
+     FARF(ALWAYS, "power-mode %u : dcvs-enable %d bus[%u,%u,%u] core[%u,%u,%u] sleep-disable %d hmx[%u,%u,%u]",
+          (unsigned) power_mode, (int) pwr->dcvs_enable,
+@@ -568,6 +579,11 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      ctx->dsp_queue   = dsp_queue;
  
      err = vtcm_alloc(ctx, vtcm_size);
@@ -18012,7 +18056,7 @@ index 712e898..8b52d9a 100644
      if (err != AEE_SUCCESS) {
          FARF(ERROR, "Unable to allocate VTCM");
          htp_iface_stop(handle);
-@@ -647,8 +652,8 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -647,8 +663,8 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
          }
      }
  #else
@@ -18023,7 +18067,7 @@ index 712e898..8b52d9a 100644
          HAP_power_request_t request;
          memset(&request, 0, sizeof(HAP_power_request_t));
          request.type         = HAP_power_set_HMX;
-@@ -793,7 +798,11 @@ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_
+@@ -793,7 +809,11 @@ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_
  
      *n_threads = n_threads_val;
      *n_hvx     = n_hvx_val;
@@ -18035,7 +18079,7 @@ index 712e898..8b52d9a 100644
  
      *vtcm_size = vtcm_query_size();
  
-@@ -1448,6 +1457,24 @@ static void process_ops(struct htp_context * ctx) {
+@@ -1448,6 +1468,24 @@ static void process_ops(struct htp_context * ctx) {
  
      vtcm_acquire(ctx);
  
