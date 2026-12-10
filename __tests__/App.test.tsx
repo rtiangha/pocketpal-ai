@@ -52,6 +52,20 @@ it('renders correctly', async () => {
   expect(result.queryByTestId('hydration-splash')).toBeNull();
 });
 
+it('logs the build identity once at startup', async () => {
+  const consoleSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    await render(<App />);
+    // Global DeviceInfo mock (fixture) gives v1.0.0 (1); the real
+    // buildInfo placeholder gives unknown/unknown.
+    expect(consoleSpy).toHaveBeenCalledWith(
+      'PocketPal build: v1.0.0 (1) commit unknown (unknown)',
+    );
+  } finally {
+    consoleSpy.mockRestore();
+  }
+});
+
 it('renders hydration splash while UIStore is not hydrated', async () => {
   __setHydrated(false);
   const result = await render(<App />);

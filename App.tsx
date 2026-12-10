@@ -22,6 +22,7 @@ import {useTheme} from './src/hooks';
 import {useDeepLinking} from './src/hooks/useDeepLinking';
 import {useNavigationBarAppearance} from './src/hooks/useNavigationBarAppearance';
 import {Theme} from './src/utils/types';
+import {logBuildInfo} from './src/utils/logBuildInfo';
 
 import {l10n, initLocale} from './src/locales';
 import {L10nContext} from './src/utils';
@@ -105,6 +106,12 @@ const App = observer(() => {
   // Initialize locale with the current language
   React.useEffect(() => {
     initLocale(uiStore.language);
+  }, []);
+
+  // Log the build identity once at startup so a logcat capture always
+  // proves which build produced it (version, build number, commit, branch).
+  React.useEffect(() => {
+    logBuildInfo();
   }, []);
 
   // Initialize TTS store (memory gate + AppState/session listeners).
