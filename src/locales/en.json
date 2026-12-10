@@ -596,6 +596,7 @@
     "orBy": "or by",
     "versionCopiedTitle": "Version copied",
     "versionCopiedDescription": "Version information has been copied to clipboard",
+    "appCommit": "App commit",
     "tour": "Tour",
     "tourDescription": "Replay the welcome screens to see what PocketPal AI offers.",
     "showIntroButton": "Show intro again",

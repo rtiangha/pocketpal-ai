@@ -196,6 +196,13 @@ jobs:
       - name: Install dependencies
         run: yarn install
 
+      - name: Inject the app commit hash and branch into the About screen
+        # Writes src/config/buildInfo.ts from the checked-out commit, so
+        # the APK reports the exact commit/branch it was built from on the
+        # About screen. Falls back to 'unknown' when git info is
+        # unavailable (the screen shows that instead of failing the build).
+        run: node scripts/generate-build-info.js
+
       - name: Restore enriched-markdown native assets
         # A cached node_modules can hold a failed download. Run directly, the script
         # reads the app's "enriched-markdown" config only through INIT_CWD.

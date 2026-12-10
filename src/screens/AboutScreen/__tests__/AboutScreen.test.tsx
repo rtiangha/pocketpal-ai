@@ -1,5 +1,6 @@
 import React from 'react';
 import {Alert, Linking, Platform} from 'react-native';
+import Clipboard from '@react-native-clipboard/clipboard';
 import {
   render as baseRender,
   fireEvent,
@@ -23,6 +24,27 @@ jest.mock('@react-native-clipboard/clipboard', () => ({
   setString: jest.fn(),
 }));
 
+// Mock build info (injected by CI in real builds; the committed file is
+// the 'unknown' fallback). The factory returns a literal object — it must
+// not reference an outer variable, because jest.mock calls are hoisted
+// above the module's imports and the factory runs before any top-level
+// const is initialised. Tests mutate the mock through the imported module
+// object below.
+jest.mock('../../../config/buildInfo', () => ({
+  APP_COMMIT: '53a6829abcdef1234567890abcdef1234567890',
+  APP_BRANCH: 'hexagon',
+}));
+
+// The mocked build-info module object, shared with AboutScreen (same
+// module registry entry). jest.requireMock returns the actual exports
+// object (unlike `import *`, which wraps it in a namespace object),
+// so mutating it here is visible to the screen under test. Mutable so
+// tests can cover the fallback display.
+const mockBuildInfo = jest.requireMock('../../../config/buildInfo') as {
+  APP_COMMIT: string;
+  APP_BRANCH: string;
+};
+
 // Mock Linking - need to spy on the actual Linking object
 const mockOpenURL = jest.fn().mockImplementation(() => Promise.resolve());
 jest.spyOn(Linking, 'openURL').mockImplementation(mockOpenURL);
@@ -37,6 +59,8 @@ jest.spyOn(Alert, 'alert');
 describe('AboutScreen', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockBuildInfo.APP_COMMIT = '53a6829abcdef1234567890abcdef1234567890';
+    mockBuildInfo.APP_BRANCH = 'hexagon';
   });
 
   it('renders correctly', async () => {
@@ -57,6 +81,33 @@ describe('AboutScreen', () => {
       l10n.en.about.versionCopiedTitle,
       l10n.en.about.versionCopiedDescription,
     );
+  });
+
+  it('shows the app commit hash and branch', async () => {
+    const {getByText} = await render(<AboutScreen />);
+
+    expect(getByText('App commit: hexagon (53a6829)')).toBeTruthy();
+  });
+
+  it('includes the app commit and branch in the copied version string', async () => {
+    const {getByText} = await render(<AboutScreen />);
+
+    await fireEvent.press(getByText('v1.0.0 (100)'));
+
+    expect(Clipboard.setString).toHaveBeenCalledWith(
+      'Version 1.0.0 (100)\n' +
+        'App commit: hexagon (53a6829)\n' +
+        'llama.cpp 1.0.0 (a123456)',
+    );
+  });
+
+  it('shows unknown when the build info was not injected', async () => {
+    mockBuildInfo.APP_COMMIT = 'unknown';
+    mockBuildInfo.APP_BRANCH = 'unknown';
+
+    const {getByText} = await render(<AboutScreen />);
+
+    expect(getByText('App commit: unknown (unknown)')).toBeTruthy();
   });
 
   it('opens the bundled open-source notices in a sheet without a network link', async () => {

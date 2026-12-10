@@ -17,6 +17,7 @@ import {BuildInfo} from 'llama.rn';
 import {submitFeedback} from '../../api/feedback';
 import phononNotices from '../../assets/licenses/phononThirdPartyNotices.json';
 import {REPO_URL} from '../../config/urls';
+import {APP_BRANCH, APP_COMMIT} from '../../config/buildInfo';
 
 import {CopyIcon, GithubIcon, ChevronRightIcon} from '../../assets/icons';
 
@@ -96,7 +97,10 @@ export const AboutScreen: React.FC = () => {
   }, []);
 
   const copyVersionToClipboard = () => {
-    const versionString = `Version ${appInfo.version} (${appInfo.build})`;
+    const versionString =
+      `Version ${appInfo.version} (${appInfo.build})\n` +
+      `${l10n.about.appCommit}: ${APP_BRANCH} (${APP_COMMIT.substring(0, 7)})\n` +
+      `llama.cpp ${BuildInfo.number} (${BuildInfo.commit.substring(0, 7)})`;
     Clipboard.setString(versionString);
     Alert.alert(
       l10n.about.versionCopiedTitle,
@@ -163,6 +167,10 @@ export const AboutScreen: React.FC = () => {
               <Text style={styles.llamaBuildText}>
                 llama.cpp {BuildInfo.number} ({BuildInfo.commit.substring(0, 7)}
                 )
+              </Text>
+              <Text style={styles.llamaBuildText}>
+                {l10n.about.appCommit}: {APP_BRANCH} (
+                {APP_COMMIT.substring(0, 7)})
               </Text>
             </View>
           </View>
