@@ -17997,10 +17997,22 @@ index 5d60c50..ad4e202 100644
              }
  
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..c536144 100644
+index 712e898..8b52d9a 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -647,8 +647,8 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -568,6 +568,11 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+     ctx->dsp_queue   = dsp_queue;
+ 
+     err = vtcm_alloc(ctx, vtcm_size);
++#if defined(HTP_DEBUG)
++    if (err == 0 && ctx->vtcm_base) {
++        FARF(HIGH, "vtcm: base %p size %zu rctx %u", (void *) ctx->vtcm_base, (size_t) ctx->vtcm_size, (unsigned) ctx->vtcm_rctx);
++    }
++#endif
+     if (err != AEE_SUCCESS) {
+         FARF(ERROR, "Unable to allocate VTCM");
+         htp_iface_stop(handle);
+@@ -647,8 +652,8 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
          }
      }
  #else
@@ -18011,7 +18023,7 @@ index 712e898..c536144 100644
          HAP_power_request_t request;
          memset(&request, 0, sizeof(HAP_power_request_t));
          request.type         = HAP_power_set_HMX;
-@@ -793,7 +793,11 @@ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_
+@@ -793,7 +798,11 @@ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_
  
      *n_threads = n_threads_val;
      *n_hvx     = n_hvx_val;
@@ -18023,6 +18035,70 @@ index 712e898..c536144 100644
  
      *vtcm_size = vtcm_query_size();
  
+@@ -1448,6 +1457,24 @@ static void process_ops(struct htp_context * ctx) {
+ 
+     vtcm_acquire(ctx);
+ 
++#if defined(HTP_DEBUG)
++    {
++        // v68 bring-up: once the VTCM is held, check it is writable at a spread of offsets from this
++        // thread (a fault is reported with the last offset logged).
++        static bool vtcm_probed = false;
++        if (!vtcm_probed && ctx->vtcm_base) {
++            vtcm_probed = true;
++            static const size_t probe_offs[] = { 0x0, 0x1000, 0x5ffc, 0x6000, 0x8000, 0x10000, 0x100000, 0x200000 };
++            for (size_t i = 0; i < sizeof(probe_offs) / sizeof(probe_offs[0]); i++) {
++                if (probe_offs[i] + 4 > ctx->vtcm_size) break;
++                FARF(HIGH, "vtcm: probe write base+0x%zx", probe_offs[i]);
++                *(volatile uint32_t *) (ctx->vtcm_base + probe_offs[i]) = 0;
++            }
++            FARF(HIGH, "vtcm: probes ok (main thread)");
++        }
++    }
++#endif
++
+     while (!atomic_load(&ctx->vtcm_needs_release) && !atomic_load(&ctx->killed)) {
+         struct htp_opbatch_req req;
+         uint32_t r_size = sizeof(req);
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c
+index 19ade22..28986b3 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c
+@@ -1275,6 +1275,18 @@ static void unary_thread_row_block(const htp_thread_t * th, unsigned int nth, un
+ 
+     dma_queue * dma_q = th->dma_q;
+ 
++#if defined(HTP_DEBUG)
++    // v68 bring-up: show where the VTCM buffers are and check that this thread can write to them.
++    FARF(HIGH, "unary-rb[%u]: rows %u..%u BLOCK %u vtcm_src0 %p vtcm_dst %p half-src %zu half-dst %zu data_src %llx data_dst %llx",
++         ith, src0_start_row, src0_end_row, BLOCK, (void *) src0_vtcm_data, (void *) dst_vtcm_data,
++         src0_vtcm_half_size, dst_vtcm_half_size, (unsigned long long) data_src, (unsigned long long) data_dst);
++    FARF(HIGH, "unary-rb[%u]: probe write src0_vtcm", ith);
++    *(volatile uint32_t *) src0_vtcm_data = 0;
++    FARF(HIGH, "unary-rb[%u]: probe write dst_vtcm", ith);
++    *(volatile uint32_t *) dst_vtcm_data = 0;
++    FARF(HIGH, "unary-rb[%u]: probes ok", ith);
++#endif
++
+     for (uint32_t ir = src0_start_row, vtcm_idx = 0; ir < src0_end_row && vtcm_idx < 2; vtcm_idx++) {
+         const uint32_t block_size = unary_block_size(ir, src0_end_row, BLOCK, src0_contig, ne01, div_ne01);
+ 
+@@ -1298,9 +1310,15 @@ static void unary_thread_row_block(const htp_thread_t * th, unsigned int nth, un
+ 
+         void * dst_vtcm  = (void *) (uintptr_t) dma_queue_pop(dma_q).src;
+         void * src0_vtcm = (void *) (uintptr_t) dma_queue_pop(dma_q).dst;
++#if defined(HTP_DEBUG)
++        FARF(HIGH, "unary-rb[%u]: popped dst_vtcm %p src0_vtcm %p block %u : computing", ith, dst_vtcm, src0_vtcm, block_size);
++#endif
+ 
+         htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, ir);
+         compute(src0_vtcm, dst_vtcm, block_size, uctx);
++#if defined(HTP_DEBUG)
++        FARF(HIGH, "unary-rb[%u]: compute done", ith);
++#endif
+         htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, ir);
+ 
+         const size_t dst_off = (size_t) ir * nb1;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 index 0ea4a82..4610ace 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
