@@ -18,6 +18,10 @@ HTP_OUTPUT_DIR="${LLAMA_RN}/bin/arm64-v8a"
 BUILD_DIR="${RUNNER_TEMP:-/tmp}/htp-v68-build"
 STAGE_DIR="${RUNNER_TEMP:-/tmp}/htp-v68-stage"
 DSP_VERSION="v68"
+# HTP_V68_DEBUG=1 builds the skel with HTP debug output (DSP-side FARF logs, visible under logcat tag
+# "adsprpc"). Bigger and slower: for bring-up only.
+HTP_V68_DEBUG_FLAG=OFF
+if [ "${HTP_V68_DEBUG:-0}" = "1" ]; then HTP_V68_DEBUG_FLAG=ON; echo "HTP debug output: ON"; fi
 PREBUILT_DIR="toolv21_v68"
 
 : "${HEXAGON_SDK_ROOT:?HEXAGON_SDK_ROOT is not set}"
@@ -66,7 +70,7 @@ cmake "${HTP_SOURCE_DIR}" \
     -DHEXAGON_TOOLS_ROOT="${HEXAGON_TOOLS_ROOT}" \
     -DDSP_VERSION="${DSP_VERSION}" \
     -DPREBUILT_LIB_DIR="${PREBUILT_DIR}" \
-    -DHEXAGON_HTP_DEBUG=OFF \
+    -DHEXAGON_HTP_DEBUG="${HTP_V68_DEBUG_FLAG}" \
     -DGGML_HEXAGON_FP32_QUANTIZE_GROUP_SIZE=128
 cmake --build . --config Release
 cmake --install .

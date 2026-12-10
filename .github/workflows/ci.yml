@@ -276,6 +276,9 @@ jobs:
       # skel and the Hexagon backend stays off on that DSP, as before.
       - name: Build the experimental Hexagon v68 skel
         continue-on-error: true
+        env:
+          # Bring-up: DSP-side debug logging in the v68 skel. Remove once the path is stable.
+          HTP_V68_DEBUG: '1'
         run: bash ./scripts/build-htp-v68.sh
 
       - name: Create dummy google-services.json for CI

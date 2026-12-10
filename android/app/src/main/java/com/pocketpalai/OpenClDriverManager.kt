@@ -84,8 +84,8 @@ object OpenClDriverManager {
         }
     }
 
-    // Only GGML_OPENCL_* variables may be set from the opencl-env file below.
-    private val ENV_FILE_KEY = Regex("^GGML_OPENCL_[A-Z0-9_]+$")
+    // Only GGML_OPENCL_* and GGML_HEXAGON_* variables may be set from the opencl-env file below.
+    private val ENV_FILE_KEY = Regex("^GGML_(OPENCL|HEXAGON)_[A-Z0-9_]+$")
 
     // Debug switches, read from files in the app's external files directory so they can be flipped
     // without a rebuild. Create or edit them from a computer, then force-stop and relaunch the app
@@ -97,7 +97,8 @@ object OpenClDriverManager {
     //       -> GGML_OPENCL_NO_WARMUP=1: skip the background kernel warm-up at start
     //   opencl-env: one KEY=VALUE per line (blank lines and #comments are ignored), for trying the
     //       OpenCL backend's kernel variants, e.g. GGML_OPENCL_Q6K_GEMV_O4_GLOBAL=0. Only
-    //       GGML_OPENCL_* names are accepted, and the file wins over the two markers.
+    //       GGML_OPENCL_* and GGML_HEXAGON_* names are accepted (the latter for the Hexagon backend,
+    //       e.g. GGML_HEXAGON_VERBOSE=1), and the file wins over the two markers.
     // Delete a file to switch its options off again.
     private fun applyDebugSwitches(context: Context) {
         try {
@@ -123,7 +124,7 @@ object OpenClDriverManager {
                     val key = line.substring(0, eq).trim()
                     val value = line.substring(eq + 1).trim()
                     if (!ENV_FILE_KEY.matches(key)) {
-                        Log.w(TAG, "opencl-env: ignoring '$key' (only GGML_OPENCL_* variables are accepted)")
+                        Log.w(TAG, "opencl-env: ignoring '$key' (only GGML_OPENCL_* and GGML_HEXAGON_* variables are accepted)")
                         continue
                     }
                     Os.setenv(key, value, true)
