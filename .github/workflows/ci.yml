@@ -160,8 +160,7 @@ jobs:
       # value beats the root project's, so only an environment property or -P wins.
       ORG_GRADLE_PROJECT_rnllamaBuildFromSource: 'true'
       # Git tags of the header-only dependencies the Vulkan variant (custom Turnip driver
-      # support) fetches at CMake configure time. Forwarded to CMake by the llama.rn patch and
-      # part of the native build cache key below, so changing them rebuilds from scratch.
+      # support) fetches at CMake configure time. Forwarded to CMake by the llama.rn patch.
       ORG_GRADLE_PROJECT_rnllamaVulkanHeadersTag: 'vulkan-sdk-1.4.363.0'
       ORG_GRADLE_PROJECT_rnllamaSpirvHeadersTag: 'vulkan-sdk-1.4.363.0'
     steps:
@@ -215,14 +214,15 @@ jobs:
           echo "Declared allowlist: $VARIANTS"
           echo "ORG_GRADLE_PROJECT_rnllamaVariants=$VARIANTS" >> "$GITHUB_ENV"
 
-      # Keyed on the manifest and patches/ as well as yarn.lock: the manifest
-      # decides the variant set and a patch changes the sources, so changing
-      # either must invalidate the configured build tree.
-      - name: Cache llama.rn native build tree
-        uses: actions/cache@v6
-        with:
-          path: node_modules/llama.rn/android/.cxx
-          key: ${{ runner.os }}-cxx-${{ env.ORG_GRADLE_PROJECT_rnllamaVulkanHeadersTag }}-${{ env.ORG_GRADLE_PROJECT_rnllamaSpirvHeadersTag }}-${{ hashFiles('yarn.lock', 'patches/**', 'scripts/fetch-ggml-vulkan.sh', 'scripts/llama-rn-ggml-vulkan.patch', 'scripts/android-payload-manifest.json') }}
+      # .cxx lives inside the cached node_modules, so restoring node_modules
+      # can also restore a stale native build tree (including the htp-v68
+      # DSP library objects) from a previous patch version. Delete it here —
+      # after patch-package has applied the current patches and before the
+      # Gradle build — so the native code is always rebuilt from the current
+      # patched sources. Do not re-add a cache for .cxx: the saved rebuild
+      # time is not worth a silently stale DSP library in the APK.
+      - name: Clean the llama.rn native build tree
+        run: rm -rf node_modules/llama.rn/android/.cxx
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
