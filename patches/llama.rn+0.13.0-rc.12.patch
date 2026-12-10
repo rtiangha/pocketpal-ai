@@ -1,5 +1,5 @@
 diff --git a/node_modules/llama.rn/android/build.gradle b/node_modules/llama.rn/android/build.gradle
-index 974aa85..ea3f6fd 100644
+index 974aa854..ea3f6fd0 100644
 --- a/node_modules/llama.rn/android/build.gradle
 +++ b/node_modules/llama.rn/android/build.gradle
 @@ -21,6 +21,12 @@ def isRNLlamaBuildFromSource = (project.findProperty("rnllamaBuildFromSource") ?
@@ -98,7 +98,7 @@ index 974aa85..ea3f6fd 100644
          arguments(*cmakeArgs)
        }
 diff --git a/node_modules/llama.rn/android/src/main/CMakeLists.txt b/node_modules/llama.rn/android/src/main/CMakeLists.txt
-index f3178fd..59ade33 100644
+index f3178fd8..59ade333 100644
 --- a/node_modules/llama.rn/android/src/main/CMakeLists.txt
 +++ b/node_modules/llama.rn/android/src/main/CMakeLists.txt
 @@ -54,7 +54,10 @@ function(build_rnllama_jni jni_name rnllama_name arch cpu_flags)
@@ -152,7 +152,7 @@ index f3178fd..59ade33 100644
      # llama.cpp will deal with the cpu features
 diff --git a/node_modules/llama.rn/android/src/main/cmake/rnllama-opencl-icd.cmake b/node_modules/llama.rn/android/src/main/cmake/rnllama-opencl-icd.cmake
 new file mode 100644
-index 0000000..07f923b
+index 00000000..07f923bd
 --- /dev/null
 +++ b/node_modules/llama.rn/android/src/main/cmake/rnllama-opencl-icd.cmake
 @@ -0,0 +1,61 @@
@@ -219,7 +219,7 @@ index 0000000..07f923b
 +endfunction()
 diff --git a/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake b/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake
 new file mode 100644
-index 0000000..6315268
+index 00000000..63152687
 --- /dev/null
 +++ b/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake
 @@ -0,0 +1,200 @@
@@ -424,7 +424,7 @@ index 0000000..6315268
 +    message(STATUS "rnllama Vulkan backend enabled for ${target_name}")
 +endfunction()
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-index da47b6c..51f030a 100644
+index da47b6c7..51f030a8 100644
 --- a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 +++ b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 @@ -24,6 +24,7 @@ public class RNLlama {
@@ -771,7 +771,7 @@ index da47b6c..51f030a 100644
      }
    }
 diff --git a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
-index 2b1b324..deaec16 100644
+index 2b1b3245..deaec165 100644
 --- a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
 +++ b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
 @@ -24,6 +24,40 @@ else()
@@ -934,7 +934,7 @@ index 2b1b324..deaec16 100644
      # x86_64 target
 diff --git a/node_modules/llama.rn/android/src/main/rnllama/vk-selftest.cpp b/node_modules/llama.rn/android/src/main/rnllama/vk-selftest.cpp
 new file mode 100644
-index 0000000..1afcfd1
+index 00000000..1afcfd13
 --- /dev/null
 +++ b/node_modules/llama.rn/android/src/main/rnllama/vk-selftest.cpp
 @@ -0,0 +1,599 @@
@@ -1538,7 +1538,7 @@ index 0000000..1afcfd1
 +    writeReport(report, nullptr);
 +}
 diff --git a/node_modules/llama.rn/cmake/rnllama-sources.cmake b/node_modules/llama.rn/cmake/rnllama-sources.cmake
-index 8586c11..5015ea7 100644
+index 8586c116..5015ea7a 100644
 --- a/node_modules/llama.rn/cmake/rnllama-sources.cmake
 +++ b/node_modules/llama.rn/cmake/rnllama-sources.cmake
 @@ -81,6 +81,7 @@ set_source_files_properties(${_metal_asm} PROPERTIES LANGUAGE ASM)
@@ -1550,7 +1550,7 @@ index 8586c11..5015ea7 100644
  # --- llama, common, mtmd ------------------------------------------------------
  # vendor/llama.cpp also carries what upstream's CMake project needs for
 diff --git a/node_modules/llama.rn/cpp/jsi/JSICompletion.h b/node_modules/llama.rn/cpp/jsi/JSICompletion.h
-index 635965a..ef07cc8 100644
+index 635965ab..ef07cc8c 100644
 --- a/node_modules/llama.rn/cpp/jsi/JSICompletion.h
 +++ b/node_modules/llama.rn/cpp/jsi/JSICompletion.h
 @@ -165,7 +165,7 @@ namespace rnllama_jsi {
@@ -1563,7 +1563,7 @@ index 635965a..ef07cc8 100644
          res["stopped_word"] = c.stopped_word;
          res["stopped_limit"] = c.stopped_limit;
 diff --git a/node_modules/llama.rn/cpp/jsi/JSIContext.h b/node_modules/llama.rn/cpp/jsi/JSIContext.h
-index a11a0d5..86e119c 100644
+index a11a0d54..86e119cf 100644
 --- a/node_modules/llama.rn/cpp/jsi/JSIContext.h
 +++ b/node_modules/llama.rn/cpp/jsi/JSIContext.h
 @@ -1,32 +1,42 @@
@@ -1665,7 +1665,7 @@ index a11a0d5..86e119c 100644
      extern ContextManager<rnllama::llama_rn_context> g_llamaContexts;
  }
 diff --git a/node_modules/llama.rn/cpp/jsi/JSITaskManager.cpp b/node_modules/llama.rn/cpp/jsi/JSITaskManager.cpp
-index a35bbf0..df5bfb4 100644
+index a35bbf07..df5bfb4f 100644
 --- a/node_modules/llama.rn/cpp/jsi/JSITaskManager.cpp
 +++ b/node_modules/llama.rn/cpp/jsi/JSITaskManager.cpp
 @@ -1,12 +1,7 @@
@@ -1736,7 +1736,7 @@ index a35bbf0..df5bfb4 100644
      : contextId(contextId), tracked(tracked) {}
  
 diff --git a/node_modules/llama.rn/cpp/jsi/JSITaskManager.h b/node_modules/llama.rn/cpp/jsi/JSITaskManager.h
-index 13ffe4b..57b06a4 100644
+index 13ffe4b7..57b06a45 100644
 --- a/node_modules/llama.rn/cpp/jsi/JSITaskManager.h
 +++ b/node_modules/llama.rn/cpp/jsi/JSITaskManager.h
 @@ -1,7 +1,6 @@
@@ -1766,7 +1766,7 @@ index 13ffe4b..57b06a4 100644
          int totalTasks = 0;
          std::atomic<bool> shuttingDown{false};
 diff --git a/node_modules/llama.rn/cpp/jsi/JSIUtils.cpp b/node_modules/llama.rn/cpp/jsi/JSIUtils.cpp
-index 8ec4335..ae50005 100644
+index 8ec4335f..ae500051 100644
 --- a/node_modules/llama.rn/cpp/jsi/JSIUtils.cpp
 +++ b/node_modules/llama.rn/cpp/jsi/JSIUtils.cpp
 @@ -165,8 +165,7 @@ namespace rnllama_jsi {
@@ -1789,7 +1789,7 @@ index 8ec4335..ae50005 100644
                  TaskManager::getInstance().finishTask(contextId);
              }
 diff --git a/node_modules/llama.rn/cpp/jsi/JSIUtils.h b/node_modules/llama.rn/cpp/jsi/JSIUtils.h
-index eb52272..9ff97ad 100644
+index eb522720..9ff97ada 100644
 --- a/node_modules/llama.rn/cpp/jsi/JSIUtils.h
 +++ b/node_modules/llama.rn/cpp/jsi/JSIUtils.h
 @@ -33,7 +33,6 @@ namespace rnllama_jsi {
@@ -1801,7 +1801,7 @@ index eb52272..9ff97ad 100644
      void invokeAsyncTracked(
          std::shared_ptr<react::CallInvoker> callInvoker,
 diff --git a/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp b/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
-index 4699569..131eb4f 100644
+index 4699569e..131eb4fc 100644
 --- a/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
 +++ b/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
 @@ -13,17 +13,21 @@
@@ -2265,7 +2265,7 @@ index 4699569..131eb4f 100644
      }
  }
 diff --git a/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.h b/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.h
-index 7a065cb..5012051 100644
+index 7a065cb4..5012051a 100644
 --- a/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.h
 +++ b/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.h
 @@ -9,8 +9,6 @@ using namespace facebook;
@@ -2278,7 +2278,7 @@ index 7a065cb..5012051 100644
  #if defined(__ANDROID__)
      void setAndroidLoadedLibrary(const std::string& name);
 diff --git a/node_modules/llama.rn/cpp/rn-completion.cpp b/node_modules/llama.rn/cpp/rn-completion.cpp
-index ae9eed9..b0ece06 100644
+index ae9eed9f..b0ece06f 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.cpp
 +++ b/node_modules/llama.rn/cpp/rn-completion.cpp
 @@ -631,7 +631,17 @@ void llama_rn_context_completion::loadPrompt(const std::vector<std::string> &med
@@ -2439,7 +2439,7 @@ index ae9eed9..b0ece06 100644
      const std::string token_text = token_with_probs.tok == -1 ? "" : common_token_to_piece(parent_ctx->ctx, token_with_probs.tok);
      generated_text += utf8_gate.feed(token_text);
 diff --git a/node_modules/llama.rn/cpp/rn-completion.h b/node_modules/llama.rn/cpp/rn-completion.h
-index 2234853..f3205fe 100644
+index 22348539..f3205fe4 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.h
 +++ b/node_modules/llama.rn/cpp/rn-completion.h
 @@ -79,7 +79,7 @@ struct llama_rn_context_completion {
@@ -2460,7 +2460,7 @@ index 2234853..f3205fe 100644
      void startGenerationTiming();
      void updateGenerationTiming();
 diff --git a/node_modules/llama.rn/cpp/rn-llama.cpp b/node_modules/llama.rn/cpp/rn-llama.cpp
-index 24b402e..2ce5d21 100644
+index 24b402e1..2ce5d213 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.cpp
 +++ b/node_modules/llama.rn/cpp/rn-llama.cpp
 @@ -15,6 +15,7 @@
@@ -3056,7 +3056,7 @@ index 24b402e..2ce5d21 100644
  
  
 diff --git a/node_modules/llama.rn/cpp/rn-llama.h b/node_modules/llama.rn/cpp/rn-llama.h
-index a3bea02..669b6f7 100644
+index a3bea024..669b6f7f 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.h
 +++ b/node_modules/llama.rn/cpp/rn-llama.h
 @@ -247,6 +247,13 @@ struct llama_rn_context {
@@ -3074,7 +3074,7 @@ index a3bea02..669b6f7 100644
  
  // Utility functions
 diff --git a/node_modules/llama.rn/cpp/rn-mtmd.hpp b/node_modules/llama.rn/cpp/rn-mtmd.hpp
-index 3dce7ad..74f3163 100644
+index 3dce7ad5..74f3163e 100644
 --- a/node_modules/llama.rn/cpp/rn-mtmd.hpp
 +++ b/node_modules/llama.rn/cpp/rn-mtmd.hpp
 @@ -658,6 +658,10 @@ inline void llama_rn_context_mtmd::processMedia(
@@ -3089,7 +3089,7 @@ index 3dce7ad..74f3163 100644
              }
              n_past = new_n_past;
 diff --git a/node_modules/llama.rn/llama-rn.podspec b/node_modules/llama.rn/llama-rn.podspec
-index e63f5a9..9c29110 100644
+index e63f5a99..9c29110a 100644
 --- a/node_modules/llama.rn/llama-rn.podspec
 +++ b/node_modules/llama.rn/llama-rn.podspec
 @@ -7,12 +7,12 @@ base_compiler_flags = "-fno-objc-arc -fvisibility-inlines-hidden -DGGML_USE_CPU
@@ -3117,7 +3117,7 @@ index e63f5a9..9c29110 100644
        "#{llama_cpp}/common/**/*.{h,cpp}",
        "#{llama_cpp}/tools/mtmd/**/*.{h,cpp}",
 diff --git a/node_modules/llama.rn/src/index.ts b/node_modules/llama.rn/src/index.ts
-index c49adbc..372f8b1 100644
+index c49adbcb..372f8b18 100644
 --- a/node_modules/llama.rn/src/index.ts
 +++ b/node_modules/llama.rn/src/index.ts
 @@ -421,6 +421,10 @@ export class LlamaSpeaker {
@@ -3160,7 +3160,7 @@ index c49adbc..372f8b1 100644
    }
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/LICENSE b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/LICENSE
 new file mode 100644
-index 0000000..261eeb9
+index 00000000..261eeb9e
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/LICENSE
 @@ -0,0 +1,201 @@
@@ -3367,7 +3367,7 @@ index 0000000..261eeb9
 +   limitations under the License.
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/README.pocketpal.md b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/README.pocketpal.md
 new file mode 100644
-index 0000000..6dae78f
+index 00000000..6dae78f8
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/README.pocketpal.md
 @@ -0,0 +1,7 @@
@@ -3380,7 +3380,7 @@ index 0000000..6dae78f
 +Built into librnllama's OpenCL variant by android/src/main/cmake/rnllama-opencl-icd.cmake.
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/include/cl_khr_icd2.h b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/include/cl_khr_icd2.h
 new file mode 100644
-index 0000000..3672401
+index 00000000..3672401a
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/include/cl_khr_icd2.h
 @@ -0,0 +1,43 @@
@@ -3429,7 +3429,7 @@ index 0000000..3672401
 +#endif // !defined(CL_ICD2_TAG_KHR)
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd.c b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd.c
 new file mode 100644
-index 0000000..7be8267
+index 00000000..7be82672
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd.c
 @@ -0,0 +1,474 @@
@@ -3909,7 +3909,7 @@ index 0000000..7be8267
 +
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd.h b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd.h
 new file mode 100644
-index 0000000..357a826
+index 00000000..357a8267
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd.h
 @@ -0,0 +1,266 @@
@@ -4181,7 +4181,7 @@ index 0000000..357a826
 +#endif
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_dispatch.c b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_dispatch.c
 new file mode 100644
-index 0000000..e4a2d60
+index 00000000..e4a2d60d
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_dispatch.c
 @@ -0,0 +1,355 @@
@@ -4542,7 +4542,7 @@ index 0000000..e4a2d60
 +#endif
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_dispatch.h b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_dispatch.h
 new file mode 100644
-index 0000000..95d47bc
+index 00000000..95d47bc6
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_dispatch.h
 @@ -0,0 +1,133 @@
@@ -4681,7 +4681,7 @@ index 0000000..95d47bc
 +
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_dispatch_generated.c b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_dispatch_generated.c
 new file mode 100644
-index 0000000..37c291c
+index 00000000..37c291c9
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_dispatch_generated.c
 @@ -0,0 +1,9671 @@
@@ -14358,7 +14358,7 @@ index 0000000..37c291c
 +#endif
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_envvars.h b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_envvars.h
 new file mode 100644
-index 0000000..0d34d3d
+index 00000000..0d34d3d6
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_envvars.h
 @@ -0,0 +1,26 @@
@@ -14390,7 +14390,7 @@ index 0000000..0d34d3d
 +#endif
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_platform.h b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_platform.h
 new file mode 100644
-index 0000000..4113cf8
+index 00000000..4113cf82
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_platform.h
 @@ -0,0 +1,54 @@
@@ -14450,7 +14450,7 @@ index 0000000..4113cf8
 +#endif
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_version.h b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_version.h
 new file mode 100644
-index 0000000..1ecd343
+index 00000000..1ecd343b
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd_version.h
 @@ -0,0 +1,57 @@
@@ -14513,7 +14513,7 @@ index 0000000..1ecd343
 +#endif
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/linux/icd_linux.c b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/linux/icd_linux.c
 new file mode 100644
-index 0000000..1625566
+index 00000000..1625566c
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/linux/icd_linux.c
 @@ -0,0 +1,298 @@
@@ -14817,7 +14817,7 @@ index 0000000..1625566
 +}
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/linux/icd_linux_envvars.c b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/linux/icd_linux_envvars.c
 new file mode 100644
-index 0000000..d61dea4
+index 00000000..d61dea4e
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/linux/icd_linux_envvars.c
 @@ -0,0 +1,63 @@
@@ -14886,7 +14886,7 @@ index 0000000..d61dea4
 +}
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/CMakeLists.txt b/node_modules/llama.rn/third_party/libadrenotools/CMakeLists.txt
 new file mode 100644
-index 0000000..526df72
+index 00000000..526df72f
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/CMakeLists.txt
 @@ -0,0 +1,15 @@
@@ -14907,7 +14907,7 @@ index 0000000..526df72
 +add_subdirectory(src/hook)
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/LICENSE b/node_modules/llama.rn/third_party/libadrenotools/LICENSE
 new file mode 100644
-index 0000000..a8f664a
+index 00000000..a8f664a7
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/LICENSE
 @@ -0,0 +1,24 @@
@@ -14937,7 +14937,7 @@ index 0000000..a8f664a
 +OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/README.rnllama.md b/node_modules/llama.rn/third_party/libadrenotools/README.rnllama.md
 new file mode 100644
-index 0000000..0ffdd39
+index 00000000..0ffdd394
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/README.rnllama.md
 @@ -0,0 +1,9 @@
@@ -14952,7 +14952,7 @@ index 0000000..0ffdd39
 +  (which also add_subdirectory()'s lib/linkernsbypass first).
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/gen/bcenabler_patch.h b/node_modules/llama.rn/third_party/libadrenotools/gen/bcenabler_patch.h
 new file mode 100644
-index 0000000..3909a25
+index 00000000..3909a25c
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/gen/bcenabler_patch.h
 @@ -0,0 +1,23 @@
@@ -14981,7 +14981,7 @@ index 0000000..3909a25
 +};
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/include/adrenotools/bcenabler.h b/node_modules/llama.rn/third_party/libadrenotools/include/adrenotools/bcenabler.h
 new file mode 100644
-index 0000000..3d3a76e
+index 00000000..3d3a76e7
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/include/adrenotools/bcenabler.h
 @@ -0,0 +1,41 @@
@@ -15028,7 +15028,7 @@ index 0000000..3d3a76e
 +#endif
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/include/adrenotools/driver.h b/node_modules/llama.rn/third_party/libadrenotools/include/adrenotools/driver.h
 new file mode 100644
-index 0000000..f81e8fe
+index 00000000..f81e8fe3
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/include/adrenotools/driver.h
 @@ -0,0 +1,71 @@
@@ -15105,7 +15105,7 @@ index 0000000..f81e8fe
 +#endif
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/include/adrenotools/priv.h b/node_modules/llama.rn/third_party/libadrenotools/include/adrenotools/priv.h
 new file mode 100644
-index 0000000..742d24f
+index 00000000..742d24f2
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/include/adrenotools/priv.h
 @@ -0,0 +1,27 @@
@@ -15139,7 +15139,7 @@ index 0000000..742d24f
 \ No newline at end of file
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/CMakeLists.txt b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/CMakeLists.txt
 new file mode 100644
-index 0000000..c2e92b0
+index 00000000..c2e92b04
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/CMakeLists.txt
 @@ -0,0 +1,19 @@
@@ -15164,7 +15164,7 @@ index 0000000..c2e92b0
 +target_include_directories(linkernsbypass PUBLIC .)
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/LICENSE b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/LICENSE
 new file mode 100644
-index 0000000..a8f664a
+index 00000000..a8f664a7
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/LICENSE
 @@ -0,0 +1,24 @@
@@ -15194,7 +15194,7 @@ index 0000000..a8f664a
 +OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/README.md b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/README.md
 new file mode 100644
-index 0000000..264f23a
+index 00000000..264f23a3
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/README.md
 @@ -0,0 +1,9 @@
@@ -15209,7 +15209,7 @@ index 0000000..264f23a
 +Android 8 and arm32 could be supported with some trivial changes, feel free to open an issue if you have a use for this library on either of them.
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/android_linker_ns.cpp b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/android_linker_ns.cpp
 new file mode 100644
-index 0000000..92be0db
+index 00000000..92be0dbf
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/android_linker_ns.cpp
 @@ -0,0 +1,191 @@
@@ -15406,7 +15406,7 @@ index 0000000..92be0db
 +}
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/android_linker_ns.h b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/android_linker_ns.h
 new file mode 100644
-index 0000000..77ec400
+index 00000000..77ec4005
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/android_linker_ns.h
 @@ -0,0 +1,81 @@
@@ -15493,7 +15493,7 @@ index 0000000..77ec400
 +#endif
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/elf_soname_patcher.cpp b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/elf_soname_patcher.cpp
 new file mode 100644
-index 0000000..db619ab
+index 00000000..db619ab5
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/elf_soname_patcher.cpp
 @@ -0,0 +1,67 @@
@@ -15566,7 +15566,7 @@ index 0000000..db619ab
 +}
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/elf_soname_patcher.h b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/elf_soname_patcher.h
 new file mode 100644
-index 0000000..0b2c186
+index 00000000..0b2c186f
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass/elf_soname_patcher.h
 @@ -0,0 +1,21 @@
@@ -15593,7 +15593,7 @@ index 0000000..0b2c186
 +#endif
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/bcenabler.cpp b/node_modules/llama.rn/third_party/libadrenotools/src/bcenabler.cpp
 new file mode 100644
-index 0000000..1deb41d
+index 00000000..1deb41df
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/bcenabler.cpp
 @@ -0,0 +1,135 @@
@@ -15734,7 +15734,7 @@ index 0000000..1deb41d
 +}
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/bcenabler_patch.s b/node_modules/llama.rn/third_party/libadrenotools/src/bcenabler_patch.s
 new file mode 100644
-index 0000000..8766e78
+index 00000000..8766e788
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/bcenabler_patch.s
 @@ -0,0 +1,83 @@
@@ -15823,7 +15823,7 @@ index 0000000..8766e78
 +        .word   0xffffffff  // Branch fixup
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/driver.cpp b/node_modules/llama.rn/third_party/libadrenotools/src/driver.cpp
 new file mode 100644
-index 0000000..bfd948e
+index 00000000..bfd948ef
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/driver.cpp
 @@ -0,0 +1,207 @@
@@ -16036,7 +16036,7 @@ index 0000000..bfd948e
 +}
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/hook/CMakeLists.txt b/node_modules/llama.rn/third_party/libadrenotools/src/hook/CMakeLists.txt
 new file mode 100644
-index 0000000..ebff063
+index 00000000..ebff0639
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/hook/CMakeLists.txt
 @@ -0,0 +1,27 @@
@@ -16069,7 +16069,7 @@ index 0000000..ebff063
 +set_target_properties(gsl_alloc_hook PROPERTIES CXX_VISIBILITY_PRESET hidden)
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/hook/file_redirect_hook.c b/node_modules/llama.rn/third_party/libadrenotools/src/hook/file_redirect_hook.c
 new file mode 100644
-index 0000000..aa3b6d2
+index 00000000..aa3b6d2f
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/hook/file_redirect_hook.c
 @@ -0,0 +1,5 @@
@@ -16081,7 +16081,7 @@ index 0000000..aa3b6d2
 \ No newline at end of file
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/hook/gsl_alloc_hook.c b/node_modules/llama.rn/third_party/libadrenotools/src/hook/gsl_alloc_hook.c
 new file mode 100644
-index 0000000..07f332d
+index 00000000..07f332d9
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/hook/gsl_alloc_hook.c
 @@ -0,0 +1,13 @@
@@ -16100,7 +16100,7 @@ index 0000000..07f332d
 +}
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/hook/hook_impl.cpp b/node_modules/llama.rn/third_party/libadrenotools/src/hook/hook_impl.cpp
 new file mode 100644
-index 0000000..8a42f27
+index 00000000..8a42f27b
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/hook/hook_impl.cpp
 @@ -0,0 +1,226 @@
@@ -16332,7 +16332,7 @@ index 0000000..8a42f27
 +}
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/hook/hook_impl.h b/node_modules/llama.rn/third_party/libadrenotools/src/hook/hook_impl.h
 new file mode 100644
-index 0000000..2ce2471
+index 00000000..2ce2471e
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/hook/hook_impl.h
 @@ -0,0 +1,30 @@
@@ -16368,7 +16368,7 @@ index 0000000..2ce2471
 +
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/hook/hook_impl_params.h b/node_modules/llama.rn/third_party/libadrenotools/src/hook/hook_impl_params.h
 new file mode 100644
-index 0000000..8a3bd16
+index 00000000..8a3bd167
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/hook/hook_impl_params.h
 @@ -0,0 +1,31 @@
@@ -16405,7 +16405,7 @@ index 0000000..8a3bd16
 +};
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/hook/kgsl.h b/node_modules/llama.rn/third_party/libadrenotools/src/hook/kgsl.h
 new file mode 100644
-index 0000000..6d4d93d
+index 00000000..6d4d93d6
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/hook/kgsl.h
 @@ -0,0 +1,2124 @@
@@ -18536,7 +18536,7 @@ index 0000000..6d4d93d
 \ No newline at end of file
 diff --git a/node_modules/llama.rn/third_party/libadrenotools/src/hook/main_hook.c b/node_modules/llama.rn/third_party/libadrenotools/src/hook/main_hook.c
 new file mode 100644
-index 0000000..067537f
+index 00000000..067537f3
 --- /dev/null
 +++ b/node_modules/llama.rn/third_party/libadrenotools/src/hook/main_hook.c
 @@ -0,0 +1,9 @@
@@ -18551,7 +18551,7 @@ index 0000000..067537f
 +}
 \ No newline at end of file
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
-index fea5770..ea11eb3 100644
+index fea5770c..ea11eb37 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
 @@ -97,15 +97,37 @@ function(build_htp_skel V)
@@ -18593,7 +18593,7 @@ index fea5770..ea11eb3 100644
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/arm64"      WINSDK_BIN0_ARM64)
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/x86"        WINSDK_BIN0_X86)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index 7f90c0d..b4a15d5 100644
+index 7f90c0df..b4a15d54 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 @@ -2386,6 +2386,34 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
@@ -18748,7 +18748,7 @@ index 7f90c0d..b4a15d5 100644
                  GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is over supported range, capping at v85\n", opt_arch);
                  opt_arch = 85;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
-index 3eff2a3..1e4cff9 100644
+index 3eff2a39..1e4cff98 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
 @@ -95,6 +95,25 @@ if (NOT NO_WRAP_MEM_API)
@@ -18778,7 +18778,7 @@ index 3eff2a3..1e4cff9 100644
  
  set(PIC_SHARED_LD_FLAGS
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-index 11d52a9..e4e212b 100644
+index 11d52a91..e4e212bf 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 @@ -48,6 +48,8 @@ static inline dma_ring * dma_ring_init(void * ptr, size_t capacity, struct htp_t
@@ -18861,7 +18861,7 @@ index 11d52a9..e4e212b 100644
  
      dma_addr_t row_dst = ddata.dst;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..297a560 100644
+index 28d06119..297a5601 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 @@ -11,6 +11,10 @@
@@ -19592,7 +19592,7 @@ index 28d0611..297a560 100644
  
      c->src[i] = src_addr;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
-index e87a30d..0576cb7 100644
+index e87a30d1..0576cb77 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 @@ -210,6 +210,182 @@ static inline HVX_Vector hvx_vec_i16_from_hf_rnd_sat(HVX_Vector vin) {
@@ -19779,7 +19779,7 @@ index e87a30d..0576cb7 100644
  
  static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..a7288c6 100644
+index 712e898d..a7288c67 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -18,12 +18,14 @@
@@ -20959,7 +20959,7 @@ index 712e898..a7288c6 100644
  
      octx->src0_spad.src = NULL;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-index ea05937..ebf95a5 100644
+index ea05937a..ebf95a58 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
 @@ -259,9 +259,6 @@ static inline void hvx_mm_iq2xxs_lut_init(uint8_t * restrict base, const struct
@@ -21653,7 +21653,7 @@ index ea05937..ebf95a5 100644
      size_t src2_bytes = 0;
      uint32_t src2_stride = 0;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
-index add9140..f18e12e 100644
+index add91408..f18e12e4 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/set-rows-ops.c
 @@ -7,6 +7,7 @@
@@ -22303,7 +22303,7 @@ index add9140..f18e12e 100644
      return HTP_STATUS_OK;
  }
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
-index 0ea4a82..4610ace 100644
+index 0ea4a821..4610ace0 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -508,10 +508,10 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
@@ -22329,7 +22329,7 @@ index 0ea4a82..4610ace 100644
      NSString * path_resource = [[NSProcessInfo processInfo].environment objectForKey:@"GGML_METAL_PATH_RESOURCES"];
      if (path_resource) {
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
-index 6dd93a1..44e8378 100644
+index 6dd93a13..f361f6a8 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
 @@ -47,6 +47,7 @@ typedef const void * (*get_adreno_bin_kernel_func_t)(
@@ -22671,7 +22671,24 @@ index 6dd93a1..44e8378 100644
      // compiler options for general kernels
      auto opencl_c_std =
          std::string("CL") + std::to_string(backend_ctx->opencl_c_version.major) + "." + std::to_string(backend_ctx->opencl_c_version.minor);
-@@ -1974,6 +2170,11 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -1969,11 +2165,28 @@ static std::string ggml_opencl_make_compile_opts(const ggml_backend_opencl_conte
+     return compile_opts;
+ }
+ 
++static bool ggml_opencl_compiler_accepts(cl_context ctx, cl_device_id dev, const std::string & compile_opts) {
++    const char * src = "kernel void k(global int * a) { a[0] = 0; }";
++    cl_int err;
++    cl_program p = clCreateProgramWithSource(ctx, 1, &src, NULL, &err);
++    if (err != CL_SUCCESS) {
++        return false;
++    }
++    err = clBuildProgram(p, 1, &dev, compile_opts.c_str(), NULL, NULL);
++    clReleaseProgram(p);
++    return err == CL_SUCCESS;
++}
++
+ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+     if (backend_ctx->kernels_loaded) {
          return;
      }
  
@@ -22683,7 +22700,7 @@ index 6dd93a1..44e8378 100644
      cl_int err;
      const std::string & compile_opts = backend_ctx->kernel_compile_opts;
      const std::string opencl_c_std = "CL" + std::to_string(backend_ctx->opencl_c_version.major) +
-@@ -5151,7 +5352,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -5151,7 +5364,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      }
  
      // gemm_noshuffle_q3_k_q8_1_dp4a
@@ -22692,7 +22709,7 @@ index 6dd93a1..44e8378 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_q3_k_q8_1_dp4a.cl.h"
-@@ -5169,7 +5370,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -5169,7 +5382,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      }
  
      // gemm_noshuffle_q2_0_q8_1_dp4a
@@ -22701,7 +22718,7 @@ index 6dd93a1..44e8378 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_q2_0_q8_1_dp4a.cl.h"
-@@ -5187,7 +5388,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -5187,7 +5400,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      }
  
      // gemm_noshuffle_iq4_xs_q8_1_dp4a
@@ -22710,7 +22727,7 @@ index 6dd93a1..44e8378 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq4_xs_q8_1_dp4a.cl.h"
-@@ -5309,7 +5510,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -5309,7 +5522,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      }
  
      // gemm_noshuffle_iq1_s_q8_1_dp4a
@@ -22719,7 +22736,7 @@ index 6dd93a1..44e8378 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq1_s_q8_1_dp4a.cl.h"
-@@ -5396,7 +5597,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -5396,7 +5609,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      }
  
      // gemm_noshuffle_iq1_m_q8_1_dp4a
@@ -22728,7 +22745,7 @@ index 6dd93a1..44e8378 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq1_m_q8_1_dp4a.cl.h"
-@@ -5464,7 +5665,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -5464,7 +5677,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      }
  
      // gemm_noshuffle_iq3_s_q8_1_dp4a
@@ -22737,7 +22754,7 @@ index 6dd93a1..44e8378 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq3_s_q8_1_dp4a.cl.h"
-@@ -5551,7 +5752,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -5551,7 +5764,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      }
  
      // gemm_noshuffle_iq3_xxs_q8_1_dp4a
@@ -22746,7 +22763,7 @@ index 6dd93a1..44e8378 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq3_xxs_q8_1_dp4a.cl.h"
-@@ -5638,7 +5839,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -5638,7 +5851,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      }
  
      // gemm_noshuffle_iq2_s_q8_1_dp4a
@@ -22755,7 +22772,7 @@ index 6dd93a1..44e8378 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq2_s_q8_1_dp4a.cl.h"
-@@ -5656,7 +5857,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -5656,7 +5869,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      }
  
      // gemm_noshuffle_iq2_xs_q8_1_dp4a
@@ -22764,7 +22781,7 @@ index 6dd93a1..44e8378 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq2_xs_q8_1_dp4a.cl.h"
-@@ -5674,7 +5875,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -5674,7 +5887,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      }
  
      // gemm_noshuffle_iq2_xxs_q8_1_dp4a
@@ -22773,7 +22790,7 @@ index 6dd93a1..44e8378 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq2_xxs_q8_1_dp4a.cl.h"
-@@ -6380,6 +6581,43 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -6380,6 +6593,43 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
          CL_CHECK((backend_ctx->kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4 = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4", &err), err));
          CL_CHECK(clReleaseProgram(prog));
          GGML_LOG_CONT(".");
@@ -22817,7 +22834,7 @@ index 6dd93a1..44e8378 100644
      }
  
      // gemv_noshuffle_iq4_nl_f32
-@@ -7703,6 +7941,20 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
+@@ -7703,6 +7953,20 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
      load_cl_kernels_gemm_coopk(backend_ctx);
  #endif // GGML_OPENCL_USE_ADRENO_KERNELS
      GGML_LOG_CONT("\n");
@@ -22838,7 +22855,21 @@ index 6dd93a1..44e8378 100644
      backend_ctx->kernels_loaded = true;
  }
  
-@@ -9160,6 +9412,8 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -9059,12 +9323,7 @@ static void ggml_opencl_print_backend_info(ggml_backend_opencl_device_context *
+ #endif // GGML_OPENCL_USE_ADRENO_KERNELS
+ 
+     if (backend_ctx->adreno_use_large_buffer) {
+-        if (!backend_ctx->adreno_has_large_buffer) {
+-            GGML_LOG_INFO("ggml_opencl: Adreno large buffer requested but not supported by driver, will use regular buffer\n");
+-            backend_ctx->adreno_use_large_buffer = false;
+-        } else {
+-            GGML_LOG_INFO("ggml_opencl: Adreno large buffer enabled\n");
+-        }
++        GGML_LOG_INFO("ggml_opencl: Adreno large buffer enabled\n");
+     }
+ 
+     if (dev_ctx->opfilter) {
+@@ -9160,6 +9419,8 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
      GGML_ASSERT(dev_ctx->platform);
      GGML_ASSERT(dev_ctx->device);
  
@@ -22847,7 +22878,7 @@ index 6dd93a1..44e8378 100644
      if (dev_ctx->backend_ctx) {
          return dev_ctx->backend_ctx;
      }
-@@ -9247,6 +9501,14 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -9247,6 +9508,14 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
      backend_ctx->has_integer_dot =
          strstr(ext_buffer.data(), "cl_khr_integer_dot_product") != NULL;
  
@@ -22862,7 +22893,7 @@ index 6dd93a1..44e8378 100644
      cl_uint base_align_in_bits;
      CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_MEM_BASE_ADDR_ALIGN, sizeof(cl_uint), &base_align_in_bits, NULL));
      GGML_ASSERT(base_align_in_bits % 8u == 0);
-@@ -9287,8 +9549,17 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -9287,8 +9556,21 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
  #endif
  
      // determine whether to use large buffer for Adreno
@@ -22879,10 +22910,14 @@ index 6dd93a1..44e8378 100644
 +    }
 +    backend_ctx->adreno_use_large_buffer =
 +        adreno_large_buffer_requested && backend_ctx->adreno_has_large_buffer;
++    if (backend_ctx->adreno_use_large_buffer && !ggml_opencl_compiler_accepts(dev_ctx->context, device, ggml_opencl_make_compile_opts(backend_ctx.get()))) {
++        GGML_LOG_INFO("ggml_opencl: Adreno large buffer requested but the compiler rejects -qcom-enable-large-buffer, will use regular buffer\n");
++        backend_ctx->adreno_use_large_buffer = false;
++    }
  
      backend_ctx->kernel_compile_opts = ggml_opencl_make_compile_opts(backend_ctx.get());
      CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_MAX_COMPUTE_UNITS,
-@@ -9349,8 +9620,15 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -9349,8 +9631,15 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
      //)));
      cl_command_queue_properties command_queue_props = 0;
  #ifdef GGML_OPENCL_PROFILING
@@ -22899,7 +22934,7 @@ index 6dd93a1..44e8378 100644
      CL_CHECK((backend_ctx->queue = clCreateCommandQueue(context, device, command_queue_props, &err), err));
  
      // delay kernel loading until the first buffer is created
-@@ -9399,6 +9677,11 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -9399,6 +9688,11 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
          backend_ctx->f16_mrow_rpt = (v == 2 || v == 4 || v == 8 || v == 16) ? v : 1;
      }
  
@@ -22911,7 +22946,7 @@ index 6dd93a1..44e8378 100644
      dev_ctx->backend_ctx = backend_ctx.release();
      return dev_ctx->backend_ctx;
  }
-@@ -17644,14 +17927,23 @@ static const char * ggml_backend_opencl_buffer_type_get_name(ggml_backend_buffer
+@@ -17644,14 +17938,23 @@ static const char * ggml_backend_opencl_buffer_type_get_name(ggml_backend_buffer
      GGML_UNUSED(buffer_type);
  }
  
@@ -22937,7 +22972,7 @@ index 6dd93a1..44e8378 100644
  
      // clCreateBuffer returns -61 for size 0
      size = std::max(size, (size_t)1);
-@@ -17908,6 +18200,26 @@ static struct ggml_backend_reg_i ggml_backend_opencl_reg_i = {
+@@ -17908,6 +18211,26 @@ static struct ggml_backend_reg_i ggml_backend_opencl_reg_i = {
      /* .get_proc_address = */ NULL,
  };
  
@@ -22964,7 +22999,7 @@ index 6dd93a1..44e8378 100644
  ggml_backend_reg_t ggml_backend_opencl_reg(void) {
      static std::mutex mutex;
      static ggml_backend_reg reg;
-@@ -17927,6 +18239,14 @@ ggml_backend_reg_t ggml_backend_opencl_reg(void) {
+@@ -17927,6 +18250,14 @@ ggml_backend_reg_t ggml_backend_opencl_reg(void) {
          /* .context     = */ NULL,
      };
  
@@ -22979,7 +23014,7 @@ index 6dd93a1..44e8378 100644
      return &reg;
  }
  
-@@ -25793,9 +26113,11 @@ static void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_t
+@@ -25793,9 +26124,11 @@ static void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_t
          static const char * q4_0_dense_dp4a_env = getenv("GGML_OPENCL_Q4_0_DENSE_DP4A");
          bool q4_0_dense_dp4a_on = q4_0_dense_dp4a_env
              ? (atoi(q4_0_dense_dp4a_env) != 0)
