@@ -17826,15 +17826,17 @@ index 67e8ec6..8f0eef0 100644
                      w += HMX_FP16_TILE_N_ELMS;
                  }
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-index 11d52a9..1fef467 100644
+index 11d52a9..f9b6193 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-@@ -6,6 +6,11 @@
+@@ -6,6 +6,13 @@
  
  #pragma clang diagnostic ignored "-Wunused-function"
  
 +#if defined(__HVX_ARCH__) && __HVX_ARCH__ < 73
-+volatile uint32_t htp_dma_src_bypass = 1;
++// Bring-up on a Snapdragon 888 (v68) showed both flags must be 0: with src bypass on, the first
++// VTCM -> DDR transfer faults the DSP; with dst bypass on, the same op faults as well.
++volatile uint32_t htp_dma_src_bypass = 0;
 +volatile uint32_t htp_dma_dst_bypass = 0;
 +#endif
 +
@@ -17842,10 +17844,10 @@ index 11d52a9..1fef467 100644
      if (x <= 1) {
          return 1;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-index 28d0611..66c060b 100644
+index 28d0611..2ba5acd 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.h
-@@ -11,6 +11,20 @@
+@@ -11,6 +11,21 @@
  
  #include "htp-trace.h"
  
@@ -17853,7 +17855,8 @@ index 28d0611..66c060b 100644
 +// while bringing up the original v68 port), so it stays off there; v73+ keep it on.
 +#if defined(__HVX_ARCH__) && __HVX_ARCH__ < 73
 +// v68/v69 bring-up: the flags are variables so they can be changed at run time (see
-+// htp_iface_start: GGML_HEXAGON_NHMX=16..19 selects src/dst bypass). Defaults: src 1, dst 0.
++// htp_iface_start: GGML_HEXAGON_NHMX=16..19 selects src/dst bypass). Defaults: src 0, dst 0 (the
++// only combination that works on v68; see dma-queue.c).
 +extern volatile uint32_t htp_dma_src_bypass;
 +extern volatile uint32_t htp_dma_dst_bypass;
 +#define HTP_DMA_SRC_BYPASS htp_dma_src_bypass
@@ -17866,7 +17869,7 @@ index 28d0611..66c060b 100644
  #ifdef __cplusplus
  extern "C" {
  #endif
-@@ -203,8 +217,8 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
+@@ -203,8 +218,8 @@ static inline bool dma_ring_push_single_1d(dma_ring * r, dma_data ddata, size_t
      if (size) {
          desc->next       = NULL;
          desc->desc_size  = 0; // 1D mode
@@ -17877,7 +17880,7 @@ index 28d0611..66c060b 100644
          desc->order      = 0;
          desc->done       = 0;
  
-@@ -236,8 +250,8 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
+@@ -236,8 +251,8 @@ static inline bool dma_ring_push_single_2d(dma_ring * r, dma_data ddata, size_t
      desc->next           = NULL;
      desc->reserved1      = 0;
      desc->desc_size      = 1; // 2d mode
@@ -18023,7 +18026,7 @@ index 5d60c50..ad4e202 100644
              }
  
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..ea7c748 100644
+index 712e898..fee3df1 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 @@ -452,6 +452,17 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
@@ -18033,7 +18036,7 @@ index 712e898..ea7c748 100644
 +#ifndef HTP_HAS_HMX
 +    // HMX-less build (v68/v69): n_hmx is meaningless here. The host passes GGML_HEXAGON_NHMX through
 +    // for bring-up experiments: 16 + (dst_bypass << 1) + src_bypass overrides the DMA descriptor
-+    // bypass flags (16: 0/0, 17: src 1/dst 0 = default, 18: src 0/dst 1, 19: 1/1).
++    // bypass flags (16: 0/0 = default, 17: src 1/dst 0, 18: src 0/dst 1, 19: 1/1). Only 0/0 works on v68.
 +    if (n_hmx >= 16) {
 +        htp_dma_src_bypass = (n_hmx - 16) & 1;
 +        htp_dma_dst_bypass = ((n_hmx - 16) >> 1) & 1;
