@@ -33,7 +33,7 @@ buildscript {
         //   devices. Pre-existing, out of scope for this bump.
         targetSdkVersion = 36
         ndkVersion = "30.0.16248370"
-        kotlinVersion = "2.4.21"
+        kotlinVersion = "2.5.0"
     }
     repositories {
         google()
@@ -50,7 +50,7 @@ buildscript {
         // or renamed DSL entries, but only the CI Android build proves the
         // plugin runs against 9.5.1. Revert to the unversioned classpath if
         // a future RN ships a newer AGP.
-        classpath("com.android.tools.build:gradle:9.5.1")
+        classpath("com.android.tools.build:gradle:9.5.3")
         classpath("com.facebook.react:react-native-gradle-plugin")
         // Pin to ext.kotlinVersion (2.4.21). Left unversioned, this resolves to
         // RN's catalog default (2.2.0) via react-native-gradle-plugin, while the
@@ -59,7 +59,7 @@ buildscript {
         // version of Kotlin ... metadata version is 2.4.0, but the compiler
         // version 2.2.0 can read versions up to 2.3.0". Keep in sync with
         // kotlinVersion above (Firebase BoM 35 requires KGP >= 2.4.0).
-        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21")
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0")
 
         // KSP (Kotlin Symbol Processing) for Room. Replaces kapt, which
         // Room 2.8.5's processor cannot run under Kotlin 2.4.21: kapt fails

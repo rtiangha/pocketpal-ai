@@ -251,7 +251,7 @@ dependencies {
 
     // The Firebase Android BoM (Bill of Materials) lets you manage all your Firebase library versions 
     // by specifying only one version — the BoM's version.
-    implementation platform('com.google.firebase:firebase-bom:35.2.0')
+    implementation platform('com.google.firebase:firebase-bom:35.3.0')
     implementation 'com.google.firebase:firebase-appcheck-playintegrity'
     implementation 'com.google.firebase:firebase-appcheck-debug'
 
@@ -264,7 +264,7 @@ dependencies {
     // WorkManager for DownloadModule
     implementation "androidx.work:work-runtime-ktx:2.12.0"
     // Lifecycle for DownloadModule
-    implementation "androidx.lifecycle:lifecycle-livedata-ktx:2.11.0"
+    implementation "androidx.lifecycle:lifecycle-livedata-ktx:2.11.1"
     // Coroutines for DownloadModule (wait)
     implementation "androidx.concurrent:concurrent-futures-ktx:1.3.0" 
 
@@ -281,13 +281,13 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.16")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.test:core-ktx:1.7.0")
     testImplementation("androidx.room:room-testing:$room_version")
-    testImplementation("androidx.sqlite:sqlite-bundled-jvm:2.6.1")
+    testImplementation("androidx.sqlite:sqlite-bundled-jvm:2.7.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
     testImplementation("androidx.work:work-testing:2.12.0")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }
 
 // openiap-google's Compose helper (IapContext) is unreferenced; Gson is used by OpenIapModule.
