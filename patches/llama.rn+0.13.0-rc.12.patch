@@ -17926,7 +17926,7 @@ index 1952aaa..e54eeb1 100644
  
  #endif // HMX_UTILS_H
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
-index e87a30d..5b86264 100644
+index e87a30d..e07a01f 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 @@ -9,6 +9,45 @@
@@ -17975,7 +17975,7 @@ index e87a30d..5b86264 100644
  #define hvx_vmem(A)   *((HVX_Vector *)(A))
  #define hvx_vmemu(A)  *((HVX_UVector *)(A))
  
-@@ -210,6 +249,36 @@ static inline HVX_Vector hvx_vec_i16_from_hf_rnd_sat(HVX_Vector vin) {
+@@ -210,6 +249,53 @@ static inline HVX_Vector hvx_vec_i16_from_hf_rnd_sat(HVX_Vector vin) {
      return Q6_Vh_vround_VwVw_sat(vsf_1, vsf_0);
  }
  
@@ -18002,10 +18002,27 @@ index e87a30d..5b86264 100644
 +    return Q6_V_vmux_QVV(is_neg, Q6_V_vor_VV(res, Q6_Vh_vsplat_R(0x8000)), res);
 +}
 +
-+// fp16 -> int16 (vconv_h_hf is v73+). Rounds to nearest and saturates; the only caller (the fp16
-+// exp2 kernel) just needs floor(x) +/- 1 with the fraction computed from the result.
++// fp16 -> int16 (vconv_h_hf is v73+), truncating toward zero and saturating, like the instruction
++// (hvx_vec_exp2_f16 relies on the truncation: k = trunc(x - 0.5)). Built from sign / exponent /
++// mantissa by hand; right shifts by a variable amount are done as four conditional power-of-two steps.
 +static inline HVX_Vector Q6_Vh_equals_Vhf(HVX_Vector const in) {
-+    return hvx_vec_i16_from_hf_rnd_sat(in);
++    const HVX_Vector vzero = Q6_V_vzero();
++    HVX_VectorPred is_neg = Q6_Q_vcmp_gt_VhVh(vzero, in);
++    HVX_Vector expo = Q6_V_vand_VV(Q6_Vuh_vlsr_VuhR(in, 10), Q6_Vh_vsplat_R(0x1f));
++    HVX_Vector e    = Q6_Vh_vsub_VhVh(expo, Q6_Vh_vsplat_R(15));                       // unbiased exponent
++    HVX_Vector mant = Q6_V_vor_VV(Q6_V_vand_VV(in, Q6_Vh_vsplat_R(0x3ff)), Q6_Vh_vsplat_R(0x400));
++    HVX_Vector left = Q6_Vh_vasl_VhVh(mant, Q6_Vh_vsub_VhVh(e, Q6_Vh_vsplat_R(10)));    // e in [11, 14]
++    HVX_Vector r    = Q6_Vh_vsub_VhVh(Q6_Vh_vsplat_R(10), e);                           // e in [0, 10]: shift right by r
++    HVX_Vector right = mant;
++    right = Q6_V_vmux_QVV(Q6_Q_vcmp_eq_VhVh(Q6_V_vand_VV(r, Q6_Vh_vsplat_R(8)), Q6_Vh_vsplat_R(8)), Q6_Vh_vasr_VhR(right, 8), right);
++    right = Q6_V_vmux_QVV(Q6_Q_vcmp_eq_VhVh(Q6_V_vand_VV(r, Q6_Vh_vsplat_R(4)), Q6_Vh_vsplat_R(4)), Q6_Vh_vasr_VhR(right, 4), right);
++    right = Q6_V_vmux_QVV(Q6_Q_vcmp_eq_VhVh(Q6_V_vand_VV(r, Q6_Vh_vsplat_R(2)), Q6_Vh_vsplat_R(2)), Q6_Vh_vasr_VhR(right, 2), right);
++    right = Q6_V_vmux_QVV(Q6_Q_vcmp_eq_VhVh(Q6_V_vand_VV(r, Q6_Vh_vsplat_R(1)), Q6_Vh_vsplat_R(1)), Q6_Vh_vasr_VhR(right, 1), right);
++    HVX_Vector mag  = Q6_V_vmux_QVV(Q6_Q_vcmp_gt_VhVh(e, Q6_Vh_vsplat_R(10)), left, right);
++    mag             = Q6_V_vmux_QVV(Q6_Q_vcmp_gt_VhVh(vzero, e), vzero, mag);          // |x| < 1 -> 0
++    HVX_Vector res  = Q6_V_vmux_QVV(is_neg, Q6_Vh_vsub_VhVh(vzero, mag), mag);
++    HVX_Vector sat  = Q6_V_vmux_QVV(is_neg, Q6_Vh_vsplat_R(0x8000), Q6_Vh_vsplat_R(0x7fff));
++    return Q6_V_vmux_QVV(Q6_Q_vcmp_gt_VhVh(e, Q6_Vh_vsplat_R(14)), sat, res);          // overflow, inf, nan
 +}
 +#endif
 +
