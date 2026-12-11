@@ -62,12 +62,16 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v7
 
-      # Cache node_modules
+      # Cache node_modules (scoped to this job and hashed against lockfile/manifests/patches)
       - name: Cache node_modules
+        id: cache-node-modules
         uses: actions/cache@v6
         with:
           path: node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('yarn.lock', 'patches/**', 'scripts/postinstall.sh', 'scripts/fetch-ggml-vulkan.sh', 'scripts/llama-rn-ggml-vulkan.patch') }}
+          key: ${{ runner.os }}-build-and-test-nm-${{ hashFiles('package.json', 'yarn.lock', 'patches/**', 'scripts/postinstall.sh', 'scripts/fetch-ggml-vulkan.sh', 'scripts/llama-rn-ggml-vulkan.patch') }}
+          restore-keys: |
+            ${{ runner.os }}-build-and-test-nm-
+            ${{ runner.os }}-
 
       # Step 2: Set up Node.js environment
       - name: Set up Node.js
@@ -79,9 +83,13 @@ jobs:
       - name: Install Yarn
         run: npm install -g yarn
 
-      # Step 3: Install dependencies and iOS Pods
+      # Step 3: Install dependencies
       - name: Install dependencies
-        run: yarn install
+        run: |
+          if [ -L node_modules ] || { [ -e node_modules ] && [ ! -d node_modules ]; }; then
+            rm -rf node_modules
+          fi
+          yarn install --frozen-lockfile
 
       # Step 4: Validate l10n files
       - name: Validate l10n files
@@ -134,7 +142,11 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('yarn.lock', 'patches/**', 'scripts/postinstall.sh', 'scripts/fetch-ggml-vulkan.sh', 'scripts/llama-rn-ggml-vulkan.patch') }}
+          key: ${{ runner.os }}-build-android-nm-${{ hashFiles('package.json', 'yarn.lock', 'patches/**', 'scripts/postinstall.sh', 'scripts/fetch-ggml-vulkan.sh', 'scripts/llama-rn-ggml-vulkan.patch') }}
+          restore-keys: |
+            ${{ runner.os }}-build-android-nm-
+            ${{ runner.os }}-build-and-test-nm-
+            ${{ runner.os }}-
 
       - name: Compare render performance with the base
         env:
@@ -184,16 +196,24 @@ jobs:
 
       # Cache node_modules
       - name: Cache node_modules
+        id: cache-node-modules
         uses: actions/cache@v6
         with:
           path: node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('yarn.lock', 'patches/**', 'scripts/postinstall.sh', 'scripts/fetch-ggml-vulkan.sh', 'scripts/llama-rn-ggml-vulkan.patch') }}
+          key: ${{ runner.os }}-build-android-nm-${{ hashFiles('package.json', 'yarn.lock', 'patches/**', 'scripts/postinstall.sh', 'scripts/fetch-ggml-vulkan.sh', 'scripts/llama-rn-ggml-vulkan.patch') }}
+          restore-keys: |
+            ${{ runner.os }}-build-android-nm-
+            ${{ runner.os }}-
 
       - name: Install Yarn
         run: npm install -g yarn
 
       - name: Install dependencies
-        run: yarn install
+        run: |
+          if [ -L node_modules ] || { [ -e node_modules ] && [ ! -d node_modules ]; }; then
+            rm -rf node_modules
+          fi
+          yarn install --frozen-lockfile
 
       - name: Inject the app commit hash and branch into the About screen
         # Writes src/config/buildInfo.ts from the checked-out commit, so
@@ -561,16 +581,24 @@ jobs:
 
       # Cache node_modules
       - name: Cache node_modules
+        id: cache-node-modules
         uses: actions/cache@v6
         with:
           path: node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('yarn.lock', 'patches/**', 'scripts/postinstall.sh', 'scripts/fetch-ggml-vulkan.sh', 'scripts/llama-rn-ggml-vulkan.patch') }}
+          key: ${{ runner.os }}-build-ios-nm-${{ hashFiles('package.json', 'yarn.lock', 'patches/**', 'scripts/postinstall.sh', 'scripts/fetch-ggml-vulkan.sh', 'scripts/llama-rn-ggml-vulkan.patch') }}
+          restore-keys: |
+            ${{ runner.os }}-build-ios-nm-
+            ${{ runner.os }}-
 
       - name: Install Yarn
         run: npm install -g yarn
 
       - name: Install dependencies
-        run: yarn install
+        run: |
+          if [ -L node_modules ] || { [ -e node_modules ] && [ ! -d node_modules ]; }; then
+            rm -rf node_modules
+          fi
+          yarn install --frozen-lockfile
 
       - name: Restore enriched-markdown native assets
         # A cached node_modules can hold a failed download. Run directly, the script
@@ -620,7 +648,7 @@ jobs:
             <key>CLIENT_ID</key>
             <string>dummy-client-id.apps.googleusercontent.com</string>
             <key>REVERSED_CLIENT_ID</key>
-            <string>com.googleusercontent.apps.dummy-client-id</string>
+            <string>com.googleusercontent.apps.dummy-ios-client-id</string>
             <key>API_KEY</key>
             <string>dummy-api-key-for-ci-builds</string>
             <key>GCM_SENDER_ID</key>
@@ -730,3 +758,4 @@ jobs:
         run: |
           products=ios/build/Build/Products/Release-iphoneos
           scripts/verify-ios-symbol-overlap.sh --self-test "$products/llama-rn/libllama-rn.a" "$products/whisper-rn/libwhisper-rn.a"
+
