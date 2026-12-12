@@ -1,0 +1,138 @@
+name: Hexagon v68 op tests
+
+# Builds llama.cpp's test-backend-ops for the Snapdragon 888 (Hexagon v68) with the app's patched
+# Hexagon backend, so every op can be checked against the CPU on the phone with adb. Manual only:
+#   Actions -> "Hexagon v68 op tests" -> Run workflow, then download the artifact.
+# Run it on the phone with run-on-device.sh (see that file).
+on:
+  workflow_dispatch:
+    inputs:
+      llama_cpp_ref:
+        description: >-
+          Upstream llama.cpp tag or commit whose tests and ggml core are used. Must match the ggml
+          that llama.rn 0.13.0-rc.12 vendors (b12445 does; its Hexagon backend is replaced below).
+        required: false
+        default: b12445
+      htp_debug:
+        description: Build the v68 DSP skel with debug logging (adsprpc logcat tag)
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  build-test-backend-ops:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out the app
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26.13.1'
+
+      - name: Set up the Hexagon SDK
+        uses: ./.github/actions/setup-hexagon-sdk
+
+      # The app's Hexagon changes live in patches/llama.rn+*.patch, applied to node_modules/llama.rn
+      # by patch-package. Reproduce that here without installing the whole app: unpack the same npm
+      # tarball and apply the same patch. This must happen OUTSIDE the checked-out repository: inside
+      # a git work tree, `git apply` silently skips patch paths that are not under the current
+      # directory, which would leave the sources unpatched.
+      - name: Unpack llama.rn and apply the app's patch
+        run: |
+          set -euo pipefail
+          VER=$(node -p "require('./package.json').dependencies['llama.rn']")
+          echo "llama.rn version: ${VER}"
+          RN_WORK="${RUNNER_TEMP}/rnwork"
+          rm -rf "${RN_WORK}" && mkdir -p "${RN_WORK}/node_modules/llama.rn"
+          echo "RN_WORK=${RN_WORK}" >> "$GITHUB_ENV"
+          PATCH="${GITHUB_WORKSPACE}/patches/llama.rn+${VER}.patch"
+          test -s "${PATCH}" || { echo "::error::${PATCH} not found"; exit 1; }
+          cd "${RN_WORK}"
+          npm pack "llama.rn@${VER}" --silent
+          tar -xzf llama.rn-*.tgz -C node_modules/llama.rn --strip-components=1
+          git apply --whitespace=nowarn "${PATCH}"
+          HEX=node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon
+          test -f "${HEX}/htp/main.c" || { echo "::error::${HEX}/htp/main.c missing from the llama.rn package"; exit 1; }
+          grep -q HTP_HAS_HMX "${HEX}/htp/CMakeLists.txt" || { echo "::error::The patch was applied but has no Hexagon v68 changes (HTP_HAS_HMX missing). Is patches/llama.rn+${VER}.patch the latest one?"; exit 1; }
+          echo "patched Hexagon sources OK"
+
+      - name: Fetch upstream llama.cpp and swap in the patched Hexagon backend
+        env:
+          LLAMA_CPP_REF: ${{ inputs.llama_cpp_ref }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp llama.cpp
+          HEX=llama.cpp/ggml/src/ggml-hexagon
+          rm -rf "${HEX}"
+          cp -r "${RN_WORK}/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon" "${HEX}"
+          # Build only the v68 skel: the test binary is for this phone, and each skel costs build time.
+          python3 - "${HEX}/CMakeLists.txt" <<'PY'
+          import re, sys
+          p = sys.argv[1]
+          s = open(p).read()
+          s, n = re.subn(r'^build_htp_skel\(v(73|75|79|81|85)\)\n', '', s, flags=re.M)
+          marker = '# Install Hexagon skels required at runtime'
+          assert marker in s, 'marker not found'
+          s = s.replace(marker, 'build_htp_skel(v68)\n\n' + marker, 1)
+          open(p, 'w').write(s)
+          print('removed', n, 'skel lines, added v68')
+          PY
+          grep -n "build_htp_skel(" "${HEX}/CMakeLists.txt"
+
+      - name: Locate the Android NDK
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "${NDK}" ] || [ ! -d "${NDK}" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" > /dev/null
+            NDK="${ANDROID_HOME}/ndk/27.2.12479018"
+          fi
+          echo "Using NDK ${NDK}"
+          echo "ANDROID_NDK_ROOT=${NDK}" >> "$GITHUB_ENV"
+          command -v ninja >/dev/null || sudo apt-get install -y ninja-build
+
+      - name: Build test-backend-ops
+        env:
+          HTP_DEBUG: ${{ inputs.htp_debug && 'ON' || 'OFF' }}
+        run: |
+          set -euo pipefail
+          cd llama.cpp
+          cp docs/backend/snapdragon/CMakeUserPresets.json .
+          export DEFAULT_HLOS_ARCH=64 DEFAULT_TOOLS_VARIANT=toolv21 DEFAULT_NO_QURT_INC=0
+          # The preset targets armv8.7a (i8mm); the Snapdragon 888 has no i8mm, so build for armv8.2a+dotprod.
+          FLAGS="-march=armv8.2a+fp16+dotprod -fvectorize -ffp-model=fast -fno-finite-math-only -flto -D_GNU_SOURCE"
+          cmake --preset arm64-android-snapdragon-release -B build \
+            -DGGML_OPENCL=OFF \
+            -DGGML_HEXAGON_HTP_DEBUG="${HTP_DEBUG}" \
+            -DCMAKE_C_FLAGS="${FLAGS}" -DCMAKE_CXX_FLAGS="${FLAGS}"
+          # The DSP skel is a separate ExternalProject (target htp-v68) that building test-backend-ops
+          # alone does not trigger, so name it explicitly.
+          cmake --build build --target htp-v68 test-backend-ops -j"$(nproc)"
+          echo "---- skel:"
+          find build -name 'libggml-htp-v68.so' -exec ls -l {} \;
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          cd llama.cpp
+          mkdir -p ../pkg/lib ../pkg/bin
+          cp build/bin/test-backend-ops ../pkg/bin/
+          find build -name 'libggml*.so' -exec cp --update=none {} ../pkg/lib/ \;
+          test -s ../pkg/lib/libggml-htp-v68.so || { echo "::error::libggml-htp-v68.so was not built"; exit 1; }
+          python3 - ../pkg/lib/libggml-htp-v68.so <<'PY'
+          import struct, sys
+          head = open(sys.argv[1], 'rb').read(20)
+          assert head[:4] == b'\x7fELF' and struct.unpack('<H', head[18:20])[0] == 164, 'not a Hexagon ELF'
+          print('libggml-htp-v68.so is a Hexagon (QDSP6) ELF')
+          PY
+          ls -l ../pkg/bin ../pkg/lib
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: hexagon-v68-test-backend-ops
+          path: pkg
+          if-no-files-found: error
