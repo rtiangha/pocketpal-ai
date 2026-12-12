@@ -345,8 +345,8 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
   // Hexagon: from the loaded library, or synthesized when the Vulkan
   // library is loaded (the standard library is the one that has it).
   if (hexagonDevice) {
-    // Hexagon varies, but 'off' is safest
-    // Conservative: only allow 'off' to avoid runtime errors
+    // Flash attention support varies by DSP generation, so 'off' stays the default, but all
+    // values are selectable so it can be tried (the Hexagon backend implements the op).
     options.push({
       id: 'hexagon',
       label: 'Hexagon',
@@ -354,7 +354,7 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
       devices: [hexagonDevice.deviceName],
       n_gpu_layers: 99,
       default_flash_attn_type: 'off',
-      valid_flash_attn_types: ['off'], // Conservative: only 'off' is guaranteed safe
+      valid_flash_attn_types: ['auto', 'on', 'off'],
       tag: 'Experimental',
       experimental: true,
       platform: 'android',
@@ -370,7 +370,7 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
       devices: undefined,
       n_gpu_layers: 99,
       default_flash_attn_type: 'off',
-      valid_flash_attn_types: ['off'],
+      valid_flash_attn_types: ['auto', 'on', 'off'],
       tag: 'Experimental',
       experimental: true,
       platform: 'android',
