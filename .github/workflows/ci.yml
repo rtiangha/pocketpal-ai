@@ -85,8 +85,18 @@ jobs:
 
       # Step 3: Install dependencies
       - name: Install dependencies
+        env:
+          CACHE_EXACT_HIT: ${{ steps.cache-node-modules.outputs.cache-hit }}
         run: |
           if [ -L node_modules ] || { [ -e node_modules ] && [ ! -d node_modules ]; }; then
+            rm -rf node_modules
+          fi
+          # A restore-key hit can hold node_modules patched by an older
+          # patches/ state. patch-package then fails on any patch file that
+          # changed without a package version bump (forward apply hits the
+          # already-applied hunks, reverse check hits the new ones). Only
+          # trust exact-key hits; reinstall otherwise.
+          if [ "$CACHE_EXACT_HIT" != "true" ]; then
             rm -rf node_modules
           fi
           yarn install --frozen-lockfile
@@ -209,8 +219,18 @@ jobs:
         run: npm install -g yarn
 
       - name: Install dependencies
+        env:
+          CACHE_EXACT_HIT: ${{ steps.cache-node-modules.outputs.cache-hit }}
         run: |
           if [ -L node_modules ] || { [ -e node_modules ] && [ ! -d node_modules ]; }; then
+            rm -rf node_modules
+          fi
+          # A restore-key hit can hold node_modules patched by an older
+          # patches/ state. patch-package then fails on any patch file that
+          # changed without a package version bump (forward apply hits the
+          # already-applied hunks, reverse check hits the new ones). Only
+          # trust exact-key hits; reinstall otherwise.
+          if [ "$CACHE_EXACT_HIT" != "true" ]; then
             rm -rf node_modules
           fi
           yarn install --frozen-lockfile
@@ -594,8 +614,18 @@ jobs:
         run: npm install -g yarn
 
       - name: Install dependencies
+        env:
+          CACHE_EXACT_HIT: ${{ steps.cache-node-modules.outputs.cache-hit }}
         run: |
           if [ -L node_modules ] || { [ -e node_modules ] && [ ! -d node_modules ]; }; then
+            rm -rf node_modules
+          fi
+          # A restore-key hit can hold node_modules patched by an older
+          # patches/ state. patch-package then fails on any patch file that
+          # changed without a package version bump (forward apply hits the
+          # already-applied hunks, reverse check hits the new ones). Only
+          # trust exact-key hits; reinstall otherwise.
+          if [ "$CACHE_EXACT_HIT" != "true" ]; then
             rm -rf node_modules
           fi
           yarn install --frozen-lockfile
