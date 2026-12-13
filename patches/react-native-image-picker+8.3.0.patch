@@ -20,3 +20,16 @@ index 4df93d4..fbdbb45 100644
  
    if defined?(install_modules_dependencies) != nil
      install_modules_dependencies(s)
+diff --git a/node_modules/react-native-image-picker/android/build.gradle b/node_modules/react-native-image-picker/android/build.gradle
+index cecc20d..b058ded 100644
+--- a/node_modules/react-native-image-picker/android/build.gradle
++++ b/node_modules/react-native-image-picker/android/build.gradle
+@@ -8,7 +8,7 @@ if (isNewArchitectureEnabled()) {
+ }
+ 
+ android {
+-    compileSdkVersion 35
++    compileSdkVersion safeExtGet('compileSdkVersion', 35)
+ 
+     def agpVersion = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION
+     if (agpVersion.tokenize('.')[0].toInteger() >= 7) {
