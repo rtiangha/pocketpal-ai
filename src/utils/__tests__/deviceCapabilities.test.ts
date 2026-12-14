@@ -5,6 +5,7 @@ import DeviceInfo from 'react-native-device-info';
 import NativeHardwareInfo from '../../specs/NativeHardwareInfo';
 
 import {checkGpuSupport} from '../deviceCapabilities';
+import {resetAvailableDevicesCache} from '../deviceSelection';
 
 const discover = getBackendDevicesInfo as jest.Mock;
 const getGPUInfo = NativeHardwareInfo.getGPUInfo as jest.Mock;
@@ -27,6 +28,7 @@ describe('checkGpuSupport', () => {
     getGPUInfo.mockResolvedValue({hasAdreno: true});
     getCPUInfo.mockResolvedValue({hasI8mm: true, hasDotProd: true});
     discover.mockReset().mockResolvedValue([]);
+    resetAvailableDevicesCache();
   });
 
   afterEach(() => {

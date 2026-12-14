@@ -674,6 +674,7 @@ describe('BenchmarkRunnerScreen', () => {
             backend: 'HTP',
           })),
         );
+        actualSelection.resetAvailableDevicesCache();
         getDeviceOptions.mockImplementationOnce(
           actualSelection.getDeviceOptions,
         );
@@ -707,6 +708,7 @@ describe('BenchmarkRunnerScreen', () => {
         } finally {
           Platform.OS = originalOS;
           getBackendDevicesInfo.mockReset().mockResolvedValue([]);
+          actualSelection.resetAvailableDevicesCache();
         }
       },
     );

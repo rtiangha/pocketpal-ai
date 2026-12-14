@@ -24,6 +24,7 @@ import {
   ServerConfig,
 } from '../../utils/types';
 import {getDisplayNameFromFilename} from '../../utils/formatters';
+import {resetAvailableDevicesCache} from '../../utils/deviceSelection';
 import {
   getModelMemoryRequirement,
   parseGGUFMetadata,
@@ -187,6 +188,7 @@ describe('ModelStore', () => {
           speculativeEnabled: false,
         };
       });
+      resetAvailableDevicesCache();
       discover.mockReset().mockResolvedValue(discovered(['HTP2', 'HTP0']));
       nativeInit.mockReset().mockResolvedValue({
         release: jest.fn().mockResolvedValue(undefined),

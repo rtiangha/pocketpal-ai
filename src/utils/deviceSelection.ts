@@ -36,25 +36,67 @@ export interface DeviceOption {
 }
 
 /**
- * Get available backend devices from llama.rn
+ * Cached backend enumeration. The device list cannot change within a
+ * process lifetime — the one setting that alters it, the Turnip driver
+ * toggle, requires an app restart — so the first successful enumeration
+ * is reused for the rest of the process. Caching the promise (rather
+ * than the resolved list) also dedupes concurrent callers onto a single
+ * native call. A failed or empty enumeration is not cached: the cache
+ * is cleared so the next caller retries instead of being stuck with an
+ * empty list (preserving the recover-on-later-load behaviour).
  */
-export async function getAvailableDevices(): Promise<
-  NativeBackendDeviceInfo[]
-> {
-  try {
-    const devices = await getBackendDevicesInfo();
-    // TEMPORARY DIAGNOSTIC (device-debug): log the raw native device list.
-    // Remove before merging; this is only to see what the native call
-    // actually returns on the S21.
-    console.log(
-      '[device-debug] getBackendDevicesInfo returned:',
-      JSON.stringify(devices),
-    );
-    return devices || [];
-  } catch (error) {
-    console.warn('Failed to get backend devices info:', error);
-    return [];
+let availableDevicesPromise: Promise<NativeBackendDeviceInfo[]> | null = null;
+
+/**
+ * Get available backend devices from llama.rn (cached; see above).
+ * Never rejects: a failed enumeration resolves to an empty list.
+ */
+export function getAvailableDevices(): Promise<NativeBackendDeviceInfo[]> {
+  if (!availableDevicesPromise) {
+    availableDevicesPromise = (async () => {
+      try {
+        const devices = await getBackendDevicesInfo();
+        if (!devices?.length) {
+          availableDevicesPromise = null;
+          return [];
+        }
+        return devices;
+      } catch (error) {
+        console.warn('Failed to get backend devices info:', error);
+        availableDevicesPromise = null;
+        return [];
+      }
+    })();
   }
+  return availableDevicesPromise;
+}
+
+/**
+ * Drop the cached enumeration. Production code never needs this (the
+ * list is process-lifetime stable); it exists so tests that stub
+ * different native results can start from a clean cache.
+ */
+export function resetAvailableDevicesCache(): void {
+  availableDevicesPromise = null;
+}
+
+/**
+ * Best-effort startup prewarm: kick off backend enumeration early so the
+ * cache is warm before the user reaches Settings, where the four-way
+ * selector otherwise waits on the slow first native enumeration
+ * (Turnip driver load, OpenCL, Hexagon DSP session). Android only —
+ * iOS options are static and never enumerate. Fire-and-forget: errors
+ * are swallowed by getAvailableDevices and the empty result is not
+ * cached, so a failed prewarm simply retries on first real use.
+ */
+export function prewarmDeviceEnumeration(): void {
+  if (Platform.OS !== 'android') {
+    return;
+  }
+  getAvailableDevices().catch(() => {
+    // getAvailableDevices never rejects; catch to satisfy
+    // no-floating-promises if that contract ever changes.
+  });
 }
 
 function selectHexagonDevice(devices: NativeBackendDeviceInfo[]) {
@@ -171,19 +213,6 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
   const openclDevice = devices.find(d => d.type === 'gpu' && !isVulkanGpu(d));
   const vulkanDevice = devices.find(d => isVulkanGpu(d));
 
-  // TEMPORARY DIAGNOSTIC (device-debug): log what the JS side derived from
-  // the native list. Remove before merging.
-  console.log(
-    '[device-debug] getDeviceOptions devices:',
-    JSON.stringify(devices),
-    'hexagonDevice:',
-    hexagonDevice?.deviceName ?? null,
-    'openclDevice:',
-    openclDevice?.deviceName ?? null,
-    'vulkanDevice:',
-    vulkanDevice?.deviceName ?? null,
-  );
-
   // Option 1: CPU (always available, recommended for reliability)
   // CPU supports all flash attention types
   options.push({
@@ -255,13 +284,6 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
       deviceInfo: hexagonDevice,
     });
   }
-
-  // TEMPORARY DIAGNOSTIC (device-debug): log the final option ids.
-  // Remove before merging.
-  console.log(
-    '[device-debug] getDeviceOptions final ids:',
-    options.map(o => o.id).join(','),
-  );
 
   return options;
 }

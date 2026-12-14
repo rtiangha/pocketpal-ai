@@ -2,8 +2,11 @@ import {Platform} from 'react-native';
 import {getBackendDevicesInfo} from 'llama.rn';
 
 import {
+  getAvailableDevices,
   getDeviceOptions,
   isGpuAvailable,
+  prewarmDeviceEnumeration,
+  resetAvailableDevicesCache,
   resolveDeviceSelection,
 } from '../deviceSelection';
 
@@ -21,6 +24,7 @@ describe('Hexagon device selection', () => {
   beforeEach(() => {
     Platform.OS = 'android';
     discover.mockReset().mockResolvedValue([]);
+    resetAvailableDevicesCache();
   });
 
   afterEach(() => {
@@ -132,6 +136,7 @@ describe('Vulkan (Turnip) device selection', () => {
   beforeEach(() => {
     Platform.OS = 'android';
     discover.mockReset().mockResolvedValue([]);
+    resetAvailableDevicesCache();
   });
 
   afterEach(() => {
@@ -187,6 +192,7 @@ describe('Backend options (no restart)', () => {
   beforeEach(() => {
     Platform.OS = 'android';
     discover.mockReset().mockResolvedValue([]);
+    resetAvailableDevicesCache();
   });
 
   afterEach(() => {
@@ -255,5 +261,97 @@ describe('Backend options (no restart)', () => {
 
     const options = await getDeviceOptions();
     expect(options.map(o => o.id)).toEqual(['cpu', 'gpu', 'vulkan']);
+  });
+});
+
+describe('Backend enumeration cache and prewarm', () => {
+  const originalOS = Platform.OS;
+
+  beforeEach(() => {
+    Platform.OS = 'android';
+    discover.mockReset().mockResolvedValue([]);
+    resetAvailableDevicesCache();
+  });
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  it('enumerates natively once across repeated calls', async () => {
+    const devices = [device('HTP0')];
+    discover.mockResolvedValue(devices);
+
+    expect(await getAvailableDevices()).toEqual(devices);
+    expect(await getAvailableDevices()).toEqual(devices);
+    await getDeviceOptions();
+    expect(discover).toHaveBeenCalledTimes(1);
+  });
+
+  it('dedupes concurrent callers onto one native enumeration', async () => {
+    let resolveDiscovery: (devices: unknown[]) => void = () => {};
+    discover.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveDiscovery = resolve;
+        }),
+    );
+
+    const first = getAvailableDevices();
+    const second = getDeviceOptions();
+    resolveDiscovery([device('HTP0')]);
+
+    expect(await first).toEqual([device('HTP0')]);
+    expect((await second).map(o => o.id)).toEqual(['cpu', 'hexagon']);
+    expect(discover).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cache a failed enumeration; the next call retries', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    discover
+      .mockRejectedValueOnce(new Error('Discovery failed'))
+      .mockResolvedValue([device('HTP0')]);
+
+    expect(await getAvailableDevices()).toEqual([]);
+    expect(await getAvailableDevices()).toEqual([device('HTP0')]);
+    expect(discover).toHaveBeenCalledTimes(2);
+    warning.mockRestore();
+  });
+
+  it('does not cache an empty enumeration; the next call retries', async () => {
+    discover.mockResolvedValueOnce([]).mockResolvedValue([device('HTP0')]);
+
+    expect(await getAvailableDevices()).toEqual([]);
+    expect(await getAvailableDevices()).toEqual([device('HTP0')]);
+    expect(discover).toHaveBeenCalledTimes(2);
+  });
+
+  it('prewarm enumerates once and warms the cache for later callers', async () => {
+    discover.mockResolvedValue([device('HTP0')]);
+
+    prewarmDeviceEnumeration();
+    prewarmDeviceEnumeration();
+    expect(await getAvailableDevices()).toEqual([device('HTP0')]);
+    expect(discover).toHaveBeenCalledTimes(1);
+  });
+
+  it('prewarm swallows enumeration failure and leaves retry possible', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    discover
+      .mockRejectedValueOnce(new Error('Discovery failed'))
+      .mockResolvedValue([device('HTP0')]);
+
+    expect(() => prewarmDeviceEnumeration()).not.toThrow();
+    // Let the failed prewarm settle, then a real caller retries.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(await getAvailableDevices()).toEqual([device('HTP0')]);
+    expect(discover).toHaveBeenCalledTimes(2);
+    warning.mockRestore();
+  });
+
+  it('prewarm is a no-op on iOS', async () => {
+    Platform.OS = 'ios';
+    prewarmDeviceEnumeration();
+    expect(discover).not.toHaveBeenCalled();
   });
 });

@@ -13,6 +13,7 @@ import {
 import {createModel} from '../../../../jest/fixtures/models';
 
 import {SettingsScreen} from '../SettingsScreen';
+import {resetAvailableDevicesCache} from '../../../utils/deviceSelection';
 
 import {
   modelStore,
@@ -64,6 +65,7 @@ const render = async (ui: React.ReactElement, options: any = {}) =>
 describe('SettingsScreen', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    resetAvailableDevicesCache();
     jest.spyOn(Keyboard, 'dismiss');
     // Ensure clean timer state for each test
     jest.clearAllTimers();

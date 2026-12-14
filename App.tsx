@@ -23,6 +23,7 @@ import {useDeepLinking} from './src/hooks/useDeepLinking';
 import {useNavigationBarAppearance} from './src/hooks/useNavigationBarAppearance';
 import {Theme} from './src/utils/types';
 import {logBuildInfo} from './src/utils/logBuildInfo';
+import {prewarmDeviceEnumeration} from './src/utils/deviceSelection';
 
 import {l10n, initLocale} from './src/locales';
 import {L10nContext} from './src/utils';
@@ -129,6 +130,19 @@ const App = observer(() => {
     purchaseStore
       .start(__E2E__ ? {store: fakeStore, beforeInit: fakeStore.restore} : {})
       .catch(error => console.warn('Purchase recovery failed:', error));
+  }, []);
+
+  // Prewarm backend enumeration (Android) once the JS thread is idle, so
+  // the Settings four-way backend selector doesn't wait on the slow first
+  // native enumeration. Idle-scheduled rather than first-frame so it
+  // doesn't contend with startup rendering; it also cannot contend with
+  // model auto-load, because ModelStore init awaits the same cached
+  // enumeration (via checkGpuSupport) before reloading any model.
+  // Fire-and-forget and best-effort; a failure retries on first real use.
+  React.useEffect(() => {
+    requestIdleCallback(() => {
+      prewarmDeviceEnumeration();
+    });
   }, []);
 
   return (

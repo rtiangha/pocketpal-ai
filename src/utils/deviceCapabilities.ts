@@ -1,8 +1,8 @@
 import {Platform} from 'react-native';
-import {getBackendDevicesInfo} from 'llama.rn';
 import DeviceInfo from 'react-native-device-info';
 import NativeHardwareInfo from '../specs/NativeHardwareInfo';
 import type {CPUInfo, GPUInfo} from '../specs/NativeHardwareInfo';
+import {getAvailableDevices} from './deviceSelection';
 
 /**
  * Device GPU capabilities result
@@ -51,12 +51,11 @@ export interface CpuInfo {
  * working. That path needs no i8mm CPU feature.
  */
 async function hasVulkanGpuDevice(): Promise<boolean> {
-  try {
-    const devices = await getBackendDevicesInfo();
-    return devices.some(d => d.deviceName?.startsWith('Vulkan'));
-  } catch {
-    return false;
-  }
+  // Through the cached enumeration in deviceSelection: this runs during
+  // ModelStore startup init, so it doubles as the cache warm-up that
+  // keeps the Settings backend selector instant.
+  const devices = await getAvailableDevices();
+  return devices.some(d => d.deviceName?.startsWith('Vulkan'));
 }
 
 /**
