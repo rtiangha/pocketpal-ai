@@ -48,7 +48,12 @@ describe('HtmlPreviewBubble', () => {
     // In-row preview is intentionally JS-disabled so chat history
     // scrolling cannot trigger model-generated CPU-pinning JS.
     expect(webview.props.javaScriptEnabled).toBe(false);
-    expect(webview.props.originWhitelist).toEqual(['about:blank']);
+    // originWhitelist must stay ['*']: react-native-webview opens
+    // whitelist misses in the external browser (Linking.openURL) without
+    // consulting onShouldStartLoadWithRequest, so a restrictive whitelist
+    // would let model HTML bounce link taps out of the app. ['*'] routes
+    // every URL through the callback below, which is the actual guard.
+    expect(webview.props.originWhitelist).toEqual(['*']);
     // Initial about:blank load is allowed; any other navigation is blocked.
     expect(
       webview.props.onShouldStartLoadWithRequest({url: 'about:blank'}),
@@ -76,6 +81,18 @@ describe('HtmlPreviewBubble', () => {
     const modalWebView = getByTestId('html-preview-modal-webview');
     expect(modalWebView.props.javaScriptEnabled).toBe(true);
     expect(modalWebView.props.source.baseUrl).toBe('about:blank');
+    // Same navigation guard as the in-row preview: ['*'] whitelist so
+    // link taps reach the callback instead of the external browser, and
+    // the callback allows only about:blank.
+    expect(modalWebView.props.originWhitelist).toEqual(['*']);
+    expect(
+      modalWebView.props.onShouldStartLoadWithRequest({url: 'about:blank'}),
+    ).toBe(true);
+    expect(
+      modalWebView.props.onShouldStartLoadWithRequest({
+        url: 'https://example.com',
+      }),
+    ).toBe(false);
 
     await fireEvent.press(closeBtn);
     expect(queryByTestId('html-preview-modal-close')).toBeNull();

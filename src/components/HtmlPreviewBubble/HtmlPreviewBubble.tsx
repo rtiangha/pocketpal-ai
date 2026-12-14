@@ -75,7 +75,12 @@ const FRAGMENT_STYLES = `<style>
 
 /**
  * Renders model-supplied HTML inside an isolated WebView. Security envelope:
- *  - originWhitelist + onShouldStartLoadWithRequest pin navigation to about:blank
+ *  - onShouldStartLoadWithRequest pins navigation to about:blank.
+ *    originWhitelist is deliberately ['*']: react-native-webview treats a
+ *    whitelist miss as "open externally" (Linking.openURL) without ever
+ *    consulting the callback, so a restrictive whitelist would bounce link
+ *    taps to the user's browser. ['*'] routes every URL through the
+ *    callback, which allows only about:blank and blocks the rest in-place.
  *  - CSP default-src 'none' blocks all external resource loads
  *  - no onMessage / injectedJavaScript → no native bridge surface
  *  - in-row preview has `javaScriptEnabled={false}` so scrolling chat
@@ -252,7 +257,9 @@ export const HtmlPreviewBubble: React.FC<HtmlPreviewBubbleProps> = ({
             // JS off in the in-row preview — see file-level doc. Layout +
             // CSS still render; interactive content waits for fullscreen.
             javaScriptEnabled={false}
-            originWhitelist={['about:blank']}
+            // ['*'] + callback, not a restrictive whitelist — see
+            // file-level doc (whitelist miss = external browser open).
+            originWhitelist={['*']}
             onShouldStartLoadWithRequest={req => req.url === 'about:blank'}
             scrollEnabled={true}
             style={styles.collapsedWebView}
@@ -359,7 +366,9 @@ export const HtmlPreviewBubble: React.FC<HtmlPreviewBubbleProps> = ({
               <WebView
                 source={{html: wrappedHtml, baseUrl: 'about:blank'}}
                 javaScriptEnabled={true}
-                originWhitelist={['about:blank']}
+                // ['*'] + callback, not a restrictive whitelist — see
+                // file-level doc (whitelist miss = external browser open).
+                originWhitelist={['*']}
                 onShouldStartLoadWithRequest={req => req.url === 'about:blank'}
                 scrollEnabled={true}
                 style={styles.modalWebView}
