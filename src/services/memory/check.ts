@@ -3,10 +3,16 @@ import {need} from './need';
 import {classify} from './policy';
 import type {MemoryCheck, MemoryOperation, MemorySet, TotalRead} from './types';
 
+/** `acceptedNeedBytes`: a tight need the user already accepted fits. */
+export interface CheckOptions {
+  acceptedNeedBytes?: number | null;
+}
+
 export const check = (
   set: MemorySet,
   op: MemoryOperation,
   total: TotalRead,
+  {acceptedNeedBytes}: CheckOptions = {},
 ): MemoryCheck => {
   try {
     const budget = budgetFor(op, total);
@@ -16,7 +22,7 @@ export const check = (
     const {rows, needBytes} = need(set);
     return {
       kind: 'checked',
-      status: classify(needBytes, budget),
+      status: classify(needBytes, budget, acceptedNeedBytes),
       needBytes,
       fitBytes: budget.fitBytes,
       totalBytes: budget.totalBytes,
@@ -30,16 +36,18 @@ export const check = (
 export const checkNow = async (
   set: MemorySet,
   op: MemoryOperation,
+  options?: CheckOptions,
 ): Promise<MemoryCheck> => {
-  const result = check(set, op, await readTotalMemory());
+  const result = check(set, op, await readTotalMemory(), options);
   // Fork (#930): cap the fit line by live free RAM on the surfaces that
   // previously read it (load check, model badge). The context sheet's line
   // was never live-capped, so its synchronous check stays as upstream wrote
-  // it. The cap only ever lowers the line; cold-start and unavailable
-  // behaviour is unchanged.
+  // it, and the speech line keeps upstream's thresholds. The cap only ever
+  // lowers the line; cold-start and unavailable behaviour is unchanged.
   if (
     result.kind !== 'checked' ||
-    op === 'context' ||
+    (op !== 'load' && op !== 'badge') ||
+    result.fitBytes === null ||
     !Number.isFinite(result.fitBytes)
   ) {
     return result;
@@ -51,9 +59,13 @@ export const checkNow = async (
   return {
     ...result,
     fitBytes: liveFreeBytes,
-    status: classify(result.needBytes, {
-      fitBytes: liveFreeBytes,
-      totalBytes: result.totalBytes,
-    }),
+    status: classify(
+      result.needBytes,
+      {
+        fitBytes: liveFreeBytes,
+        totalBytes: result.totalBytes,
+      },
+      options?.acceptedNeedBytes,
+    ),
   };
 };
