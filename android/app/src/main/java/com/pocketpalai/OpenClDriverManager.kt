@@ -99,6 +99,9 @@ object OpenClDriverManager {
     //       OpenCL backend's kernel variants, e.g. GGML_OPENCL_Q6K_GEMV_O4_GLOBAL=0. Only
     //       GGML_OPENCL_* names are accepted, and the file wins over the two markers.
     // Delete a file to switch its options off again.
+    // Precedence: the Settings environment box (turnip/env, applied later in
+    // RNLlama.loadNative) wins over everything set here, including the
+    // warmup-off user setting above; overrides are logged there.
     private fun applyDebugSwitches(context: Context) {
         try {
             val dir = context.getExternalFilesDir(null) ?: return

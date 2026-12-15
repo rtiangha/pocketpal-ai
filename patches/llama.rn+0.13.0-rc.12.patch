@@ -424,10 +424,17 @@ index 00000000..63152687
 +    message(STATUS "rnllama Vulkan backend enabled for ${target_name}")
 +endfunction()
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-index da47b6c7..51f030a8 100644
+index da47b6c7..a937b322 100644
 --- a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 +++ b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-@@ -24,6 +24,7 @@ public class RNLlama {
+@@ -18,12 +18,14 @@ public class RNLlama {
+   public static final String NAME = "RNLlama";
+   private static final String TAG = "RNLlama";
+   private static boolean libsLoaded = false;
++  private static boolean settingsEnvApplied = false;
+ 
+   // HTP (Hexagon Tensor Processor) constants
+   private static final int HTP_DIR_MODE = 0755;  // rwx for owner, rx for group/others
    private static final int HTP_FILE_MODE = 0755;
    private static final String HTP_DIR_NAME = "rnllama-htp";
    private static final String[] HTP_LIBS = {
@@ -435,7 +442,7 @@ index da47b6c7..51f030a8 100644
      "libggml-htp-v73.so",
      "libggml-htp-v75.so",
      "libggml-htp-v79.so",
-@@ -33,8 +34,8 @@ public class RNLlama {
+@@ -33,8 +35,8 @@ public class RNLlama {
    private static final Pattern QUALCOMM_HINT_PATTERN =
      Pattern.compile("(adreno|qcom|qualcomm|snapdragon)", Pattern.CASE_INSENSITIVE);
    private static final Pattern KNOWN_HEXAGON_SOC_PATTERN =
@@ -446,7 +453,7 @@ index da47b6c7..51f030a8 100644
    private static final Pattern SNAPDRAGON_8_SERIES_NAME_PATTERN =
      Pattern.compile("SNAPDRAGON\\s*8");
    private static final Pattern HEXAGON_CODENAME_PATTERN =
-@@ -147,6 +148,30 @@ public class RNLlama {
+@@ -147,6 +149,30 @@ public class RNLlama {
      return true;
    }
  
@@ -477,7 +484,7 @@ index da47b6c7..51f030a8 100644
    private static void extractHtpLibrariesFromAssets(android.content.Context context) {
      File htpDir = resolveHtpDirectory(context);
      if (htpDir == null) {
-@@ -161,6 +186,8 @@ public class RNLlama {
+@@ -161,6 +187,8 @@ public class RNLlama {
        return;
      }
  
@@ -486,7 +493,7 @@ index da47b6c7..51f030a8 100644
      try {
        String htpLibPath = htpDir.getAbsolutePath();
        android.system.Os.setenv("ADSP_LIBRARY_PATH", htpLibPath, true);
-@@ -171,6 +198,197 @@ public class RNLlama {
+@@ -171,6 +199,222 @@ public class RNLlama {
      }
    }
  
@@ -590,6 +597,69 @@ index da47b6c7..51f030a8 100644
 +    }
 +  }
 +
++  // Extra variables from the app's Settings screen (<filesDir>/turnip/env,
++  // KEY=VALUE per line; the historical path is kept so existing installs do
++  // not lose their box contents). Applied unconditionally in loadNative,
++  // before any variant library loads, so GGML_OPENCL_* variables reach the
++  // OpenCL backend even when the Turnip driver is off, and GGML_VK_*
++  // variables still reach ggml-vulkan when it is on. This runs after the
++  // app's own early setenv calls (MainApplication, OpenClDriverManager's
++  // opencl-env flat file and markers), so a variable in the Settings box
++  // wins over those; overrides are logged. RNLLAMA_VK_SELFTEST is one-shot:
++  // it is removed from the file once applied, so a self-test that takes the
++  // GPU driver down does not turn into a crash on every launch. It is only
++  // consumed when the Vulkan variant will actually load
++  // (consumeSelfTest); otherwise the line stays queued for a later launch.
++  private static void applySettingsEnv(ReactApplicationContext context, boolean consumeSelfTest) {
++    if (settingsEnvApplied) return;
++    settingsEnvApplied = true;
++    File envFile = new File(new File(context.getFilesDir(), TURNIP_DIR_NAME), "env");
++    if (!envFile.isFile()) return;
++    java.util.List<String> keptLines = new java.util.ArrayList<>();
++    boolean consumedSelfTest = false;
++    try (BufferedReader envReader = new BufferedReader(new FileReader(envFile))) {
++      String envLine;
++      while ((envLine = envReader.readLine()) != null) {
++        String trimmed = envLine.trim();
++        int eq = trimmed.indexOf('=');
++        if (trimmed.isEmpty() || trimmed.startsWith("#") || eq <= 0) {
++          keptLines.add(envLine);
++          continue;
++        }
++        String key = trimmed.substring(0, eq).trim();
++        String value = trimmed.substring(eq + 1).trim();
++        if (!key.matches("(GGML|RNLLAMA)_[A-Z0-9_]+")) {
++          Log.w(TAG, "Ignoring environment variable " + key + " (only GGML_* and RNLLAMA_* are allowed)");
++          keptLines.add(envLine);
++          continue;
++        }
++        String previous = android.system.Os.getenv(key);
++        android.system.Os.setenv(key, value, true);
++        if (previous != null && !previous.equals(value)) {
++          Log.i(TAG, "Environment from turnip/env: " + key + "=" + value
++              + " (overrides earlier value " + previous + ")");
++        } else {
++          Log.i(TAG, "Environment from turnip/env: " + key + "=" + value);
++        }
++        if (key.equals("RNLLAMA_VK_SELFTEST") && consumeSelfTest) {
++          consumedSelfTest = true;  // do not keep it for the next launch
++        } else {
++          keptLines.add(envLine);
++        }
++      }
++    } catch (Throwable t) {
++      Log.w(TAG, "Could not read turnip/env", t);
++      consumedSelfTest = false;
++    }
++    if (consumedSelfTest) {
++      try (java.io.FileWriter envWriter = new java.io.FileWriter(envFile, false)) {
++        envWriter.write(android.text.TextUtils.join("\n", keptLines));
++      } catch (Throwable t) {
++        Log.w(TAG, "Could not update turnip/env", t);
++      }
++    }
++  }
++
 +  /** @return true when the Vulkan variant with the custom driver should be loaded. */
 +  private static boolean prepareTurnipDriver(ReactApplicationContext context) {
 +    try {
@@ -621,49 +691,11 @@ index da47b6c7..51f030a8 100644
 +      android.system.Os.setenv("RNLLAMA_VK_HOOK_DIR", context.getApplicationInfo().nativeLibraryDir, true);
 +      android.system.Os.setenv("RNLLAMA_VK_TMP_DIR", tmp.getAbsolutePath(), true);
 +      android.system.Os.setenv("RNLLAMA_VK_PIPELINE_CACHE", new File(dir, "pipeline_cache.bin").getAbsolutePath(), true);
-+      // Extra variables from the app's Settings screen (<filesDir>/turnip/env, KEY=VALUE per line).
-+      // RNLLAMA_VK_SELFTEST is one-shot: it is removed from the file once applied, so a self-test that
-+      // takes the GPU driver down does not turn into a crash on every launch.
-+      File envFile = new File(dir, "env");
-+      if (envFile.isFile()) {
-+        java.util.List<String> keptLines = new java.util.ArrayList<>();
-+        boolean consumedSelfTest = false;
-+        try (BufferedReader envReader = new BufferedReader(new FileReader(envFile))) {
-+          String envLine;
-+          while ((envLine = envReader.readLine()) != null) {
-+            String trimmed = envLine.trim();
-+            int eq = trimmed.indexOf('=');
-+            if (trimmed.isEmpty() || trimmed.startsWith("#") || eq <= 0) {
-+              keptLines.add(envLine);
-+              continue;
-+            }
-+            String key = trimmed.substring(0, eq).trim();
-+            String value = trimmed.substring(eq + 1).trim();
-+            if (!key.matches("(GGML|RNLLAMA)_[A-Z0-9_]+")) {
-+              Log.w(TAG, "Ignoring environment variable " + key + " (only GGML_* and RNLLAMA_* are allowed)");
-+              keptLines.add(envLine);
-+              continue;
-+            }
-+            android.system.Os.setenv(key, value, true);
-+            Log.i(TAG, "Environment from turnip/env: " + key + "=" + value);
-+            if (key.equals("RNLLAMA_VK_SELFTEST")) {
-+              consumedSelfTest = true;  // do not keep it for the next launch
-+            } else {
-+              keptLines.add(envLine);
-+            }
-+          }
-+        } catch (Throwable t) {
-+          Log.w(TAG, "Could not read turnip/env", t);
-+          consumedSelfTest = false;
-+        }
-+        if (consumedSelfTest) {
-+          try (java.io.FileWriter envWriter = new java.io.FileWriter(envFile, false)) {
-+            envWriter.write(android.text.TextUtils.join("\n", keptLines));
-+          } catch (Throwable t) {
-+            Log.w(TAG, "Could not update turnip/env", t);
-+          }
-+        }
-+      }
++      // The Settings environment box (<filesDir>/turnip/env) is applied by
++      // applySettingsEnv() in loadNative, after this returns, so the box can
++      // override the defaults set above (e.g. RNLLAMA_VK_PIPELINE_CACHE= to
++      // turn the pipeline cache off) and so it also applies when Turnip is
++      // off (OpenCL variables).
 +      // No automatic Vulkan workarounds: only the environment box applies.
 +      // An empty box runs the driver as it ships; the Safe preset sets the
 +      // known workarounds explicitly.
@@ -684,11 +716,15 @@ index da47b6c7..51f030a8 100644
    public static synchronized boolean loadNative(ReactApplicationContext context) {
      if (libsLoaded) return true;
  
-@@ -193,18 +411,64 @@ public class RNLlama {
+@@ -193,18 +437,68 @@ public class RNLlama {
  
      boolean hasAdreno = hasAdrenoGpuHint();
      boolean hasHexagon = isHexagonSupported();
 +    boolean useTurnipVulkan = prepareTurnipDriver(context);
++    // Settings environment box: unconditional (OpenCL variables apply with
++    // Turnip off), after prepareTurnipDriver so the box wins over the
++    // Turnip defaults, and before any variant library loads below.
++    applySettingsEnv(context, useTurnipVulkan);
  
      try {
        boolean jniLoaded = false;
@@ -750,7 +786,7 @@ index da47b6c7..51f030a8 100644
          if (!jniLoaded && hasDotProd && hasI8mm) {
            if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm")) {
              jniLoaded = true;
-@@ -258,6 +522,9 @@ public class RNLlama {
+@@ -258,6 +552,9 @@ public class RNLlama {
        }
  
        System.loadLibrary("rnllama");
@@ -760,7 +796,7 @@ index da47b6c7..51f030a8 100644
        nativeSetLoadedLibrary(loadedLib);
        libsLoaded = true;
        return true;
-@@ -305,7 +572,8 @@ public class RNLlama {
+@@ -305,7 +602,8 @@ public class RNLlama {
      try {
        System.loadLibrary(libraryName);
        return true;

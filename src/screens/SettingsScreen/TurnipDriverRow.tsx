@@ -91,8 +91,13 @@ export function getActiveTurnipPreset(envText: string): TurnipPreset | null {
   );
 }
 
-/** Variables the driver environment box understands: [name, what it does]. */
-const ENV_HELP: Array<[string, string]> = [
+/**
+ * Variables the environment box understands: [name, what it does]. The
+ * Vulkan entries affect the Vulkan backend; the GGML_OPENCL_ entries at
+ * the end affect the OpenCL backend and apply whether or not the Turnip
+ * driver is on.
+ */
+export const ENV_HELP: Array<[string, string]> = [
   [
     'GGML_VK_UNSUPPORTED_TYPES=Q6_K,Q2_K',
     'Weight types whose matrix multiplications run on the CPU. Unset by default (everything runs on the GPU). The Safe preset sets it to Q6_K, Q2_K, Q3_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS (wrong results on this driver). Set it empty to run everything on the GPU. On a driver with the 8-bit SSBO fix these types compute correctly on the GPU, so the list can be emptied (use the Default preset).',
@@ -184,6 +189,22 @@ const ENV_HELP: Array<[string, string]> = [
   [
     'RNLLAMA_VK_PIPELINE_CACHE=<path>',
     'Path of the file the compiled Vulkan pipelines are saved to and reloaded from (the app sets it to the Turnip pipeline cache automatically; without it the cache is off and pipelines compile on every load). Set it empty to turn the cache off.',
+  ],
+  [
+    'GGML_OPENCL_PROFILE=1',
+    'OpenCL: times every kernel and logs a summary table to logcat when the model is released. Slower while on; for diagnosing speed, not normal use. Presence is what counts — remove the line to turn it off, setting it to 0 does not. Applies whether or not the Turnip driver is on, and wins over the opencl-profile marker file.',
+  ],
+  [
+    'GGML_OPENCL_NO_WARMUP=1',
+    'OpenCL: skips the background kernel warm-up at app start, so the first model load compiles the kernels instead (about 30 seconds the first time, then cached). Presence is what counts — setting it to 0 does not re-enable warm-up. Wins over the "Prepare OpenCL kernels at start" switch above and the opencl-no-warmup marker file; remove the line to follow the switch again.',
+  ],
+  [
+    'GGML_OPENCL_FORCE_Q4_0_DP4A=1',
+    'OpenCL experiment: tries the dense Q4_0 dp4a prefill kernel on devices without cl_khr_integer_dot_product (only cl_qcom_dot_product8). No effect where integer dot product is available. Wrong results or a failed kernel build are possible.',
+  ],
+  [
+    'GGML_OPENCL_ADRENO_USE_LARGE_BUFFER=1',
+    'OpenCL: requests large buffers on Adreno. The app already sets this on newer Snapdragon 8-series phones; elsewhere it only takes effect if the driver supports cl_qcom_large_buffer and its compiler accepts it, otherwise regular buffers are used (logged, not fatal). Presence is what counts — setting it to 0 still requests it, so it cannot turn the app setting off; remove the line instead.',
   ],
 ];
 
@@ -404,8 +425,9 @@ export const TurnipDriverRow: React.FC = () => {
       )}
       {state.systemDriver && (
         <Text variant="labelSmall" style={styles.textDescription}>
-          System driver mode: the run is a clean control — only the self-test
-          variables apply, and the Turnip workarounds are ignored.
+          System driver mode: the run is a clean control — the Turnip
+          workarounds are ignored. OpenCL variables in the box below still
+          apply.
         </Text>
       )}
       {state.importError !== null && (
@@ -451,7 +473,7 @@ export const TurnipDriverRow: React.FC = () => {
         multiline
         autoCapitalize="none"
         autoCorrect={false}
-        label="Driver environment variables"
+        label="Environment variables (Vulkan / OpenCL)"
         placeholder="GGML_VK_DISABLE_F16=1"
         value={envText}
         onChangeText={text => {
@@ -496,7 +518,11 @@ export const TurnipDriverRow: React.FC = () => {
         conservative disables (no 16-bit float shaders, no integer dot product,
         no fusion) — the GPU does the least. The highlighted button is the mode
         the box currently matches. On a driver with the 8-bit SSBO fix, use
-        Default — the workarounds are only needed on a stock driver.
+        Default — the workarounds are only needed on a stock driver. The presets
+        are Vulkan-only and replace the whole box, so they also remove any
+        OpenCL lines (GGML_OPENCL_*) you added by hand; OpenCL variables apply
+        whether or not the Turnip driver is on and win over the opencl-env file.
+        Restart the app after saving.
       </Text>
       <Button
         testID="turnip-env-save-button"
@@ -586,7 +612,9 @@ export const TurnipDriverRow: React.FC = () => {
               localStyles.helpCard,
               {backgroundColor: theme.colors.surface},
             ]}>
-            <Text variant="titleMedium">Driver environment variables</Text>
+            <Text variant="titleMedium">
+              Environment variables (Vulkan / OpenCL)
+            </Text>
             <ScrollView>
               {ENV_HELP.map(([name, description]) => (
                 <View key={name} style={localStyles.helpItem}>

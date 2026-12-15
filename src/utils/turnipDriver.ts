@@ -4,6 +4,8 @@
  * The JS side only manages plain files under <filesDir>/turnip/; the patched llama.rn
  * (RNLlama.java) reads them when the app starts and, if the driver is enabled, loads the
  * Vulkan build of the inference library with the driver injected through libadrenotools.
+ * The env file is the exception: it is applied unconditionally, so GGML_OPENCL_*
+ * variables in the Settings box reach the OpenCL backend even with the driver off.
  * Changes therefore only take effect after the app has been restarted.
  *
  *   enabled       marker file: present = the user turned the Vulkan driver on
@@ -20,7 +22,8 @@
  * System driver mode: with the switch on but no driver installed, the Vulkan variant still
  * loads, on the system (Qualcomm) driver — the native side falls through to the system Vulkan
  * loader. The self-test report lands in the same selftest.txt, so the row shows it exactly
- * like a Turnip run. No Turnip workarounds apply in system mode (the run is a clean control).
+ * like a Turnip run. No Turnip workarounds apply in system mode (the run is a clean control);
+ * OpenCL variables from the env box still apply, as they do with the switch off.
  *
  * A failed package import keeps the previously installed driver: the old driver_name
  * and meta.json are only replaced once the new package has unpacked successfully.
@@ -137,8 +140,10 @@ export async function getTurnipState(): Promise<TurnipState> {
 
 /**
  * Extra environment variables (one KEY=VALUE per line, GGML_* / RNLLAMA_* only) that
- * llama.rn sets before the Vulkan backend starts. Handy for working around driver bugs,
- * e.g. GGML_VK_DISABLE_F16=1 or GGML_VK_UNSUPPORTED_OPS=SSM_CONV.
+ * llama.rn sets before any backend starts, whether or not the Turnip driver is on.
+ * Handy for working around driver bugs, e.g. GGML_VK_DISABLE_F16=1 or
+ * GGML_VK_UNSUPPORTED_OPS=SSM_CONV, and for OpenCL switches such as
+ * GGML_OPENCL_PROFILE=1. The box wins over the opencl-env flat file.
  */
 export async function getTurnipEnv(): Promise<string> {
   if (!isSupported || !(await RNFS.exists(ENV_FILE))) {

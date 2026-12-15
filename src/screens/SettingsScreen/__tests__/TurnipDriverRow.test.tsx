@@ -19,7 +19,11 @@ import {
   setTurnipEnv,
 } from '../../../utils/turnipDriver';
 
-import {getActiveTurnipPreset, TurnipDriverRow} from '../TurnipDriverRow';
+import {
+  ENV_HELP,
+  getActiveTurnipPreset,
+  TurnipDriverRow,
+} from '../TurnipDriverRow';
 
 jest.mock('../../../utils/turnipDriver', () => ({
   getTurnipState: jest.fn(),
@@ -119,7 +123,7 @@ describe('TurnipDriverRow', () => {
     expect(await findByText('Vulkan Ver: system driver')).toBeTruthy();
     expect(
       await findByText(
-        'System driver mode: the run is a clean control — only the self-test variables apply, and the Turnip workarounds are ignored.',
+        'System driver mode: the run is a clean control — the Turnip workarounds are ignored. OpenCL variables in the box below still apply.',
       ),
     ).toBeTruthy();
     expect(
@@ -407,6 +411,21 @@ describe('TurnipDriverRow', () => {
 
     it('ignores surrounding whitespace and blank lines', () => {
       expect(getActiveTurnipPreset('  ' + SAFE_ENV + '  \n\n')).toBe('safe');
+    });
+
+    it('treats a box with an OpenCL line as hand-edited (presets are Vulkan-only)', () => {
+      expect(getActiveTurnipPreset('GGML_OPENCL_PROFILE=1')).toBeNull();
+      expect(
+        getActiveTurnipPreset(SAFE_ENV + '\nGGML_OPENCL_PROFILE=1'),
+      ).toBeNull();
+    });
+
+    it('documents the OpenCL variables in the help list', () => {
+      const names = ENV_HELP.map(([name]) => name);
+      expect(names).toContain('GGML_OPENCL_PROFILE=1');
+      expect(names).toContain('GGML_OPENCL_NO_WARMUP=1');
+      expect(names).toContain('GGML_OPENCL_FORCE_Q4_0_DP4A=1');
+      expect(names).toContain('GGML_OPENCL_ADRENO_USE_LARGE_BUFFER=1');
     });
 
     // The highlight itself is the Button's `mode` (contained = active).
