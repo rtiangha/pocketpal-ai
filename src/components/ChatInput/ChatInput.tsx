@@ -17,6 +17,7 @@ import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import {observer} from 'mobx-react';
 import {IconButton, Text} from 'react-native-paper';
 
+import {getContrastColor} from '../../utils/colorUtils';
 import {hasVideoCapability} from '../../utils/pal-capabilities';
 
 import {
@@ -418,8 +419,29 @@ export const ChatInput = observer(
       outputRange: ['0deg', '180deg'],
     });
 
-    const onSurfaceColor = currentActivePal?.color?.[0] || theme.colors.text;
-    const onSurfaceColorVariant = onSurfaceColor + '55'; // for disabled state or placeholder text
+    // The composer surface is the Pal's second colour (color[1], passed in
+    // as inputBackgroundColor). Foreground colours must contrast that
+    // surface, not reuse color[0]: with the dark Pal pairs both colours are
+    // dark, so color[0] text on a color[1] background was dark-on-dark
+    // (e.g. #1B3A6B on #2A4470, ~1.2:1). Derive black/white from the
+    // surface luminance instead, as SquarePalCard does for its thumbnail.
+    const palColors = currentActivePal?.color;
+    const inputSurfaceColor =
+      inputBackgroundColor ?? palColors?.[1] ?? theme.colors.surface;
+    const onSurfaceColor = palColors
+      ? getContrastColor(inputSurfaceColor)
+      : theme.colors.text;
+    // 'AA' (67%) keeps the placeholder/disabled variant at >= ~4.4:1 on
+    // every Pal pair; the previous '55' (33%) sat near 2.3:1 even once the
+    // base colour contrasted, and '99' (60%) drops several pairs below 4.5:1.
+    const onSurfaceColorVariant = onSurfaceColor + 'AA';
+    // The Pal selector button sits on color[0]; its chevron needs contrast
+    // against that, not against the input surface.
+    const palButtonBackgroundColor =
+      palColors?.[0] ??
+      (uiStore.colorScheme === 'dark'
+        ? theme.colors.inverseOnSurface
+        : theme.colors.inverseSurface);
     // // Plus button state
     const isPlusButtonEnabled = !isStreaming && isVisionEnabled;
     const plusColor = isPlusButtonEnabled
@@ -592,15 +614,7 @@ export const ChatInput = observer(
                   <TouchableOpacity
                     style={[
                       styles.palBtn,
-                      {
-                        backgroundColor:
-                          uiStore.colorScheme === 'dark'
-                            ? theme.colors.inverseOnSurface
-                            : theme.colors.inverseSurface,
-                      },
-                      currentActivePal?.color && {
-                        backgroundColor: currentActivePal?.color?.[0],
-                      },
+                      {backgroundColor: palButtonBackgroundColor},
                     ]}
                     onPress={onPalBtnPress}
                     accessibilityLabel="Select Pal"
@@ -609,7 +623,9 @@ export const ChatInput = observer(
                       style={{
                         transform: [{rotate: rotateInterpolate}],
                       }}>
-                      <ChevronUpIcon stroke={inputBackgroundColor} />
+                      <ChevronUpIcon
+                        stroke={getContrastColor(palButtonBackgroundColor)}
+                      />
                     </Animated.View>
                   </TouchableOpacity>
 
@@ -675,7 +691,7 @@ export const ChatInput = observer(
                       height={14}
                       stroke={
                         isThinkingEnabled
-                          ? inputBackgroundColor
+                          ? inputSurfaceColor
                           : onSurfaceColorVariant
                       }
                       strokeWidth={2}
@@ -686,7 +702,7 @@ export const ChatInput = observer(
                       style={[
                         styles.thinkingToggleText,
                         isThinkingEnabled
-                          ? {color: inputBackgroundColor}
+                          ? {color: inputSurfaceColor}
                           : {color: onSurfaceColorVariant},
                       ]}>
                       {supportsEffort && isThinkingEnabled && reasoningEffort
@@ -737,13 +753,20 @@ export const ChatInput = observer(
                     onPress={onStartCamera}
                     accessibilityLabel="Start video analysis"
                     accessibilityRole="button">
+                    {/* Inverted chip: background is onSurfaceColor, so the
+                        foreground is the input surface colour it contrasts
+                        (white-on-white with a dark Pal pair otherwise). */}
                     <VideoRecorderIcon
                       width={16}
                       height={16}
-                      stroke="white"
+                      stroke={inputSurfaceColor}
                       strokeWidth={2}
                     />
-                    <Text style={styles.compactButtonText}>
+                    <Text
+                      style={[
+                        styles.compactButtonText,
+                        {color: inputSurfaceColor},
+                      ]}>
                       {l10n.video.startCamera}
                     </Text>
                   </TouchableOpacity>

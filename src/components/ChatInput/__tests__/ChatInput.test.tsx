@@ -447,6 +447,101 @@ describe('input', () => {
     }
   });
 
+  describe('composer foreground contrast against the Pal colour surface', () => {
+    // Regression: foreground used to be color[0] on the color[1] surface,
+    // which is dark-on-dark for the dark Pal pairs (blue-dark #1B3A6B on
+    // #2A4470). It must be derived from the surface luminance instead.
+    const renderWithPalColour = async (color: [string, string]) => {
+      const pal = await palStore.createPal({
+        type: 'local',
+        name: 'Contrast Pal',
+        systemPrompt: 'Test pal',
+        originalSystemPrompt: 'Test pal',
+        isSystemPromptChanged: false,
+        useAIPrompt: false,
+        parameters: {},
+        parameterSchema: [],
+        color,
+        source: 'local',
+      });
+      const originalActivePalId = Object.getOwnPropertyDescriptor(
+        chatSessionStore,
+        'activePalId',
+      );
+      const originalActiveModelId = modelStore.activeModelId;
+      Object.defineProperty(chatSessionStore, 'activePalId', {
+        get: jest.fn(() => pal.id),
+        configurable: true,
+      });
+      runInAction(() => {
+        modelStore.activeModelId = 'model-1';
+      });
+      const restore = () => {
+        runInAction(() => {
+          modelStore.activeModelId = originalActiveModelId;
+        });
+        if (originalActivePalId) {
+          Object.defineProperty(
+            chatSessionStore,
+            'activePalId',
+            originalActivePalId,
+          );
+        }
+      };
+      try {
+        const utils = await render(
+          <UserContext.Provider value={user}>
+            <ChatInput
+              {...{
+                onSendPress: jest.fn(),
+                sendButtonVisibilityMode: 'editing',
+                inputBackgroundColor: color[1],
+              }}
+            />
+          </UserContext.Provider>,
+        );
+        return {...utils, restore};
+      } catch (error) {
+        restore();
+        throw error;
+      }
+    };
+
+    it('uses white text and a readable placeholder on a dark Pal pair', async () => {
+      const {getByTestId, restore} = await renderWithPalColour([
+        '#1B3A6B',
+        '#2A4470',
+      ]);
+      try {
+        const input = getByTestId('chat-input');
+        expect(StyleSheet.flatten(input.props.style).color).toBe('#FFFFFF');
+        expect(input.props.placeholderTextColor).toBe('#FFFFFFAA');
+        expect(
+          StyleSheet.flatten(getByTestId('active-pal-name').props.style).color,
+        ).toBe('#FFFFFF');
+      } finally {
+        restore();
+      }
+    });
+
+    it('uses black text and a readable placeholder on a light Pal pair', async () => {
+      const {getByTestId, restore} = await renderWithPalColour([
+        '#70A6F5',
+        '#D9F2FF',
+      ]);
+      try {
+        const input = getByTestId('chat-input');
+        expect(StyleSheet.flatten(input.props.style).color).toBe('#000000');
+        expect(input.props.placeholderTextColor).toBe('#000000AA');
+        expect(
+          StyleSheet.flatten(getByTestId('active-pal-name').props.style).color,
+        ).toBe('#000000');
+      } finally {
+        restore();
+      }
+    });
+  });
+
   it('shows video button for video pal type', async () => {
     expect.assertions(1);
 
