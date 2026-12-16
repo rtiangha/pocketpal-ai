@@ -28,6 +28,16 @@ const colorPairs: ColorPair[] = [
   {id: 'orange-beige', colors: ['#FFAD50', '#F1EAD9']},
   {id: 'pink-rose', colors: ['#9E204F', '#F6E1EA']},
   {id: 'navy-purple', colors: ['#253375', '#8B94C1']},
+  // Dark-mode pairs: both halves stay dark so the chat input background
+  // (colors[1]) does not glow against a dark UI. colors[0] is a saturated
+  // dark base for the Pal button/card; colors[1] is a muted dark
+  // tone of the same hue for the input surface.
+  {id: 'blue-dark', colors: ['#1B3A6B', '#2A4470']},
+  {id: 'teal-dark', colors: ['#0F5E57', '#1B5A54']},
+  {id: 'green-dark', colors: ['#2F6B33', '#315C36']},
+  {id: 'purple-dark', colors: ['#5B3A8E', '#463266']},
+  {id: 'burgundy-dark', colors: ['#7F1D3A', '#5C2738']},
+  {id: 'amber-dark', colors: ['#8A5A12', '#5F471E']},
 ];
 
 const DualColorCircle = ({

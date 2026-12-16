@@ -35,7 +35,7 @@ describe('ColorSection', () => {
     );
 
     const colorButtons = getAllByTestId('color-button');
-    expect(colorButtons).toHaveLength(9); // Number of color pairs defined in component
+    expect(colorButtons).toHaveLength(15); // Number of color pairs defined in component
   });
 
   it('shows selected state for default color', async () => {
