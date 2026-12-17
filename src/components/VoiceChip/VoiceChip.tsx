@@ -31,7 +31,20 @@ const pickSpeakerIcon = (autoSpeakEnabled: boolean, isPlaying: boolean) => {
  * split-pill — speaker + divider + chevron — when active, playing, or when
  * setup is still needed. Hidden entirely when TTS is unavailable.
  */
-export const VoiceChip: React.FC = observer(() => {
+interface VoiceChipProps {
+  /**
+   * Speaker icon colour for the collapsed (dimmed, transparent-pill) state,
+   * which sits directly on the Pal-coloured composer surface where the
+   * theme icon colour can be near-invisible (e.g. dark-theme
+   * onSurfaceVariant on a light Pal pair, ~1.1:1 before the 50% dimming).
+   * The expanded pill has its own opaque surfaceVariant background, so its
+   * theme/state colours are kept. Defaults to the theme colour.
+   */
+  collapsedIconColor?: string;
+}
+
+export const VoiceChip: React.FC<VoiceChipProps> = observer(props => {
+  const {collapsedIconColor} = props;
   const theme = useTheme();
   const l10n = useContext(L10nContext);
   const styles = createStyles(theme);
@@ -81,7 +94,9 @@ export const VoiceChip: React.FC = observer(() => {
   const CurrentSpeakerIcon = pickSpeakerIcon(autoSpeakEnabled, isPlaying);
   const speakerIconColor = isPlaying
     ? theme.colors.primary
-    : theme.colors.onSurfaceVariant;
+    : !shouldExpand && collapsedIconColor
+      ? collapsedIconColor
+      : theme.colors.onSurfaceVariant;
 
   const containerAnimStyle = {
     backgroundColor: progress.interpolate({

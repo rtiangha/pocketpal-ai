@@ -727,7 +727,9 @@ export const ChatInput = observer(
                 {/* Voice chip (TTS) — always present so users can stop
                   audio independently of text generation. Self-gates:
                   returns null when TTS is unavailable. */}
-                <VoiceChip />
+                <VoiceChip
+                  collapsedIconColor={palColors ? onSurfaceColor : undefined}
+                />
 
                 {/* Voice input (ASR) mic. Self-gates: returns null when voice
                   input is unavailable. */}
@@ -735,6 +737,7 @@ export const ChatInput = observer(
                   <MicButton
                     onStart={voiceCapture.start}
                     style={styles.micBeforeSend}
+                    iconColor={palColors ? onSurfaceColor : undefined}
                   />
                 )}
 

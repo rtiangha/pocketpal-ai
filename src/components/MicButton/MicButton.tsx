@@ -20,6 +20,13 @@ interface MicButtonProps {
   /** Start a voice capture. */
   onStart: () => void;
   style?: StyleProp<ViewStyle>;
+  /**
+   * Icon colour override for when the button sits on a Pal-coloured
+   * composer surface, where the theme icon colour can be near-invisible
+   * (e.g. dark-theme onSurfaceVariant on a light Pal pair, ~1.1:1).
+   * Defaults to the theme colour.
+   */
+  iconColor?: string;
 }
 
 /**
@@ -31,7 +38,7 @@ interface MicButtonProps {
  * capture; the composer then shows `VoiceRecordingBar`.
  */
 export const MicButton: React.FC<MicButtonProps> = observer(
-  ({onStart, style}) => {
+  ({onStart, style, iconColor}) => {
     const theme = useTheme();
     const l10n = useContext(L10nContext);
     const [setupOpen, setSetupOpen] = useState(false);
@@ -44,7 +51,7 @@ export const MicButton: React.FC<MicButtonProps> = observer(
       <MicrophoneIcon
         width={18}
         height={18}
-        color={theme.colors.onSurfaceVariant}
+        color={iconColor ?? theme.colors.onSurfaceVariant}
       />
     );
 

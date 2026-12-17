@@ -179,6 +179,18 @@ describe('MicButton', () => {
     expect(icon.props.color).toBe(lightTheme.colors.onSurfaceVariant);
   });
 
+  it('uses iconColor over the theme colour when given (Pal surface)', async () => {
+    const {getByTestId} = await render(
+      <L10nContext.Provider value={l10n.en}>
+        <MicButton onStart={jest.fn()} iconColor="#000000" />
+      </L10nContext.Provider>,
+    );
+    const icon = getByTestId('mic-button').queryAll(
+      node => node.props.color !== undefined,
+    )[0];
+    expect(icon.props.color).toBe('#000000');
+  });
+
   it('is disabled while the permission prompt is open', async () => {
     runInAction(() => {
       asrStore.captureState = 'requesting_perm';

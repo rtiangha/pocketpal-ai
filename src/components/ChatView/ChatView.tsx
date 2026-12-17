@@ -1281,6 +1281,7 @@ export const ChatView = observer(
                 {backgroundColor: inputBackgroundColor},
               ]}>
               <BannerRow
+                palSurfaceColor={activePal?.color?.[1]}
                 messages={messages}
                 htmlPreviewCount={htmlPreviewCount}
                 canIncrease={canIncreaseContext}

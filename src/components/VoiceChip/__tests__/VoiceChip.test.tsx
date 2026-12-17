@@ -104,6 +104,38 @@ describe('VoiceChip', () => {
     expect(speaker.props.accessibilityState).toEqual({selected: true});
   });
 
+  it('collapsed: speaker icon uses collapsedIconColor (Pal surface)', async () => {
+    runInAction(() => {
+      ttsStore.currentVoice = systemVoice;
+      ttsStore.autoSpeakEnabled = false;
+    });
+    const {getByTestId} = await render(
+      <L10nContext.Provider value={l10n.en}>
+        <VoiceChip collapsedIconColor="#000000" />
+      </L10nContext.Provider>,
+    );
+    const icon = getByTestId('voicechip-speaker').queryAll(
+      node => node.props.stroke !== undefined,
+    )[0];
+    expect(icon.props.stroke).toBe('#000000');
+  });
+
+  it('expanded: speaker icon keeps theme colour, not collapsedIconColor', async () => {
+    runInAction(() => {
+      ttsStore.currentVoice = systemVoice;
+      ttsStore.autoSpeakEnabled = true;
+    });
+    const {getByTestId} = await render(
+      <L10nContext.Provider value={l10n.en}>
+        <VoiceChip collapsedIconColor="#000000" />
+      </L10nContext.Provider>,
+    );
+    const icon = getByTestId('voicechip-speaker').queryAll(
+      node => node.props.stroke !== undefined,
+    )[0];
+    expect(icon.props.stroke).not.toBe('#000000');
+  });
+
   it('pre-setup speaker accessibilityState has no selected flag', async () => {
     const {getByTestId} = await renderChip();
     const speaker = getByTestId('voicechip-speaker');

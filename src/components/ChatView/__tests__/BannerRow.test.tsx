@@ -75,6 +75,38 @@ describe('BannerRow', () => {
     );
   });
 
+  it('derives warning text colour from palSurfaceColor contrast', async () => {
+    runInAction(() => {
+      chatSessionStore.lastCompletionResult = {
+        used: 3300,
+        contextFull: false,
+        isRemote: false,
+      };
+    });
+    // Light Pal surface (blue-light color[1]) -> black foreground.
+    const {getByTestId, getByText} = await renderBanner({
+      palSurfaceColor: '#D9F2FF',
+    });
+    const percent = getByTestId('banner-percent');
+    expect(JSON.stringify(percent.props.style)).toContain('"color":"#000000"');
+    const header = getByText(l10n.en.chat.contextWarning);
+    expect(JSON.stringify(header.props.style)).toContain('"color":"#000000"');
+  });
+
+  it('derives full-banner text colour from a dark palSurfaceColor', async () => {
+    runInAction(() => {
+      chatSessionStore.lastCompletionResult = {
+        used: 4096,
+        contextFull: true,
+        isRemote: false,
+      };
+    });
+    // Dark Pal surface (blue-dark color[1]) -> white foreground.
+    const {getByTestId} = await renderBanner({palSurfaceColor: '#2A4470'});
+    const percent = getByTestId('banner-percent');
+    expect(JSON.stringify(percent.props.style)).toContain('"color":"#FFFFFF"');
+  });
+
   it('renders the sticky full banner with the increase CTA when an upgrade fits', async () => {
     runInAction(() => {
       chatSessionStore.lastCompletionResult = {

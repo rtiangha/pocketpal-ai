@@ -12,6 +12,7 @@ import {chatSessionStore, modelStore} from '../../store';
 import {L10nContext} from '../../utils';
 import {MessageType, ModelOrigin} from '../../utils/types';
 import {resolveBannerVariant} from '../../utils/bannerVariantResolver';
+import {getContrastColor} from '../../utils/colorUtils';
 import {talentRegistry} from '../../services/talents';
 import {t} from '../../locales';
 
@@ -23,6 +24,15 @@ interface BannerRowProps {
   canIncrease: boolean;
   onIncreaseContext: () => void;
   onNewChat: () => void;
+  /**
+   * The Pal-coloured surface behind the banner (color[1]), when a Pal
+   * colour is set. The warning/full variants are only a translucent error
+   * wash over it, so their theme text/button colours can be near-invisible
+   * (e.g. dark-theme onSurfaceVariant on a light Pal pair, ~1.0:1); text
+   * then derives black/white from this surface instead. The neutral and
+   * soft-cap variants sit on opaque surfaceVariant and are unaffected.
+   */
+  palSurfaceColor?: string;
 }
 
 // Append an 8-bit alpha to a theme hex color (#RRGGBB or #RRGGBBAA) so the
@@ -78,12 +88,26 @@ const Meter: React.FC<{
  * host.
  */
 export const BannerRow: React.FC<BannerRowProps> = observer(
-  ({messages, htmlPreviewCount, canIncrease, onIncreaseContext, onNewChat}) => {
+  ({
+    messages,
+    htmlPreviewCount,
+    canIncrease,
+    onIncreaseContext,
+    onNewChat,
+    palSurfaceColor,
+  }) => {
     const theme = useTheme();
     const styles = createStyles({theme});
     const l10n = useContext(L10nContext);
 
     const error = theme.colors.error;
+    // Foreground for the translucent warning/full variants when they sit
+    // on a Pal surface; undefined keeps the theme colours. The alert icon
+    // and meter keep the semantic error colour — the text carries the
+    // meaning, so they are accents, not the sole signal.
+    const palForeground = palSurfaceColor
+      ? getContrastColor(palSurfaceColor)
+      : undefined;
     const tint = {
       warning: {
         backgroundColor: withAlpha(error, '14'),
@@ -139,11 +163,16 @@ export const BannerRow: React.FC<BannerRowProps> = observer(
           style={[styles.banner, tint.warning]}>
           <View style={styles.bannerHeader}>
             <AlertIcon width={14} height={14} stroke={error} />
-            <Text style={[styles.bannerText, styles.bannerHeaderText]}>
+            <Text
+              style={[
+                styles.bannerText,
+                styles.bannerHeaderText,
+                palForeground ? {color: palForeground} : null,
+              ]}>
               {l10n.chat.contextWarning}
             </Text>
             <Text
-              style={[styles.bannerPercent, {color: error}]}
+              style={[styles.bannerPercent, {color: palForeground ?? error}]}
               testID="banner-percent">
               {`${percent}%`}
             </Text>
@@ -155,6 +184,7 @@ export const BannerRow: React.FC<BannerRowProps> = observer(
             <Button
               compact
               mode="text"
+              textColor={palForeground}
               testID="context-warning-compact"
               loading={chatSessionStore.isCompacting}
               disabled={chatSessionStore.isCompacting}
@@ -165,6 +195,7 @@ export const BannerRow: React.FC<BannerRowProps> = observer(
               <Button
                 compact
                 mode="text"
+                textColor={palForeground}
                 testID="context-warning-increase"
                 onPress={onIncreaseContext}>
                 {l10n.chat.contextMoreRoom}
@@ -173,6 +204,7 @@ export const BannerRow: React.FC<BannerRowProps> = observer(
             <Button
               compact
               mode="text"
+              textColor={palForeground}
               testID="context-banner-dismiss"
               onPress={() =>
                 chatSessionStore.setBannerDismissed('context-warning')
@@ -233,12 +265,17 @@ export const BannerRow: React.FC<BannerRowProps> = observer(
         style={[styles.banner, tint.full]}>
         <View style={styles.bannerHeader}>
           <AlertIcon width={14} height={14} stroke={error} />
-          <Text style={[styles.bannerText, styles.bannerHeaderText]}>
+          <Text
+            style={[
+              styles.bannerText,
+              styles.bannerHeaderText,
+              palForeground ? {color: palForeground} : null,
+            ]}>
             {fullText}
           </Text>
           {ratio != null ? (
             <Text
-              style={[styles.bannerPercent, {color: error}]}
+              style={[styles.bannerPercent, {color: palForeground ?? error}]}
               testID="banner-percent">
               {`${Math.round(ratio * 100)}%`}
             </Text>
@@ -251,6 +288,7 @@ export const BannerRow: React.FC<BannerRowProps> = observer(
           <Button
             compact
             mode="text"
+            textColor={palForeground}
             testID="context-full-compact"
             loading={chatSessionStore.isCompacting}
             disabled={chatSessionStore.isCompacting}
@@ -261,6 +299,7 @@ export const BannerRow: React.FC<BannerRowProps> = observer(
             <Button
               compact
               mode="text"
+              textColor={palForeground}
               testID="context-full-increase"
               onPress={onIncreaseContext}>
               {l10n.chat.contextMoreRoom}
@@ -269,6 +308,7 @@ export const BannerRow: React.FC<BannerRowProps> = observer(
           <Button
             compact
             mode="text"
+            textColor={palForeground}
             testID="context-full-new-chat"
             onPress={onNewChat}>
             {l10n.chat.contextNewChat}
@@ -276,6 +316,7 @@ export const BannerRow: React.FC<BannerRowProps> = observer(
           <Button
             compact
             mode="text"
+            textColor={palForeground}
             testID="context-banner-dismiss"
             onPress={() => chatSessionStore.setBannerDismissed('context-full')}>
             {l10n.chat.contextBannerDismiss}
