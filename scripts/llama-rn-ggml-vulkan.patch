@@ -45,7 +45,7 @@ index e19e2d0..9ae475d 100644
      vk::DriverId driver_id;
      vk_device_architecture architecture;
 diff --git a/ggml-vulkan.cpp b/ggml-vulkan.cpp
-index b5b4264..2b2eb5d 100644
+index b5b4264..8707048 100644
 --- a/ggml-vulkan.cpp
 +++ b/ggml-vulkan.cpp
 @@ -1,5 +1,218 @@
@@ -614,7 +614,7 @@ index b5b4264..2b2eb5d 100644
  void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
      ggml_tensor * dst = cgraph->nodes[node_idx];
      ggml_tensor * src0 = dst->src[0];
-@@ -7817,24 +8243,95 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
+@@ -7817,24 +8243,107 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
      const bool needs_split = dst->ne[2] == 1 && dst->ne[3] == 1 && nbytes > ctx->device->properties.limits.maxStorageBufferRange;
      if (needs_split) {
          // Choose the number of rows that can fit (and divide by two, to allow for any additional offsets)
@@ -653,6 +653,18 @@ index b5b4264..2b2eb5d 100644
 +            ctx->num_additional_fused_ops == 0 &&
 +            ggml_vk_mul_mat_split_supported(ctx->device, dst);
 +        if (use_matvec) {
++            // rnllama v3: near-full-range chunks for mat-vec decode. The
++            // upstream range/2 sizing is conservatism for mul_mm's extra
++            // offsets; mat-vec binds the chunk at its descriptor offset with
++            // range clamped to min(buffer_size - offset, maxStorageBufferRange)
++            // (ggml_vk_get_max_buffer_range) and indexes rows relative to it,
++            // with no weight-dequant staging buffer, so a chunk extent just
++            // under the full range is addressable. Keep one weight row of
++            // margin so the last row read stays strictly inside the range.
++            // 205 MiB q6_K head: 4 chunks of M<=39944 (TG 5.09, still below
++            // the 6.75 CPU-head baseline) -> 2 chunks of M<=79888.
++            // Prefill/n>1 keeps the upstream range/2 mul_mm chunking.
++            M_split = (uint32_t)((range - src0->nb[1]) / src0->nb[1]);
 +            const uint32_t align_rows = (uint32_t)ctx->device->properties.limits.minStorageBufferOffsetAlignment;
 +            if (align_rows > 1 && M_split > align_rows) {
 +                M_split -= M_split % align_rows;
@@ -727,7 +739,7 @@ index b5b4264..2b2eb5d 100644
          }
      } else if (ggml_vk_can_use_fwht(ctx, src1, dst)) {
          ggml_vk_fwht(ctx, subctx, src1, dst);
-@@ -9730,10 +10227,10 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
+@@ -9730,10 +10239,10 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
          }
  
          if (src0->type == GGML_TYPE_F32 && (src1 == nullptr || src1->type == GGML_TYPE_F32) && dst->type == GGML_TYPE_F32) {
@@ -740,7 +752,7 @@ index b5b4264..2b2eb5d 100644
          }
          return nullptr;
      case GGML_OP_SOFT_MAX_BACK:
-@@ -15189,13 +15686,15 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -15189,13 +15698,15 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                  ctx->num_additional_fused_ops = num_adds - 1;
                  fusion_string = "MULTI_ADD";
                  std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, true);
@@ -758,7 +770,7 @@ index b5b4264..2b2eb5d 100644
                  ctx->num_additional_fused_ops = 1;
                  fusion_string = "MUL_MAT_ADD";
                  op_srcs_fused_elementwise[0] = false;
-@@ -16191,13 +16690,67 @@ static void ggml_backend_vk_device_get_props(ggml_backend_dev_t dev, struct ggml
+@@ -16191,13 +16702,67 @@ static void ggml_backend_vk_device_get_props(ggml_backend_dev_t dev, struct ggml
      };
  }
  
@@ -827,7 +839,7 @@ index b5b4264..2b2eb5d 100644
      ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
      const vk_device& device = ggml_vk_get_device(ctx->device);
  
-@@ -16219,12 +16772,18 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -16219,12 +16784,18 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
      };
      // non-compute ops are never executed here; their size is bounded by the buffer allocation limit
      const bool non_compute = ggml_op_is_empty(op->op);
@@ -847,7 +859,7 @@ index b5b4264..2b2eb5d 100644
          return false;
      }
  
-@@ -17102,14 +17661,18 @@ ggml_backend_reg_t ggml_backend_vk_reg() {
+@@ -17102,14 +17673,18 @@ ggml_backend_reg_t ggml_backend_vk_reg() {
      };
      try {
          ggml_vk_instance_init();
@@ -866,7 +878,7 @@ index b5b4264..2b2eb5d 100644
          VK_LOG_DEBUG("ggml_backend_vk_reg() -> Error: unknown exception during Vulkan init");
          return nullptr;
      }
-@@ -17173,7 +17736,7 @@ bool ggml_vk_device_is_supported(const vk::PhysicalDevice & vkdev) {
+@@ -17173,7 +17748,7 @@ bool ggml_vk_device_is_supported(const vk::PhysicalDevice & vkdev) {
      vk11_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
      device_features2.pNext = &vk11_features;
  
@@ -875,7 +887,7 @@ index b5b4264..2b2eb5d 100644
  
      return vk11_features.storageBuffer16BitAccess;
  }
-@@ -17310,6 +17873,12 @@ vk_device_struct::~vk_device_struct() {
+@@ -17310,6 +17885,12 @@ vk_device_struct::~vk_device_struct() {
  
      VK_LOG_DEBUG("destroy device " << name);
  
