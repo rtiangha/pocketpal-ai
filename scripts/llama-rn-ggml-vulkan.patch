@@ -45,7 +45,7 @@ index e19e2d0..9ae475d 100644
      vk::DriverId driver_id;
      vk_device_architecture architecture;
 diff --git a/ggml-vulkan.cpp b/ggml-vulkan.cpp
-index b5b4264..d8187a5 100644
+index b5b4264..2b2eb5d 100644
 --- a/ggml-vulkan.cpp
 +++ b/ggml-vulkan.cpp
 @@ -1,5 +1,218 @@
@@ -614,7 +614,7 @@ index b5b4264..d8187a5 100644
  void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
      ggml_tensor * dst = cgraph->nodes[node_idx];
      ggml_tensor * src0 = dst->src[0];
-@@ -7817,24 +8243,58 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
+@@ -7817,24 +8243,95 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
      const bool needs_split = dst->ne[2] == 1 && dst->ne[3] == 1 && nbytes > ctx->device->properties.limits.maxStorageBufferRange;
      if (needs_split) {
          // Choose the number of rows that can fit (and divide by two, to allow for any additional offsets)
@@ -634,10 +634,30 @@ index b5b4264..d8187a5 100644
 -            src02.ne[1] = cur_M_size;
 -
 -            ggml_vk_mul_mat_q_f16(ctx, subctx, &src02, src1, &dst2, true);
--
--            m_offset += cur_M_size;
 +        const size_t range = ctx->device->properties.limits.maxStorageBufferRange;
-+        const uint32_t M_split = range / (2 * src0->nb[1]);
++        uint32_t M_split = range / (2 * src0->nb[1]);
++        // rnllama v2: decode (dst ne[1] == 1) chunks go through the mat-vec
++        // pipelines instead of mul_mat_q_f16. v1's mul_mm chunks dequantized
++        // the head to f16 per token and were slower than the CPU head they
++        // replaced (LFM3-VL TG 6.75 -> 2.49 t/s on Adreno 660/Turnip).
++        // Mat-vec push constants carry no buffer offsets, so each chunk's
++        // descriptor offset must land exactly on the chunk start: round the
++        // chunk row count down to a multiple of the storage-buffer offset
++        // alignment so chunk byte offsets (weight rows and f32 dst) stay
++        // aligned. GGML_VK_DISABLE_LM_HEAD_MATVEC=1 restores v1 chunking.
++        static const bool matvec_disabled = []() {
++            const char * e = getenv("GGML_VK_DISABLE_LM_HEAD_MATVEC");
++            return e != nullptr && *e != '\0' && strcmp(e, "0") != 0;
++        }();
++        const bool use_matvec = !matvec_disabled && dst->ne[1] == 1 &&
++            ctx->num_additional_fused_ops == 0 &&
++            ggml_vk_mul_mat_split_supported(ctx->device, dst);
++        if (use_matvec) {
++            const uint32_t align_rows = (uint32_t)ctx->device->properties.limits.minStorageBufferOffsetAlignment;
++            if (align_rows > 1 && M_split > align_rows) {
++                M_split -= M_split % align_rows;
++            }
++        }
 +        // rnllama: also chunk N so the strided dst extent of one chunk fits the
 +        // descriptor range (prefill logits: vocab x ubatch x 4 B can exceed it even
 +        // when each M chunk fits). Descriptor ranges are clamped to
@@ -645,21 +665,23 @@ index b5b4264..d8187a5 100644
 +        const uint32_t N_split = dst->nb[1] == 0 ? (uint32_t)dst->ne[1]
 +            : (uint32_t)std::max<size_t>(1, (range - std::min<size_t>(M_split, dst->ne[0]) * dst->nb[0]) / dst->nb[1] + 1);
 +        {
-+            static bool logged = false;
++            static bool logged[2] = {false, false};
 +            static const bool log_every = getenv("GGML_VK_LOG_MUL_MAT_SPLIT") != nullptr;
-+            if (log_every || !logged) {
-+                logged = true;
++            if (log_every || !logged[use_matvec ? 1 : 0]) {
++                logged[use_matvec ? 1 : 0] = true;
 +                GGML_LOG_INFO("ggml_vulkan: mul_mat split (lm-head exemption): src0 '%s' %s %lldx%lld"
-+                              " (%.1f MiB) > range %.1f MiB, dst %lldx%lld, chunks M<=%u N<=%u\n",
++                              " (%.1f MiB) > range %.1f MiB, dst %lldx%lld, chunks M<=%u N<=%u%s\n",
 +                              src0->name, ggml_type_name(src0->type),
 +                              (long long)src0->ne[0], (long long)src0->ne[1],
 +                              nbytes / 1048576.0, range / 1048576.0,
-+                              (long long)dst->ne[0], (long long)dst->ne[1], M_split, N_split);
-+                RNLLAMA_VK_ALOG(INFO, "mul_mat split (lm-head exemption): src0 '%s' %s %lldx%lld (%.1f MiB) > range %.1f MiB, dst %lldx%lld, chunks M<=%u N<=%u",
++                              (long long)dst->ne[0], (long long)dst->ne[1], M_split, N_split,
++                              use_matvec ? " mat-vec" : "");
++                RNLLAMA_VK_ALOG(INFO, "mul_mat split (lm-head exemption): src0 '%s' %s %lldx%lld (%.1f MiB) > range %.1f MiB, dst %lldx%lld, chunks M<=%u N<=%u%s",
 +                                src0->name, ggml_type_name(src0->type),
 +                                (long long)src0->ne[0], (long long)src0->ne[1],
 +                                nbytes / 1048576.0, range / 1048576.0,
-+                                (long long)dst->ne[0], (long long)dst->ne[1], M_split, N_split);
++                                (long long)dst->ne[0], (long long)dst->ne[1], M_split, N_split,
++                                use_matvec ? " mat-vec" : "");
 +            }
 +        }
 +        for (uint32_t n_offset = 0; n_offset < dst->ne[1]; ) {
@@ -683,15 +705,29 @@ index b5b4264..d8187a5 100644
 +                dst2.ne[1] = cur_N_size;
 +                src02.ne[1] = cur_M_size;
 +
-+                ggml_vk_mul_mat_q_f16(ctx, subctx, &src02, &src12, &dst2, true);
-+
++                if (use_matvec) {
++                    // Synthetic single-node graph over the chunk views;
++                    // mul_mat_vec reads src0/src1/dst from the node and
++                    // binds each chunk at its view offset, in range.
++                    dst2.src[0] = &src02;
++                    dst2.src[1] = &src12;
++                    ggml_tensor * chunk_nodes[1] = { &dst2 };
++                    ggml_cgraph chunk_graph {};
++                    chunk_graph.n_nodes = 1;
++                    chunk_graph.nodes = chunk_nodes;
++                    ggml_vk_mul_mat_vec_q_f16(ctx, subctx, &chunk_graph, 0);
++                } else {
++                    ggml_vk_mul_mat_q_f16(ctx, subctx, &src02, &src12, &dst2, true);
++                }
+ 
+-            m_offset += cur_M_size;
 +                m_offset += cur_M_size;
 +            }
 +            n_offset += cur_N_size;
          }
      } else if (ggml_vk_can_use_fwht(ctx, src1, dst)) {
          ggml_vk_fwht(ctx, subctx, src1, dst);
-@@ -9730,10 +10190,10 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
+@@ -9730,10 +10227,10 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
          }
  
          if (src0->type == GGML_TYPE_F32 && (src1 == nullptr || src1->type == GGML_TYPE_F32) && dst->type == GGML_TYPE_F32) {
@@ -704,7 +740,7 @@ index b5b4264..d8187a5 100644
          }
          return nullptr;
      case GGML_OP_SOFT_MAX_BACK:
-@@ -15189,13 +15649,15 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -15189,13 +15686,15 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                  ctx->num_additional_fused_ops = num_adds - 1;
                  fusion_string = "MULTI_ADD";
                  std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, true);
@@ -722,7 +758,7 @@ index b5b4264..d8187a5 100644
                  ctx->num_additional_fused_ops = 1;
                  fusion_string = "MUL_MAT_ADD";
                  op_srcs_fused_elementwise[0] = false;
-@@ -16191,13 +16653,67 @@ static void ggml_backend_vk_device_get_props(ggml_backend_dev_t dev, struct ggml
+@@ -16191,13 +16690,67 @@ static void ggml_backend_vk_device_get_props(ggml_backend_dev_t dev, struct ggml
      };
  }
  
@@ -791,7 +827,7 @@ index b5b4264..d8187a5 100644
      ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
      const vk_device& device = ggml_vk_get_device(ctx->device);
  
-@@ -16219,12 +16735,18 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -16219,12 +16772,18 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
      };
      // non-compute ops are never executed here; their size is bounded by the buffer allocation limit
      const bool non_compute = ggml_op_is_empty(op->op);
@@ -811,7 +847,7 @@ index b5b4264..d8187a5 100644
          return false;
      }
  
-@@ -17102,14 +17624,18 @@ ggml_backend_reg_t ggml_backend_vk_reg() {
+@@ -17102,14 +17661,18 @@ ggml_backend_reg_t ggml_backend_vk_reg() {
      };
      try {
          ggml_vk_instance_init();
@@ -830,7 +866,7 @@ index b5b4264..d8187a5 100644
          VK_LOG_DEBUG("ggml_backend_vk_reg() -> Error: unknown exception during Vulkan init");
          return nullptr;
      }
-@@ -17173,7 +17699,7 @@ bool ggml_vk_device_is_supported(const vk::PhysicalDevice & vkdev) {
+@@ -17173,7 +17736,7 @@ bool ggml_vk_device_is_supported(const vk::PhysicalDevice & vkdev) {
      vk11_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
      device_features2.pNext = &vk11_features;
  
@@ -839,7 +875,7 @@ index b5b4264..d8187a5 100644
  
      return vk11_features.storageBuffer16BitAccess;
  }
-@@ -17310,6 +17836,12 @@ vk_device_struct::~vk_device_struct() {
+@@ -17310,6 +17873,12 @@ vk_device_struct::~vk_device_struct() {
  
      VK_LOG_DEBUG("destroy device " << name);
  
