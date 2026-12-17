@@ -8,7 +8,10 @@ import type {SearchAccess} from './searchAccess';
 import type {ToolDefinition, SystemPromptContext} from './types';
 import {searchProviderStore} from '../../store/SearchProviderStore';
 import {createSearchProvider, readWithDefaultReader} from '../search';
+import {CalendarEngine} from './CalendarEngine';
+import {createCalendarAccess} from './calendarAccess';
 
+export {CalendarEngine} from './CalendarEngine';
 export {TalentRegistry, talentRegistry} from './TalentRegistry';
 export {TalentUIRegistry, talentUIRegistry} from './TalentUIRegistry';
 export type {TalentUI} from './TalentUIRegistry';
@@ -63,6 +66,7 @@ export function registerDefaultTalents(): void {
   const searchAccess = createSearchAccess();
   talentRegistry.register(new WebSearchEngine(searchAccess));
   talentRegistry.register(new ReadUrlEngine(searchAccess));
+  talentRegistry.register(new CalendarEngine(createCalendarAccess()));
   registered = true;
 }
 

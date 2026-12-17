@@ -974,6 +974,7 @@
         "render_html": "HTML preview",
         "calculate": "Math expressions",
         "datetime": "Date & time",
+        "calendar": "Calendar",
         "web_search": "Web search",
         "read_url": "Read web page"
       },
