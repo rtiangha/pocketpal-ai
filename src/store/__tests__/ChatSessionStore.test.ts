@@ -6,6 +6,7 @@ import {
   defaultCompletionSettings,
 } from '../ChatSessionStore';
 import {chatSessionRepository} from '../../repositories/ChatSessionRepository';
+import {palStore} from '../PalStore';
 
 import {MessageType} from '../../utils/types';
 import {waitFor} from '@testing-library/react-native';
@@ -1600,6 +1601,16 @@ describe('chatSessionStore', () => {
       await chatSessionStore.setActivePal('pal2');
 
       expect(chatSessionStore.newChatPalId).toBe('pal2');
+    });
+
+    it('records pal use for MRU ordering on selection, not on disable', async () => {
+      const before = Date.now();
+      await chatSessionStore.setActivePal('pal2');
+      expect(palStore.palLastUsedAt.pal2).toBeGreaterThanOrEqual(before);
+
+      const recorded = {...palStore.palLastUsedAt};
+      await chatSessionStore.setActivePal(undefined);
+      expect(palStore.palLastUsedAt).toEqual(recorded);
     });
 
     it('preserves active pal ID when resetting active session', () => {

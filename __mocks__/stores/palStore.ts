@@ -4,6 +4,22 @@ import {migrateLegacyPalToNew} from '../../src/utils/pal-migration';
 
 class MockPalStore {
   pals: Pal[] = [];
+  palLastUsedAt: Record<string, number> = {};
+
+  recordPalUsed = jest.fn((palId: string) => {
+    this.palLastUsedAt = {...this.palLastUsedAt, [palId]: Date.now()};
+  });
+
+  get palsByRecentUse(): Pal[] {
+    return this.pals
+      .map((pal, index) => ({
+        pal,
+        index,
+        usedAt: this.palLastUsedAt[pal.id] ?? 0,
+      }))
+      .sort((a, b) => b.usedAt - a.usedAt || a.index - b.index)
+      .map(entry => entry.pal);
+  }
   cachedPalsHubPals: PalsHubPal[] = [];
   userLibrary: PalsHubPal[] = [];
   userCreatedPals: PalsHubPal[] = [];

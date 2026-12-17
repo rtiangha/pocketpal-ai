@@ -360,7 +360,10 @@ export const ChatPalModelPickerSheet = observer(
             contentContainerStyle={{paddingBottom: chatInputHeight + 66}}>
             {item.id === 'models'
               ? modelStore.availableModels.map(renderModelItem)
-              : [renderDisablePalItem(), ...palStore.pals.map(renderPalItem)]}
+              : [
+                  renderDisablePalItem(),
+                  ...palStore.palsByRecentUse.map(renderPalItem),
+                ]}
           </BottomSheetScrollView>
         </View>
       ),

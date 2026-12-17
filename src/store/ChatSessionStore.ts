@@ -1863,6 +1863,12 @@ class ChatSessionStore {
   }
 
   async setActivePal(palId: string | undefined): Promise<void> {
+    // Every user pal-selection path funnels through here (picker menu,
+    // Pals screen activation, deep links), so this is where MRU
+    // ordering records use. Disabling the pal (undefined) is not use.
+    if (palId) {
+      palStore.recordPalUsed(palId);
+    }
     if (this.activeSessionId) {
       const session = this.sessions.find(s => s.id === this.activeSessionId);
       if (session) {

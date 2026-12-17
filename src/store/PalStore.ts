@@ -53,6 +53,26 @@ import {downloadPalThumbnail, deletePalThumbnail} from '../utils/imageUtils';
 const LOOKIE_SEEDED_KEY = 'PalStore.builtin.Lookie.seeded';
 const PIP_SEEDED_KEY = 'PalStore.builtin.Pip.seeded';
 
+// Last-used timestamps per pal id (epoch ms), for most-recently-used
+// ordering in the chat pal picker. Kept in AsyncStorage rather than the
+// pal database: it is UI ordering state, not pal data, so no schema
+// migration is needed.
+const PAL_LAST_USED_KEY = 'PalStore.palLastUsedAt';
+
+/**
+ * Orders pals most-recently-used first. Pals with no recorded use keep
+ * their existing relative order after the used ones.
+ */
+export function sortPalsByRecentUse<T extends {id: string}>(
+  pals: readonly T[],
+  lastUsedAt: Record<string, number>,
+): T[] {
+  return pals
+    .map((pal, index) => ({pal, index, usedAt: lastUsedAt[pal.id] ?? 0}))
+    .sort((a, b) => b.usedAt - a.usedAt || a.index - b.index)
+    .map(entry => entry.pal);
+}
+
 interface CreatorUpdateContext {
   fresh: Pal;
   current: Pal;
@@ -118,6 +138,9 @@ class PalStore {
   // Core pals storage
   pals: Pal[] = [];
 
+  // Epoch ms of last selection per pal id; absent = never used.
+  palLastUsedAt: Record<string, number> = {};
+
   // PalsHub integration state
   cachedPalsHubPals: PalsHubPal[] = [];
   userLibrary: PalsHubPal[] = [];
@@ -156,6 +179,9 @@ class PalStore {
       // Load pals from database
       await this.loadPalsFromDatabase();
 
+      // Load last-used timestamps for MRU ordering in the pal picker
+      await this.loadPalLastUsed();
+
       // Initialize Lookie pal after database is loaded
       await this.initializeLookiePal();
 
@@ -192,6 +218,61 @@ class PalStore {
     } catch (error) {
       console.error('Error loading pals from database:', error);
     }
+  }
+
+  private async loadPalLastUsed() {
+    try {
+      const raw = await AsyncStorage.getItem(PAL_LAST_USED_KEY);
+      if (!raw) {
+        return;
+      }
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      const lastUsedAt: Record<string, number> = {};
+      for (const [palId, usedAt] of Object.entries(parsed)) {
+        if (typeof usedAt === 'number' && Number.isFinite(usedAt)) {
+          lastUsedAt[palId] = usedAt;
+        }
+      }
+      runInAction(() => {
+        this.palLastUsedAt = lastUsedAt;
+      });
+    } catch (error) {
+      console.error('Error loading pal last-used timestamps:', error);
+    }
+  }
+
+  private persistPalLastUsed() {
+    try {
+      AsyncStorage.setItem(
+        PAL_LAST_USED_KEY,
+        JSON.stringify(this.palLastUsedAt),
+      ).catch(error => {
+        console.error('Error persisting pal last-used timestamps:', error);
+      });
+    } catch (error) {
+      // Ordering state must never break pal selection.
+      console.error('Error persisting pal last-used timestamps:', error);
+    }
+  }
+
+  /**
+   * Records that the user selected a pal, for MRU ordering. Called from
+   * ChatSessionStore.setActivePal, the single funnel for user pal
+   * selection (picker menu, Pals screen activation, deep links).
+   */
+  recordPalUsed = (palId: string) => {
+    runInAction(() => {
+      this.palLastUsedAt = {...this.palLastUsedAt, [palId]: Date.now()};
+    });
+    this.persistPalLastUsed();
+  };
+
+  /** Pals most-recently-used first; never-used pals keep their order. */
+  get palsByRecentUse(): Pal[] {
+    return sortPalsByRecentUse(this.pals, this.palLastUsedAt);
   }
 
   // Core unified pal management methods
@@ -268,7 +349,13 @@ class PalStore {
           if (palIndex !== -1) {
             this.pals.splice(palIndex, 1);
           }
+          if (id in this.palLastUsedAt) {
+            const rest = {...this.palLastUsedAt};
+            delete rest[id];
+            this.palLastUsedAt = rest;
+          }
         });
+        this.persistPalLastUsed();
       }
     } catch (error) {
       console.error('Error deleting pal:', error);

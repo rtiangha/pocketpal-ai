@@ -52,6 +52,21 @@ jest.mock('../../../store', () => ({
         defaultModel: {id: 'model2', name: 'Test Model 2'},
       },
     ],
+    // MRU order; pal2 most recently used, so it renders first.
+    palsByRecentUse: [
+      {
+        id: 'pal2',
+        name: 'Test Roleplay',
+        palType: 'roleplay',
+        defaultModel: {id: 'model2', name: 'Test Model 2'},
+      },
+      {
+        id: 'pal1',
+        name: 'Test Assistant',
+        palType: 'assistant',
+        defaultModel: {id: 'model1', name: 'Test Model 1'},
+      },
+    ],
   },
   chatSessionStore: {
     activePalId: 'pal1',
