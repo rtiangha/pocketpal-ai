@@ -191,6 +191,10 @@ export const ENV_HELP: Array<[string, string]> = [
     'Path of the file the compiled Vulkan pipelines are saved to and reloaded from (the app sets it to the Turnip pipeline cache automatically; without it the cache is off and pipelines compile on every load). Set it empty to turn the cache off.',
   ],
   [
+    'GGML_VK_ENABLE_LM_HEAD_SPLIT=1',
+    'Vulkan experiment, off by default: runs an oversized tied lm_head (over the driver 128 MiB storage-buffer range, e.g. LFM3 q6_K head at 205 MiB) on the GPU in split chunks instead of silently falling back to CPU. Measured on Galaxy S21/Turnip it was slower (decode 5.05 vs 6.75 t/s), so leave it off unless experimenting. Remove the line or set it to 0 to turn it off. GGML_VK_DISABLE_LM_HEAD_SPLIT=1 forces it off even if this is set; GGML_VK_DISABLE_LM_HEAD_MATVEC=1 uses the slower matrix-matrix chunks instead of mat-vec when enabled.',
+  ],
+  [
     'GGML_OPENCL_PROFILE=1',
     'OpenCL: times every kernel and logs a summary table to logcat when the model is released. Slower while on; for diagnosing speed, not normal use. Presence is what counts — remove the line to turn it off, setting it to 0 does not. Applies whether or not the Turnip driver is on, and wins over the opencl-profile marker file.',
   ],

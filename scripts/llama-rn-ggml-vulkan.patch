@@ -45,7 +45,7 @@ index e19e2d0..9ae475d 100644
      vk::DriverId driver_id;
      vk_device_architecture architecture;
 diff --git a/ggml-vulkan.cpp b/ggml-vulkan.cpp
-index b5b4264..8707048 100644
+index b5b4264..1701c8c 100644
 --- a/ggml-vulkan.cpp
 +++ b/ggml-vulkan.cpp
 @@ -1,5 +1,218 @@
@@ -548,7 +548,7 @@ index b5b4264..8707048 100644
      // Emulate behavior of CUDA_VISIBLE_DEVICES for Vulkan
      char * devices_env = getenv("GGML_VK_VISIBLE_DEVICES");
      if (devices_env != nullptr) {
-@@ -7803,6 +8170,65 @@ void ggml_vk_top_k_mask(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_
+@@ -7803,6 +8170,72 @@ void ggml_vk_top_k_mask(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_
          { (uint32_t)dst->ne[1], (uint32_t)dst->ne[2], (uint32_t)dst->ne[3] });
  }
  
@@ -559,13 +559,20 @@ index b5b4264..8707048 100644
 +// the split path below handles: 2D contiguous weight/activation/dst, batch 1, weight types
 +// with a mul_mm pipeline (no whole-tensor dequant staging), activation already in range.
 +// supports_op exempts only these from the tensor-size rejection; everything else keeps
-+// the upstream behaviour. GGML_VK_DISABLE_LM_HEAD_SPLIT=1 restores upstream behaviour.
++// the upstream behaviour. OPT-IN ONLY: measured on Galaxy S21 (Adreno 660, Turnip),
++// LFM3-VL 2B q6_K head on GPU decode was 5.05 t/s vs 6.75 t/s with the CPU head, so the
++// exemption is off unless GGML_VK_ENABLE_LM_HEAD_SPLIT=1. Kept for future repack or
++// q4_0-head experiments. GGML_VK_DISABLE_LM_HEAD_SPLIT=1 forces it off even if enabled.
 +static bool ggml_vk_mul_mat_split_supported(const vk_device & device, const ggml_tensor * op) {
-+    static const bool disabled = []() {
-+        const char * e = getenv("GGML_VK_DISABLE_LM_HEAD_SPLIT");
++    static const bool enabled = []() {
++        const char * dis = getenv("GGML_VK_DISABLE_LM_HEAD_SPLIT");
++        if (dis != nullptr && *dis != '\0' && strcmp(dis, "0") != 0) {
++            return false;
++        }
++        const char * e = getenv("GGML_VK_ENABLE_LM_HEAD_SPLIT");
 +        return e != nullptr && *e != '\0' && strcmp(e, "0") != 0;
 +    }();
-+    if (disabled || op->op != GGML_OP_MUL_MAT || op->src[0] == nullptr || op->src[1] == nullptr) {
++    if (!enabled || op->op != GGML_OP_MUL_MAT || op->src[0] == nullptr || op->src[1] == nullptr) {
 +        return false;
 +    }
 +    if (device->shader_64b_indexing) {
@@ -614,7 +621,7 @@ index b5b4264..8707048 100644
  void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
      ggml_tensor * dst = cgraph->nodes[node_idx];
      ggml_tensor * src0 = dst->src[0];
-@@ -7817,24 +8243,107 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
+@@ -7817,24 +8250,107 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
      const bool needs_split = dst->ne[2] == 1 && dst->ne[3] == 1 && nbytes > ctx->device->properties.limits.maxStorageBufferRange;
      if (needs_split) {
          // Choose the number of rows that can fit (and divide by two, to allow for any additional offsets)
@@ -739,7 +746,7 @@ index b5b4264..8707048 100644
          }
      } else if (ggml_vk_can_use_fwht(ctx, src1, dst)) {
          ggml_vk_fwht(ctx, subctx, src1, dst);
-@@ -9730,10 +10239,10 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
+@@ -9730,10 +10246,10 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
          }
  
          if (src0->type == GGML_TYPE_F32 && (src1 == nullptr || src1->type == GGML_TYPE_F32) && dst->type == GGML_TYPE_F32) {
@@ -752,7 +759,7 @@ index b5b4264..8707048 100644
          }
          return nullptr;
      case GGML_OP_SOFT_MAX_BACK:
-@@ -15189,13 +15698,15 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -15189,13 +15705,15 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                  ctx->num_additional_fused_ops = num_adds - 1;
                  fusion_string = "MULTI_ADD";
                  std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, true);
@@ -770,7 +777,7 @@ index b5b4264..8707048 100644
                  ctx->num_additional_fused_ops = 1;
                  fusion_string = "MUL_MAT_ADD";
                  op_srcs_fused_elementwise[0] = false;
-@@ -16191,13 +16702,67 @@ static void ggml_backend_vk_device_get_props(ggml_backend_dev_t dev, struct ggml
+@@ -16191,13 +16709,67 @@ static void ggml_backend_vk_device_get_props(ggml_backend_dev_t dev, struct ggml
      };
  }
  
@@ -839,7 +846,7 @@ index b5b4264..8707048 100644
      ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
      const vk_device& device = ggml_vk_get_device(ctx->device);
  
-@@ -16219,12 +16784,18 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -16219,12 +16791,18 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
      };
      // non-compute ops are never executed here; their size is bounded by the buffer allocation limit
      const bool non_compute = ggml_op_is_empty(op->op);
@@ -859,7 +866,7 @@ index b5b4264..8707048 100644
          return false;
      }
  
-@@ -17102,14 +17673,18 @@ ggml_backend_reg_t ggml_backend_vk_reg() {
+@@ -17102,14 +17680,18 @@ ggml_backend_reg_t ggml_backend_vk_reg() {
      };
      try {
          ggml_vk_instance_init();
@@ -878,7 +885,7 @@ index b5b4264..8707048 100644
          VK_LOG_DEBUG("ggml_backend_vk_reg() -> Error: unknown exception during Vulkan init");
          return nullptr;
      }
-@@ -17173,7 +17748,7 @@ bool ggml_vk_device_is_supported(const vk::PhysicalDevice & vkdev) {
+@@ -17173,7 +17755,7 @@ bool ggml_vk_device_is_supported(const vk::PhysicalDevice & vkdev) {
      vk11_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
      device_features2.pNext = &vk11_features;
  
@@ -887,7 +894,7 @@ index b5b4264..8707048 100644
  
      return vk11_features.storageBuffer16BitAccess;
  }
-@@ -17310,6 +17885,12 @@ vk_device_struct::~vk_device_struct() {
+@@ -17310,6 +17892,12 @@ vk_device_struct::~vk_device_struct() {
  
      VK_LOG_DEBUG("destroy device " << name);
  
