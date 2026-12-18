@@ -208,11 +208,11 @@ describe('CalendarEngine', () => {
       expect(access.openEventEditor).not.toHaveBeenCalled();
     });
 
-    it('rejects date ranges longer than 14 days', async () => {
+    it('rejects get_events ranges longer than 90 days', async () => {
       const result = await engine.execute({
         operation: 'get_events',
         start: '2026-12-01T00:00:00Z',
-        end: '2026-12-20T00:00:00Z',
+        end: '2027-04-01T00:00:00Z',
       });
 
       expect(result.type).toBe('error');
@@ -549,6 +549,34 @@ describe('CalendarEngine', () => {
       expect(result.summary).toContain('list_calendars');
     });
 
+    it('get_events accepts a range wider than 14 days (Dec 22 case)', async () => {
+      const result = await engine.execute(
+        {
+          operation: 'get_events',
+          start: '2026-12-18T00:00:00-07:00',
+          end: '2027-01-18T00:00:00-07:00',
+        },
+        ctx,
+      );
+      expect(result.type).toBe('text');
+      expect(access.getEvents).toHaveBeenCalled();
+    });
+
+    it('create_event with no end defaults to one hour', async () => {
+      const result = await engine.execute(
+        {
+          operation: 'create_event',
+          title: 'Dinner at 6',
+          start: '2026-12-21T18:00:00-07:00',
+        },
+        ctx,
+      );
+      expect(result.type).toBe('text');
+      const [, start, end] = access.openEventEditor.mock.calls[0];
+      expect(end - start).toBe(3_600_000);
+      expect(result.summary).toContain('NOT been confirmed or saved');
+    });
+
     it('invalid duration error teaches the default', async () => {
       const result = await engine.execute(
         {operation: 'find_free_time', durationMinutes: -30},
@@ -568,6 +596,8 @@ describe('CalendarEngine', () => {
       expect(fragment).toContain('list_calendars (no dates needed)');
       expect(fragment).toContain("what's on tomorrow");
       expect(fragment).toContain('NEVER ask the user for the current date');
+      expect(fragment).toContain('NEVER say an event was created');
+      expect(fragment).toContain('Do not narrate your plan');
     });
 
     it('tool description enumerates operations with defaults', () => {

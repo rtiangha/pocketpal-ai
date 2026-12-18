@@ -85,9 +85,9 @@ class CalendarModule(private val context: ReactApplicationContext) : NativeCalen
   }
 
   override fun getEvents(startMillis: Double, endMillis: Double, promise: Promise) {
-    // 30 days: find_free_time may ask for up to 30; get_events caps at 14 in JS.
-    if (!validRange(startMillis, endMillis, 30.0)) {
-      promise.reject("INVALID_RANGE", "Requested range must be 0-30 days")
+    // 90 days: get_events and search_events may ask for up to 90 (JS caps each operation).
+    if (!validRange(startMillis, endMillis, 90.0)) {
+      promise.reject("INVALID_RANGE", "Requested range must be 0-90 days")
       return
     }
     if (!hasReadPermission()) {

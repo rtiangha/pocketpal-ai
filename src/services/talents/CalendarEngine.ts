@@ -8,6 +8,7 @@ import type {
 import type {CalendarAccess, CalendarItem} from './calendarAccess';
 
 const MAX_DAYS = 14;
+const GET_EVENTS_MAX_DAYS = 90;
 const SEARCH_MAX_DAYS = 90;
 const FREE_TIME_MAX_DAYS = 30;
 const SEARCH_RESULT_CAP = 50;
@@ -289,7 +290,19 @@ export class CalendarEngine implements TalentEngine {
       }
 
       if (operation === 'create_event') {
-        const [start, end] = interval(args, MAX_DAYS, 'create_event');
+        // End may be omitted: default to a one-hour event so the user
+        // does not have to specify a duration for ordinary appointments.
+        const start = millis(args.start, 'start', 'create_event');
+        const end =
+          args.end === undefined || args.end === null || args.end === ''
+            ? start + 3_600_000
+            : millis(args.end, 'end', 'create_event');
+        if (end <= start || end - start > DAY * MAX_DAYS) {
+          throw new Error(
+            `Date range for create_event must be positive and at most ${MAX_DAYS} days; ` +
+              'omit end for a one-hour event',
+          );
+        }
         const title = optString(args.title, 'title', 200) ?? '';
         const location = optString(args.location, 'location', 500) ?? '';
         const description =
@@ -408,7 +421,7 @@ export class CalendarEngine implements TalentEngine {
         const [start, end] = intervalWithDefaults(
           args,
           'get_events',
-          MAX_DAYS,
+          GET_EVENTS_MAX_DAYS,
           today.getTime(),
           defaultEndDate.getTime(),
         );
@@ -590,6 +603,8 @@ export class CalendarEngine implements TalentEngine {
   - Preserve the requested appointment duration.
   - Confirm event details before opening the calendar editor.
   - Opening the editor does not mean the event was saved.
+  - NEVER say an event was created, updated, or deleted unless the tool result says so. If the tool returns an error, say it failed; do not claim success.
+  - Do not narrate your plan or parameters. Call the tool directly.
   - For find_free_time, durationMinutes is the minimum free block: 60 for one hour, 120 for two hours, 240 for half a day.
   - To change or delete an event, FIRST call search_events to find it and get its eventId and instanceStart. Never invent an eventId.
   - If search returns more than one match, ask the user which one. Do not guess.
@@ -611,7 +626,7 @@ export class CalendarEngine implements TalentEngine {
           'get_events = events in a range (omit dates = today+tomorrow); ' +
           'find_free_time = free blocks (omit durationMinutes = 60, omit dates = next 7 days); ' +
           'search_events = find by title/location words (omit dates = next 90 days); ' +
-          'create_event = open editor for a new event; ' +
+          'create_event = open editor for a new event (omit end = 1 hour); ' +
           'update_event/delete_event = open an existing event (search first for eventId).',
         parameters: {
           type: 'object',
@@ -655,7 +670,7 @@ export class CalendarEngine implements TalentEngine {
             end: {
               type: 'string',
               description:
-                'End, ISO 8601 with offset; omit for default range on get_events/find_free_time/search_events',
+                'End, ISO 8601 with offset; omit for default range on get_events/find_free_time/search_events, or for a 1-hour create_event',
             },
             durationMinutes: {
               type: 'integer',
