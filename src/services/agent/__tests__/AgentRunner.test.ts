@@ -2678,3 +2678,118 @@ describe('salvageCalendarToolCall', () => {
     ).toEqual([]);
   });
 });
+
+describe('think-leak smart buffer (thinking off)', () => {
+  const offParams = {messages: [], enable_thinking: false} as any;
+  const reasoning =
+    'I need to work out which operation to use and what the dates are.';
+
+  it('buffers early content, then routes stray-close prefix to reasoning', async () => {
+    const engine = makeScriptedEngine({
+      scripts: [
+        {
+          tokens: [
+            {content: reasoning.slice(0, 30)},
+            {content: `${reasoning}</think>Answer.`},
+          ],
+          result: {
+            text: '',
+            content: `${reasoning}</think>Answer.`,
+          } as any,
+        },
+      ],
+    });
+    const events = await collect(
+      runAgent({
+        engine,
+        initialParams: offParams,
+        allowedTalentNames: [],
+        talentLookup: () => undefined,
+        messageId: 'msg',
+        triggerMarkers: [],
+      }),
+    );
+    const tokens = events.filter(e => e.type === 'token') as any[];
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0].delta.reasoningContent).toBe(reasoning);
+    expect(tokens[0].delta.content).toBe('Answer.');
+    const finished = events.find(e => e.type === 'run_finished') as any;
+    expect(finished.result.finalResult.content).toBe('Answer.');
+    expect(finished.result.finalResult.reasoning_content).toBe(reasoning);
+  });
+
+  it('releases clean answer at line break and flushes short answers', async () => {
+    const engine = makeScriptedEngine({
+      scripts: [
+        {
+          tokens: [{content: 'Hello'}, {content: 'Hello\nworld'}],
+          result: {text: '', content: 'Hello\nworld'} as any,
+        },
+      ],
+    });
+    const events = await collect(
+      runAgent({
+        engine,
+        initialParams: offParams,
+        allowedTalentNames: [],
+        talentLookup: () => undefined,
+        messageId: 'msg',
+        triggerMarkers: [],
+      }),
+    );
+    const tokens = events.filter(e => e.type === 'token') as any[];
+    expect(tokens.map(t => t.delta.content)).toEqual(['Hello\nworld']);
+
+    const short = makeScriptedEngine({
+      scripts: [
+        {tokens: [{content: 'Hi'}], result: {text: '', content: 'Hi'} as any},
+      ],
+    });
+    const shortEvents = await collect(
+      runAgent({
+        engine: short,
+        initialParams: offParams,
+        allowedTalentNames: [],
+        talentLookup: () => undefined,
+        messageId: 'msg',
+        triggerMarkers: [],
+      }),
+    );
+    const shortTokens = shortEvents.filter(e => e.type === 'token') as any[];
+    expect(shortTokens.map(t => t.delta.content)).toEqual(['Hi']);
+  });
+
+  it('thinking on is untouched and normal think tags are not split', async () => {
+    const engine = makeScriptedEngine({
+      scripts: [
+        {
+          tokens: [{content: 'Hi'}],
+          result: {text: '', content: 'Hi'} as any,
+        },
+      ],
+    });
+    const events = await collect(
+      runAgent({
+        engine,
+        initialParams: {messages: [], enable_thinking: true} as any,
+        allowedTalentNames: [],
+        talentLookup: () => undefined,
+        messageId: 'msg',
+        triggerMarkers: [],
+      }),
+    );
+    const tokens = events.filter(e => e.type === 'token') as any[];
+    expect(tokens.map(t => t.delta.content)).toEqual(['Hi']);
+  });
+
+  it('does not split tag mentions in code or short answers', async () => {
+    const {splitStrayThink} = require('../AgentRunner');
+    expect(splitStrayThink('Use `</think>` to close.').content).toBe(
+      'Use `</think>` to close.',
+    );
+    const fenced = '```\n</think>\n```';
+    expect(splitStrayThink(fenced).content).toBe(fenced);
+    const normal = '<think>plan</think>Answer';
+    expect(splitStrayThink(normal).content).toBe(normal);
+  });
+});

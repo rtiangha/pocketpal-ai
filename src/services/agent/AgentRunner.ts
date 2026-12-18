@@ -198,6 +198,56 @@ export function salvageCalendarToolCall(
   ];
 }
 
+const STRAY_THINK_CLOSE = '</think>';
+export const THINK_BUFFER_RELEASE_CHARS = 100;
+
+/**
+ * Split reasoning a model emitted as content when thinking was off:
+ * template pre-closed the block, model reasoned anyway and emitted only
+ * the closing tag. Guards: an opening tag means the parser already
+ * handled it; a code fence before the tag or a very short prefix means
+ * the tag is likely answer text mentioning the tag, not leaked reasoning.
+ */
+export function splitStrayThink(content: string): {
+  content: string;
+  reasoningContent?: string;
+} {
+  const close = content.indexOf(STRAY_THINK_CLOSE);
+  if (close < 0) {
+    return {content};
+  }
+  const prefix = content.slice(0, close);
+  if (
+    prefix.includes('<think>') ||
+    prefix.includes('```') ||
+    (prefix.trim().length < 40 && !prefix.includes('\n'))
+  ) {
+    return {content};
+  }
+  return {
+    reasoningContent: prefix.trim(),
+    content: content
+      .slice(close + STRAY_THINK_CLOSE.length)
+      .replace(/^\s+/, ''),
+  };
+}
+
+function normalizeStrayThinkResult(
+  result: CompletionResult | null,
+  thinkingOff: boolean,
+): void {
+  if (!result || !thinkingOff || !result.content) {
+    return;
+  }
+  const split = splitStrayThink(result.content);
+  if (split.reasoningContent) {
+    result.reasoning_content = result.reasoning_content
+      ? `${result.reasoning_content}\n${split.reasoningContent}`
+      : split.reasoningContent;
+    result.content = split.content;
+  }
+}
+
 const NO_FUNCTION_NAME = 'Unknown talent (no function name)';
 
 function cancelledOutcome(call: AgentToolCall): AgentToolOutcome {
@@ -401,6 +451,16 @@ export async function* runAgent(
       // finalisation. Reset every iteration via the surrounding `let`s.
       let toolCallTokenCount = 0;
       let toolCallStartedAt: number | null = null;
+      // Smart buffer (thinking off only): hold early content until a
+      // stray </think> resolves it as reasoning, or a threshold
+      // (first line break / 100 chars) releases it as a clean answer.
+      // Deltas are cumulative, so a later stray close can still be
+      // split retroactively by replacing step content.
+      const thinkingOff =
+        initialParams.enable_thinking === false ||
+        initialParams.reasoning?.enabled === false;
+      let thinkBufferResolved = !thinkingOff;
+      let thinkBufferHeld = false;
 
       // Bridge engine streaming callback into the iterator.
       const queue = new EventQueue<AgentEvent>();
@@ -423,6 +483,33 @@ export async function* runAgent(
             return;
           }
           const delta = projectStreamChunk(data);
+          if (thinkingOff && delta.content) {
+            if (delta.reasoningContent) {
+              // Parser is routing reasoning properly; nothing to buffer.
+              thinkBufferResolved = true;
+            } else {
+              const split = splitStrayThink(delta.content);
+              if (split.reasoningContent) {
+                delta.reasoningContent = split.reasoningContent;
+                delta.content = split.content || undefined;
+                thinkBufferResolved = true;
+                thinkBufferHeld = false;
+              } else if (!thinkBufferResolved) {
+                if (
+                  delta.content.length >= THINK_BUFFER_RELEASE_CHARS ||
+                  delta.content.includes('\n')
+                ) {
+                  thinkBufferResolved = true;
+                  thinkBufferHeld = false;
+                } else {
+                  // Hold: suppress content until resolved. Tool calls
+                  // still forward; final flush emits held short answers.
+                  delta.content = undefined;
+                  thinkBufferHeld = true;
+                }
+              }
+            }
+          }
           if (
             delta.content ||
             delta.reasoningContent ||
@@ -496,6 +583,19 @@ export async function* runAgent(
       // writer lands them on step.toolCalls with ids that match the
       // upcoming outcomes by construction.
       const finishedResult = lastResult;
+      normalizeStrayThinkResult(finishedResult, thinkingOff);
+      if (thinkBufferHeld && finishedResult?.content) {
+        // Short clean answer never hit the release threshold; emit it
+        // (normalized) so display/TTS/history all see it.
+        yield {
+          type: 'token',
+          delta: {
+            content: finishedResult.content,
+            reasoningContent: finishedResult.reasoning_content,
+          },
+        };
+        thinkBufferHeld = false;
+      }
       // Forced final is text-only; ignore any tool_calls a confused model emits.
       const nativeToolCalls = isForcedFinal
         ? []
