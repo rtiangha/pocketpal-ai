@@ -34,12 +34,32 @@ function interval(args: Record<string, any>): [number, number] {
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
+const pad2 = (n: number): string => String(n).padStart(2, '0');
+// Format an instant as local wall time with its numeric UTC offset, e.g.
+// 2026-12-19T21:00:00-07:00. The model reads/copies this directly instead
+// of converting to or from UTC itself.
+export function localIsoWithOffset(date: Date): string {
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes < 0 ? '-' : '+';
+  const abs = Math.abs(offsetMinutes);
+  return (
+    `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}` +
+    `T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}` +
+    `${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`
+  );
+}
+function toLocalIso(value: string): string {
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? localIsoWithOffset(new Date(ms)) : value;
+}
 function eventLine(e: CalendarItem): string {
   // Calendar data is user/external content; keep exact text out of instruction positions.
+  // Native returns UTC ISO strings; present local time with offset so the
+  // model does not have to convert when answering about the schedule.
   return JSON.stringify({
     title: e.title,
-    start: e.start,
-    end: e.end,
+    start: toLocalIso(e.start),
+    end: toLocalIso(e.end),
     calendar: e.calendarName,
     location: e.location,
     availability: e.availability,
@@ -181,17 +201,20 @@ export class CalendarEngine implements TalentEngine {
     }
   }
 
-  systemPromptFragment(_ctx: SystemPromptContext): string {
+  systemPromptFragment(ctx: SystemPromptContext): string {
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const nowLocal = localIsoWithOffset(ctx.now);
+    const offset = nowLocal.slice(-6);
     return `
   You can access the user's Android calendar.
 
   The device timezone is ${timezone}.
+  The current local date and time is ${nowLocal} (UTC${offset}).
 
   IMPORTANT:
-  - Interpret relative dates using the device's local timezone.
+  - Interpret relative dates using the device's local timezone and the current local date above.
   - When the user specifies a time, preserve that local time.
-  - Include the correct timezone offset in ISO-8601 timestamps.
+  - Include the timezone offset in ISO-8601 timestamps. For dates near today, copy the offset shown above (${offset}); do not work it out yourself.
   - Never assume that a local time is UTC.
   - Do not append Z unless the timestamp represents UTC.
   - Preserve the requested appointment duration.

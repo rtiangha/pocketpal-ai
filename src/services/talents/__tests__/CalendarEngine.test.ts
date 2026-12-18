@@ -1,4 +1,4 @@
-import {CalendarEngine} from '../CalendarEngine';
+import {CalendarEngine, localIsoWithOffset} from '../CalendarEngine';
 import type {CalendarAccess, CalendarItem} from '../calendarAccess';
 
 describe('CalendarEngine', () => {
@@ -65,6 +65,33 @@ describe('CalendarEngine', () => {
       expect(result.summary).toContain('Calgary');
 
       expect(access.getEvents).toHaveBeenCalledTimes(1);
+    });
+
+    it('presents event times as local ISO with offset, not UTC', async () => {
+      // Native layer returns UTC Instant strings.
+      access.getEvents.mockResolvedValue([
+        makeEvent({
+          start: '2026-12-20T04:00:00Z',
+          end: '2026-12-20T05:00:00Z',
+        }),
+      ]);
+
+      const result = await engine.execute({
+        operation: 'get_events',
+        start: '2026-12-19T00:00:00-07:00',
+        end: '2026-12-20T00:00:00-07:00',
+      });
+
+      const line = result.summary.split('\n')[1];
+      const parsed = JSON.parse(line);
+      // Same instants, expressed with a numeric local offset instead of Z.
+      expect(parsed.start).toMatch(/[+-]\d{2}:\d{2}$/);
+      expect(parsed.end).toMatch(/[+-]\d{2}:\d{2}$/);
+      expect(Date.parse(parsed.start)).toBe(Date.parse('2026-12-20T04:00:00Z'));
+      expect(Date.parse(parsed.end)).toBe(Date.parse('2026-12-20T05:00:00Z'));
+      expect(parsed.start).toBe(
+        localIsoWithOffset(new Date('2026-12-20T04:00:00Z')),
+      );
     });
 
     it('handles an empty calendar', async () => {
@@ -199,6 +226,31 @@ describe('CalendarEngine', () => {
       expect(result.type).toBe('text');
 
       expect(result.summary).toContain('potential free time');
+    });
+  });
+
+  describe('System prompt timezone context', () => {
+    it('injects current local datetime with numeric offset to copy', () => {
+      const fragment = engine.systemPromptFragment({
+        now: new Date('2026-12-17T20:45:00-07:00'),
+        maxToolTurns: 4,
+        activeTalents: new Set(['calendar']),
+      });
+      expect(fragment).toContain('current local date and time is');
+      expect(fragment).toMatch(
+        /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}/,
+      );
+      expect(fragment).toMatch(
+        /copy the offset shown above \([+-]\d{2}:\d{2}\)/,
+      );
+    });
+
+    it('formats local ISO with the device offset for that date', () => {
+      const formatted = localIsoWithOffset(new Date('2026-12-20T04:00:00Z'));
+      expect(formatted).toMatch(
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/,
+      );
+      expect(Date.parse(formatted)).toBe(Date.parse('2026-12-20T04:00:00Z'));
     });
   });
 

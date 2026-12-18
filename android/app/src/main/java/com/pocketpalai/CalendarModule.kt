@@ -14,6 +14,7 @@ import com.pocketpal.specs.NativeCalendarModuleSpec
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.util.TimeZone
 import java.util.concurrent.Executors
 
 @ReactModule(name = NativeCalendarModuleSpec.NAME)
@@ -98,6 +99,10 @@ class CalendarModule(private val context: ReactApplicationContext) : NativeCalen
         putExtra(CalendarContract.Events.EVENT_LOCATION, location)
         putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis.toLong())
         putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMillis.toLong())
+        // Without an explicit event timezone, some editors (Google Calendar)
+        // display the epoch-millis instant in the calendar/account timezone
+        // instead of the device timezone, shifting the shown wall time.
+        putExtra(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       context.startActivity(intent)
