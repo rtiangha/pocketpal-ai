@@ -2660,6 +2660,37 @@ describe('salvageCalendarToolCall', () => {
       end: '2026-12-22T23:59:59+06:00',
     });
   });
+  it('salvages flat leaked calendar JSON without parameters wrapper', () => {
+    const create = salvageCalendarToolCall(
+      '{"operation":"create_event","title":"Test event","start":"2026-12-19T15:00:00-06:00","end":"2026-12-19T16:00:00-06:00"}',
+      ['calendar'],
+    );
+    expect(create).toHaveLength(1);
+    expect(JSON.parse(create[0].function.arguments)).toEqual({
+      operation: 'create_event',
+      title: 'Test event',
+      start: '2026-12-19T15:00:00-06:00',
+      end: '2026-12-19T16:00:00-06:00',
+    });
+    const search = salvageCalendarToolCall(
+      '{"operation":"search_events","query":"Test event","end":"2026-12-19T16:00:00-06:00","durationMinutes":60}',
+      ['calendar'],
+    );
+    expect(search).toHaveLength(1);
+    expect(JSON.parse(search[0].function.arguments)).toEqual({
+      operation: 'search_events',
+      query: 'Test event',
+      end: '2026-12-19T16:00:00-06:00',
+      durationMinutes: 60,
+    });
+    const list = salvageCalendarToolCall('{"operation":"list_calendars"}', [
+      'calendar',
+    ]);
+    expect(list).toHaveLength(1);
+    expect(JSON.parse(list[0].function.arguments)).toEqual({
+      operation: 'list_calendars',
+    });
+  });
   it('does not hijack ordinary JSON or when calendar disabled', () => {
     expect(
       salvageCalendarToolCall('{"operation":"get_events"}', ['calendar']),
@@ -2675,6 +2706,17 @@ describe('salvageCalendarToolCall', () => {
         'Here: {"operation":"get_events","parameters":{}}',
         ['calendar'],
       ),
+    ).toEqual([]);
+    expect(
+      salvageCalendarToolCall(
+        '{"operation":"create_event","parameters":"nope"}',
+        ['calendar'],
+      ),
+    ).toEqual([]);
+    expect(
+      salvageCalendarToolCall('{"operation":"unknown_op","title":"x"}', [
+        'calendar',
+      ]),
     ).toEqual([]);
   });
 });

@@ -141,10 +141,12 @@ const CALENDAR_OPERATIONS = new Set([
 /**
  * Salvage a calendar call a small model emitted as plain JSON text
  * instead of the native tool-call channel, e.g.
- * {"operation":"get_events","parameters":{...}}. Exact shape only:
- * whole content (optional code fence) must parse to an object whose
- * operation is a known calendar operation and whose parameters is an
- * object. Ordinary JSON answers are not hijacked.
+ * {"operation":"get_events","parameters":{...}} or the flat shape
+ * {"operation":"create_event","title":...,"start":...}. Exact shape
+ * only: whole content (optional code fence) must parse to an object
+ * whose operation is a known calendar operation, with arguments in a
+ * parameters object or as remaining top-level fields. Ordinary JSON
+ * answers are not hijacked.
  */
 export function salvageCalendarToolCall(
   content: string | undefined,
@@ -172,19 +174,31 @@ export function salvageCalendarToolCall(
   }
   const obj = parsed as Record<string, unknown>;
   const operation = obj.operation;
-  const parameters = obj.parameters;
-  if (
-    typeof operation !== 'string' ||
-    !CALENDAR_OPERATIONS.has(operation) ||
-    !parameters ||
-    typeof parameters !== 'object' ||
-    Array.isArray(parameters)
-  ) {
+  if (typeof operation !== 'string' || !CALENDAR_OPERATIONS.has(operation)) {
     return [];
   }
-  const args: Record<string, unknown> = {
-    ...(parameters as Record<string, unknown>),
-  };
+  const parameters = obj.parameters;
+  let args: Record<string, unknown>;
+  if (parameters !== undefined) {
+    if (
+      !parameters ||
+      typeof parameters !== 'object' ||
+      Array.isArray(parameters)
+    ) {
+      return [];
+    }
+    args = {...(parameters as Record<string, unknown>)};
+  } else {
+    // Flat shape: arguments are the remaining top-level fields. Require
+    // at least one, except list_calendars which needs no arguments, so a
+    // bare {"operation": ...} mention is not hijacked.
+    const rest = {...obj};
+    delete rest.operation;
+    if (Object.keys(rest).length === 0 && operation !== 'list_calendars') {
+      return [];
+    }
+    args = rest;
+  }
   args.operation = operation;
   if (args.query === '') {
     delete args.query;
