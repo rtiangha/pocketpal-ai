@@ -34,6 +34,10 @@ describe('Calendar Talent registration', () => {
       'get_events',
       'find_free_time',
       'create_event',
+      'search_events',
+      'update_event',
+      'delete_event',
+      'list_calendars',
     ]);
   });
 
