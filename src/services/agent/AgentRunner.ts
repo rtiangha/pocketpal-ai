@@ -128,6 +128,76 @@ function normalizeToolCallIds(
   }));
 }
 
+const CALENDAR_OPERATIONS = new Set([
+  'get_events',
+  'find_free_time',
+  'create_event',
+  'search_events',
+  'update_event',
+  'delete_event',
+  'list_calendars',
+]);
+
+/**
+ * Salvage a calendar call a small model emitted as plain JSON text
+ * instead of the native tool-call channel, e.g.
+ * {"operation":"get_events","parameters":{...}}. Exact shape only:
+ * whole content (optional code fence) must parse to an object whose
+ * operation is a known calendar operation and whose parameters is an
+ * object. Ordinary JSON answers are not hijacked.
+ */
+export function salvageCalendarToolCall(
+  content: string | undefined,
+  allowedTalentNames: string[],
+): NonNullable<CompletionResult['tool_calls']> {
+  if (!content || !allowedTalentNames.includes('calendar')) {
+    return [];
+  }
+  let text = content.trim();
+  const fence = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fence) {
+    text = fence[1].trim();
+  }
+  if (!text.startsWith('{') || !text.endsWith('}')) {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return [];
+  }
+  const obj = parsed as Record<string, unknown>;
+  const operation = obj.operation;
+  const parameters = obj.parameters;
+  if (
+    typeof operation !== 'string' ||
+    !CALENDAR_OPERATIONS.has(operation) ||
+    !parameters ||
+    typeof parameters !== 'object' ||
+    Array.isArray(parameters)
+  ) {
+    return [];
+  }
+  const args: Record<string, unknown> = {
+    ...(parameters as Record<string, unknown>),
+  };
+  args.operation = operation;
+  if (args.query === '') {
+    delete args.query;
+  }
+  return [
+    {
+      id: undefined,
+      type: 'function',
+      function: {name: 'calendar', arguments: JSON.stringify(args)},
+    } as NonNullable<CompletionResult['tool_calls']>[number],
+  ];
+}
+
 const NO_FUNCTION_NAME = 'Unknown talent (no function name)';
 
 function cancelledOutcome(call: AgentToolCall): AgentToolOutcome {
@@ -427,9 +497,16 @@ export async function* runAgent(
       // upcoming outcomes by construction.
       const finishedResult = lastResult;
       // Forced final is text-only; ignore any tool_calls a confused model emits.
-      const rawToolCalls = isForcedFinal
+      const nativeToolCalls = isForcedFinal
         ? []
         : (finishedResult?.tool_calls ?? []);
+      const rawToolCalls =
+        nativeToolCalls.length > 0 || isForcedFinal
+          ? nativeToolCalls
+          : salvageCalendarToolCall(
+              finishedResult?.content,
+              allowedTalentNames,
+            );
       const callsWithoutMetrics =
         rawToolCalls.length === 0
           ? undefined
@@ -533,7 +610,9 @@ export async function* runAgent(
       // structured `tool_calls` arg below carries the actual call.
       messages = buildNextTurnMessages(
         messages,
-        finishedResult.content ?? '',
+        rawToolCalls !== nativeToolCalls && rawToolCalls.length > 0
+          ? ''
+          : (finishedResult.content ?? ''),
         calls,
         outcomes,
         finishedResult.reasoning_content,

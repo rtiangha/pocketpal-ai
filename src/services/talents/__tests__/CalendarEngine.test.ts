@@ -67,6 +67,23 @@ describe('CalendarEngine', () => {
   });
 
   describe('Reading events', () => {
+    it('normalizes a flipped offset sign to local wall time', async () => {
+      const spy = jest
+        .spyOn(Date.prototype, 'getTimezoneOffset')
+        .mockReturnValue(420); // device UTC-07:00
+      const flipped = '+06:00';
+      await engine.execute({
+        operation: 'get_events',
+        start: `2026-12-22T00:00:00${flipped}`,
+        end: `2026-12-22T23:59:59${flipped}`,
+      });
+      expect(access.getEvents).toHaveBeenCalledWith(
+        Date.UTC(2026, 11, 22, 7, 0, 0),
+        Date.UTC(2026, 11, 23, 6, 59, 59),
+      );
+      spy.mockRestore();
+    });
+
     it('retrieves calendar events', async () => {
       access.getEvents.mockResolvedValue([makeEvent()]);
 

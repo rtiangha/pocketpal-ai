@@ -24,6 +24,39 @@ function millis(value: unknown, field: string, operation?: string): number {
           : ''),
     );
   }
+  // Small models flip the offset sign (e.g. +06:00 for Edmonton).
+  // If the given offset sign is opposite the device offset sign for
+  // that wall date, preserve the wall time and use the device offset.
+  // Same-sign offsets are respected (legitimate other timezones).
+  const offsetMatch = value.match(/([+-])(\d{2}):(\d{2})$/);
+  if (offsetMatch) {
+    const wall = new Date(value.slice(0, -6));
+    if (Number.isFinite(wall.getTime())) {
+      const deviceOffsetMinutes = -wall.getTimezoneOffset();
+      const givenMinutes =
+        (offsetMatch[1] === '-' ? -1 : 1) *
+        (Number(offsetMatch[2]) * 60 + Number(offsetMatch[3]));
+      if (
+        deviceOffsetMinutes !== 0 &&
+        givenMinutes !== 0 &&
+        Math.sign(givenMinutes) !== Math.sign(deviceOffsetMinutes)
+      ) {
+        // Wall components as UTC minus device offset = local epoch.
+        return (
+          Date.UTC(
+            wall.getFullYear(),
+            wall.getMonth(),
+            wall.getDate(),
+            wall.getHours(),
+            wall.getMinutes(),
+            wall.getSeconds(),
+            wall.getMilliseconds(),
+          ) -
+          deviceOffsetMinutes * 60_000
+        );
+      }
+    }
+  }
   const ms = Date.parse(value);
   if (!Number.isFinite(ms)) {
     throw new Error(`${field} is invalid`);

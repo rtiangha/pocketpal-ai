@@ -2644,3 +2644,37 @@ describe('runAgent', () => {
     });
   });
 });
+
+describe('salvageCalendarToolCall', () => {
+  const {salvageCalendarToolCall} = require('../AgentRunner');
+  it('salvages exact leaked calendar JSON', () => {
+    const calls = salvageCalendarToolCall(
+      '{"operation":"get_events","parameters":{"operation":"get_events","query":"","start":"2026-12-22T00:00:00+06:00","end":"2026-12-22T23:59:59+06:00"}}',
+      ['calendar'],
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0].function.name).toBe('calendar');
+    expect(JSON.parse(calls[0].function.arguments)).toEqual({
+      operation: 'get_events',
+      start: '2026-12-22T00:00:00+06:00',
+      end: '2026-12-22T23:59:59+06:00',
+    });
+  });
+  it('does not hijack ordinary JSON or when calendar disabled', () => {
+    expect(
+      salvageCalendarToolCall('{"operation":"get_events"}', ['calendar']),
+    ).toEqual([]);
+    expect(salvageCalendarToolCall('{"answer":42}', ['calendar'])).toEqual([]);
+    expect(
+      salvageCalendarToolCall('{"operation":"get_events","parameters":{}}', [
+        'datetime',
+      ]),
+    ).toEqual([]);
+    expect(
+      salvageCalendarToolCall(
+        'Here: {"operation":"get_events","parameters":{}}',
+        ['calendar'],
+      ),
+    ).toEqual([]);
+  });
+});

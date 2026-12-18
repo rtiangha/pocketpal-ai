@@ -662,7 +662,11 @@ export const ChatInput = observer(
                     testID="thinking-toggle"
                     style={[
                       styles.thinkingToggleLeft,
-                      isThinkingEnabled && {backgroundColor: onSurfaceColor},
+                      {
+                        backgroundColor: isThinkingEnabled
+                          ? palButtonBackgroundColor
+                          : onSurfaceColor,
+                      },
                       {borderColor: onSurfaceColorVariant},
                     ]}
                     onPress={() =>
@@ -691,8 +695,8 @@ export const ChatInput = observer(
                       height={14}
                       stroke={
                         isThinkingEnabled
-                          ? inputSurfaceColor
-                          : onSurfaceColorVariant
+                          ? getContrastColor(palButtonBackgroundColor)
+                          : inputSurfaceColor
                       }
                       strokeWidth={2}
                     />
@@ -702,8 +706,8 @@ export const ChatInput = observer(
                       style={[
                         styles.thinkingToggleText,
                         isThinkingEnabled
-                          ? {color: inputSurfaceColor}
-                          : {color: onSurfaceColorVariant},
+                          ? {color: getContrastColor(palButtonBackgroundColor)}
+                          : {color: inputSurfaceColor},
                       ]}>
                       {supportsEffort && isThinkingEnabled && reasoningEffort
                         ? localizedEffort
