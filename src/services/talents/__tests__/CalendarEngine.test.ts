@@ -331,11 +331,13 @@ describe('CalendarEngine', () => {
           visible: true,
           primary: true,
           accessLevel: 700,
+          accountType: 'com.google',
         },
       ]);
       const result = await engine.execute({operation: 'list_calendars'});
       expect(result.type).toBe('text');
       expect(result.summary).toContain('Personal');
+      expect(result.summary).toContain('com.google');
       expect(result.summary).not.toContain('@');
     });
 

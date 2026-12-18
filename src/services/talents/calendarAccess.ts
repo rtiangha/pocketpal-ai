@@ -20,6 +20,7 @@ export interface CalendarInfo {
   visible: boolean;
   primary: boolean;
   accessLevel: number;
+  accountType: string;
 }
 
 export interface ExistingEvent {

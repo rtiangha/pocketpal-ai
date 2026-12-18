@@ -442,6 +442,15 @@ export const ChatInput = observer(
       (uiStore.colorScheme === 'dark'
         ? theme.colors.inverseOnSurface
         : theme.colors.inverseSurface);
+    // Think toggle mirrors the no-Pal appearance in both themes,
+    // regardless of Pal pair: dark mode ON is a white pill with dark
+    // text, OFF is the input-surface (background) colour with light
+    // text; light mode is the inverse (near-black pill ON, surface OFF).
+    const isDarkMode = uiStore.colorScheme === 'dark';
+    const thinkOnBackgroundColor = isDarkMode ? '#FFFFFF' : '#111111';
+    const thinkOnForegroundColor = getContrastColor(thinkOnBackgroundColor);
+    const thinkOffBackgroundColor = inputSurfaceColor;
+    const thinkOffForegroundColor = onSurfaceColorVariant;
     // // Plus button state
     const isPlusButtonEnabled = !isStreaming && isVisionEnabled;
     const plusColor = isPlusButtonEnabled
@@ -664,8 +673,8 @@ export const ChatInput = observer(
                       styles.thinkingToggleLeft,
                       {
                         backgroundColor: isThinkingEnabled
-                          ? palButtonBackgroundColor
-                          : onSurfaceColor,
+                          ? thinkOnBackgroundColor
+                          : thinkOffBackgroundColor,
                       },
                       {borderColor: onSurfaceColorVariant},
                     ]}
@@ -695,8 +704,8 @@ export const ChatInput = observer(
                       height={14}
                       stroke={
                         isThinkingEnabled
-                          ? getContrastColor(palButtonBackgroundColor)
-                          : inputSurfaceColor
+                          ? thinkOnForegroundColor
+                          : thinkOffForegroundColor
                       }
                       strokeWidth={2}
                     />
@@ -706,8 +715,8 @@ export const ChatInput = observer(
                       style={[
                         styles.thinkingToggleText,
                         isThinkingEnabled
-                          ? {color: getContrastColor(palButtonBackgroundColor)}
-                          : {color: inputSurfaceColor},
+                          ? {color: thinkOnForegroundColor}
+                          : {color: thinkOffForegroundColor},
                       ]}>
                       {supportsEffort && isThinkingEnabled && reasoningEffort
                         ? localizedEffort

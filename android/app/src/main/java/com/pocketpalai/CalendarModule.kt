@@ -168,14 +168,15 @@ class CalendarModule(private val context: ReactApplicationContext) : NativeCalen
     }
     executor.execute {
       try {
-        // Deliberately no account name/type columns: identifying data the
-        // model does not need.
+        // Account type only (com.google / LOCAL / Samsung ...): helps tell
+        // whose calendar this is. Deliberately no account name/email.
         val columns = arrayOf(
           CalendarContract.Calendars._ID,
           CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
           CalendarContract.Calendars.VISIBLE,
           CalendarContract.Calendars.IS_PRIMARY,
-          CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL
+          CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+          CalendarContract.Calendars.ACCOUNT_TYPE
         )
         val rows = JSONArray()
         context.contentResolver.query(
@@ -192,6 +193,7 @@ class CalendarModule(private val context: ReactApplicationContext) : NativeCalen
               put("visible", number(2) != 0L)
               put("primary", number(3) != 0L)
               put("accessLevel", number(4).toInt())
+              put("accountType", text(5))
             })
           }
         } ?: run {

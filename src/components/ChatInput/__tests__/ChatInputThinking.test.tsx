@@ -18,6 +18,7 @@ jest.mock('../../../hooks', () => ({
       inverseOnSurface: '#FFFFFF',
       inverseSurface: '#000000',
       onSurfaceVariant: '#666666',
+      text: '#111111',
     },
     fonts: {
       inputTextStyle: {
@@ -336,6 +337,63 @@ describe('ChatInput Thinking Toggle', () => {
 
     expect(mockOnEffortCycle).toHaveBeenCalledTimes(1);
     expect(mockOnThinkingToggle).not.toHaveBeenCalled();
+  });
+
+  describe('toggle colours mirror no-Pal appearance', () => {
+    const store = require('../../../store');
+    const flat = (style: any) =>
+      Object.assign({}, ...(Array.isArray(style) ? style : [style]));
+    const renderToggle = async (enabled: boolean) => {
+      const utils = await render(
+        <UserContext.Provider value={mockUser}>
+          <ChatInput
+            {...defaultProps}
+            showThinkingToggle={true}
+            isThinkingEnabled={enabled}
+            onThinkingToggle={jest.fn()}
+          />
+        </UserContext.Provider>,
+      );
+      return {
+        bg: flat(utils.getByTestId('thinking-toggle').props.style)
+          .backgroundColor,
+      };
+    };
+    afterEach(() => {
+      store.uiStore.colorScheme = 'light';
+      store.chatSessionStore.activePalId = null;
+      store.palStore.pals = [];
+    });
+    it('dark mode with a dark Pal pair: white pill ON, input surface OFF', async () => {
+      store.uiStore.colorScheme = 'dark';
+      store.chatSessionStore.activePalId = 'pal1';
+      store.palStore.pals = [
+        {id: 'pal1', name: 'Timekeeper', color: ['#1B3A6B', '#2A4470']},
+      ];
+      expect(await renderToggle(true)).toEqual({
+        bg: '#FFFFFF',
+      });
+      expect(await renderToggle(false)).toEqual({
+        bg: '#2A4470',
+      });
+    });
+    it('dark mode with no Pal: white pill ON, surface OFF', async () => {
+      store.uiStore.colorScheme = 'dark';
+      expect((await renderToggle(true)).bg).toBe('#FFFFFF');
+      expect((await renderToggle(false)).bg).toBe('#FFFFFF');
+    });
+    it('light mode with a Pal pair: near-black pill ON, input surface OFF', async () => {
+      store.chatSessionStore.activePalId = 'pal1';
+      store.palStore.pals = [
+        {id: 'pal1', name: 'Timekeeper', color: ['#1B3A6B', '#2A4470']},
+      ];
+      expect(await renderToggle(true)).toEqual({
+        bg: '#111111',
+      });
+      expect(await renderToggle(false)).toEqual({
+        bg: '#2A4470',
+      });
+    });
   });
 
   it('should handle missing onThinkingToggle callback gracefully', async () => {

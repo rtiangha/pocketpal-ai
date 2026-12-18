@@ -284,6 +284,7 @@ export class CalendarEngine implements TalentEngine {
                   visible: c.visible,
                   primary: c.primary,
                   accessLevel: c.accessLevel,
+                  accountType: c.accountType,
                 }),
               )
               .join('\n'),
