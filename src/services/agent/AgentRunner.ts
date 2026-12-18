@@ -199,7 +199,6 @@ export function salvageCalendarToolCall(
 }
 
 const STRAY_THINK_CLOSE = '</think>';
-export const THINK_BUFFER_RELEASE_CHARS = 100;
 
 /**
  * Split reasoning a model emitted as content when thinking was off:
@@ -451,11 +450,14 @@ export async function* runAgent(
       // finalisation. Reset every iteration via the surrounding `let`s.
       let toolCallTokenCount = 0;
       let toolCallStartedAt: number | null = null;
-      // Smart buffer (thinking off only): hold early content until a
-      // stray </think> resolves it as reasoning, or a threshold
-      // (first line break / 100 chars) releases it as a clean answer.
-      // Deltas are cumulative, so a later stray close can still be
-      // split retroactively by replacing step content.
+      // True buffer (thinking off only): hold ALL content until a
+      // stray </think> resolves the prefix as reasoning (suffix then
+      // streams normally) or the step ends (held content flushes as
+      // a clean answer). No threshold release: length cannot
+      // distinguish a long reasoning burst from a long clean answer,
+      // so any early release can leak reasoning live. Trade-off:
+      // clean answers appear at step end instead of streaming.
+      // Generation time is unchanged; thinking-on is untouched.
       const thinkingOff =
         initialParams.enable_thinking === false ||
         initialParams.reasoning?.enabled === false;
@@ -495,18 +497,11 @@ export async function* runAgent(
                 thinkBufferResolved = true;
                 thinkBufferHeld = false;
               } else if (!thinkBufferResolved) {
-                if (
-                  delta.content.length >= THINK_BUFFER_RELEASE_CHARS ||
-                  delta.content.includes('\n')
-                ) {
-                  thinkBufferResolved = true;
-                  thinkBufferHeld = false;
-                } else {
-                  // Hold: suppress content until resolved. Tool calls
-                  // still forward; final flush emits held short answers.
-                  delta.content = undefined;
-                  thinkBufferHeld = true;
-                }
+                // Hold: suppress all content until a stray close
+                // resolves it or the step ends. Tool calls still
+                // forward; the step-end flush emits held answers.
+                delta.content = undefined;
+                thinkBufferHeld = true;
               }
             }
           }
@@ -584,9 +579,12 @@ export async function* runAgent(
       // upcoming outcomes by construction.
       const finishedResult = lastResult;
       normalizeStrayThinkResult(finishedResult, thinkingOff);
-      if (thinkBufferHeld && finishedResult?.content) {
-        // Short clean answer never hit the release threshold; emit it
-        // (normalized) so display/TTS/history all see it.
+      if (
+        thinkBufferHeld &&
+        (finishedResult?.content || finishedResult?.reasoning_content)
+      ) {
+        // Held clean answer (no stray close arrived); emit it
+        // (normalized) at step end so display/TTS/history all see it.
         yield {
           type: 'token',
           delta: {

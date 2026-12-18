@@ -2679,18 +2679,22 @@ describe('salvageCalendarToolCall', () => {
   });
 });
 
-describe('think-leak smart buffer (thinking off)', () => {
+describe('think-leak true buffer (thinking off)', () => {
   const offParams = {messages: [], enable_thinking: false} as any;
   const reasoning =
-    'I need to work out which operation to use and what the dates are.';
+    'I need to work out which operation to use and what the dates are.\n' +
+    'December 22 is four days from now, so the range is that whole day. ' +
+    'The offset is minus six, so start at midnight and end at 23:59:59.';
 
-  it('buffers early content, then routes stray-close prefix to reasoning', async () => {
+  it('holds long reasoning, then routes stray-close prefix to reasoning', async () => {
     const engine = makeScriptedEngine({
       scripts: [
         {
           tokens: [
             {content: reasoning.slice(0, 30)},
+            {content: reasoning},
             {content: `${reasoning}</think>Answer.`},
+            {content: `${reasoning}</think>Answer. More.`},
           ],
           result: {
             text: '',
@@ -2710,15 +2714,18 @@ describe('think-leak smart buffer (thinking off)', () => {
       }),
     );
     const tokens = events.filter(e => e.type === 'token') as any[];
-    expect(tokens).toHaveLength(1);
+    // Nothing streams as content before the stray close, however
+    // long the reasoning; suffix streams after it.
+    expect(tokens).toHaveLength(2);
     expect(tokens[0].delta.reasoningContent).toBe(reasoning);
     expect(tokens[0].delta.content).toBe('Answer.');
+    expect(tokens[1].delta.content).toBe('Answer. More.');
     const finished = events.find(e => e.type === 'run_finished') as any;
     expect(finished.result.finalResult.content).toBe('Answer.');
     expect(finished.result.finalResult.reasoning_content).toBe(reasoning);
   });
 
-  it('releases clean answer at line break and flushes short answers', async () => {
+  it('holds clean answer until step end, then flushes it', async () => {
     const engine = makeScriptedEngine({
       scripts: [
         {
