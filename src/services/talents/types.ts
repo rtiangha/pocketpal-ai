@@ -51,6 +51,8 @@ export interface SystemPromptContext {
 
 export interface TalentExecuteContext {
   signal: AbortSignal;
+  /** Current time, passed so engines can apply date defaults deterministically. */
+  now?: Date;
 }
 
 export interface TalentEngine {

@@ -188,7 +188,7 @@ async function executeOne(
 
   try {
     const toolResult = await (signal
-      ? handler.execute(parsedArgs, {signal})
+      ? handler.execute(parsedArgs, {signal, now: new Date()})
       : handler.execute(parsedArgs));
     return {
       callId,

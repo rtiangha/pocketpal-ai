@@ -14,10 +14,13 @@ const SEARCH_RESULT_CAP = 50;
 const DAY = 86_400_000;
 const ISO_WITH_ZONE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/i;
-function millis(value: unknown, field: string): number {
+function millis(value: unknown, field: string, operation?: string): number {
   if (typeof value !== 'string' || !ISO_WITH_ZONE.test(value)) {
     throw new Error(
-      `${field} must be an ISO-8601 timestamp including timezone (Z or offset)`,
+      `${field} must be an ISO-8601 timestamp including timezone (Z or offset)` +
+        (operation
+          ? ` for ${operation}; copy the current local date/time and offset from the system prompt, or omit start/end to use the default range. To list calendars, use operation list_calendars with no dates.`
+          : ''),
     );
   }
   const ms = Date.parse(value);
@@ -29,13 +32,43 @@ function millis(value: unknown, field: string): number {
 function interval(
   args: Record<string, any>,
   maxDays: number = MAX_DAYS,
+  operation?: string,
 ): [number, number] {
-  const start = millis(args.start, 'start');
-  const end = millis(args.end, 'end');
+  const start = millis(args.start, 'start', operation);
+  const end = millis(args.end, 'end', operation);
   if (end <= start || end - start > DAY * maxDays) {
-    throw new Error(`Date range must be positive and at most ${maxDays} days`);
+    throw new Error(
+      `Date range for ${operation ?? 'calendar'} must be positive and at most ${maxDays} days; ` +
+        'omit start/end to use the default range',
+    );
   }
   return [start, end];
+}
+// Lenient range for read operations: small models often omit dates.
+// Missing bounds derive from now (or from the given bound); present but
+// malformed values are still rejected by millis().
+function intervalWithDefaults(
+  args: Record<string, any>,
+  operation: string,
+  maxDays: number,
+  defaultStart: number,
+  defaultEnd: number,
+): [number, number] {
+  const hasStart =
+    args.start !== undefined && args.start !== null && args.start !== '';
+  const hasEnd = args.end !== undefined && args.end !== null && args.end !== '';
+  if (!hasStart && !hasEnd) {
+    return [defaultStart, defaultEnd];
+  }
+  if (hasStart && !hasEnd) {
+    const start = millis(args.start, 'start', operation);
+    return [start, start + (defaultEnd - defaultStart)];
+  }
+  if (!hasStart && hasEnd) {
+    const end = millis(args.end, 'end', operation);
+    return [end - (defaultEnd - defaultStart), end];
+  }
+  return interval(args, maxDays, operation);
 }
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -200,6 +233,8 @@ export class CalendarEngine implements TalentEngine {
         throw new Error('Calendar request cancelled');
       }
       const operation = args.operation;
+      const now = ctx?.now ?? new Date();
+      const nowMs = now.getTime();
 
       if (operation === 'list_calendars') {
         const calendars = await this.access.listCalendars();
@@ -225,10 +260,16 @@ export class CalendarEngine implements TalentEngine {
         const query = optString(args.query, 'query', 100);
         if (!query) {
           throw new Error(
-            'query is required for search_events (1-100 characters)',
+            'query is required for search_events (1-100 characters); start/end may be omitted (defaults to the next 90 days)',
           );
         }
-        const [start, end] = interval(args, SEARCH_MAX_DAYS);
+        const [start, end] = intervalWithDefaults(
+          args,
+          'search_events',
+          SEARCH_MAX_DAYS,
+          nowMs,
+          nowMs + SEARCH_MAX_DAYS * DAY,
+        );
         const {items, truncated} = await this.access.searchEvents(
           query,
           start,
@@ -248,7 +289,7 @@ export class CalendarEngine implements TalentEngine {
       }
 
       if (operation === 'create_event') {
-        const [start, end] = interval(args);
+        const [start, end] = interval(args, MAX_DAYS, 'create_event');
         const title = optString(args.title, 'title', 200) ?? '';
         const location = optString(args.location, 'location', 500) ?? '';
         const description =
@@ -360,7 +401,17 @@ export class CalendarEngine implements TalentEngine {
       }
 
       if (operation === 'get_events') {
-        const [start, end] = interval(args);
+        const today = new Date(now);
+        today.setHours(0, 0, 0, 0);
+        const defaultEndDate = new Date(today);
+        defaultEndDate.setDate(defaultEndDate.getDate() + 2);
+        const [start, end] = intervalWithDefaults(
+          args,
+          'get_events',
+          MAX_DAYS,
+          today.getTime(),
+          defaultEndDate.getTime(),
+        );
         const events = await this.access.getEvents(start, end);
         if (ctx?.signal.aborted) {
           throw new Error('Calendar request cancelled');
@@ -375,15 +426,23 @@ export class CalendarEngine implements TalentEngine {
       }
 
       if (operation === 'find_free_time') {
-        const [start, end] = interval(args, FREE_TIME_MAX_DAYS);
-        const duration = args.durationMinutes;
+        const [start, end] = intervalWithDefaults(
+          args,
+          'find_free_time',
+          FREE_TIME_MAX_DAYS,
+          nowMs,
+          nowMs + 7 * DAY,
+        );
+        const duration = args.durationMinutes ?? 60;
         if (
           typeof duration !== 'number' ||
           !Number.isInteger(duration) ||
           duration < 15 ||
           duration > 480
         ) {
-          throw new Error('durationMinutes must be an integer from 15 to 480');
+          throw new Error(
+            'durationMinutes for find_free_time must be an integer from 15 to 480 (60 = 1 hour, 120 = 2 hours); omit it to default to 60',
+          );
         }
         // Local-device hours, overridable by the tool call, 24-hour format.
         // includeEvenings extends the default day end to 21:00.
@@ -512,6 +571,16 @@ export class CalendarEngine implements TalentEngine {
   The device timezone is ${timezone}.
   The current local date and time is ${nowLocal} (UTC${offset}).
 
+  Choose the operation from the user's words:
+  - "list my calendars" / "what calendars do I have" -> list_calendars (no dates needed)
+  - "what's on tomorrow" / "what's happening on <date>" -> get_events (omit start/end for today and tomorrow)
+  - "when am I free" / "when do I have an hour/two hours free" -> find_free_time (durationMinutes 60 or 120; omit dates for the next 7 days)
+  - "find my dentist appointment" -> search_events with query (omit dates for the next 90 days)
+  - "schedule/create/add an appointment" -> create_event
+  - "move/change/reschedule my <event>" -> search_events first, then update_event
+  - "delete/cancel/remove my <event>" -> search_events first, then delete_event
+  - NEVER ask the user for the current date, time, or timezone offset: they are given above. Call the tool and let defaults apply.
+
   IMPORTANT:
   - Interpret relative dates using the device's local timezone and the current local date above.
   - When the user specifies a time, preserve that local time.
@@ -538,7 +607,12 @@ export class CalendarEngine implements TalentEngine {
       function: {
         name: this.name,
         description:
-          'View your schedule, search events, find free time, and create, update, or delete appointments via the calendar app.',
+          'Android calendar. Operations: list_calendars = list calendars (no dates); ' +
+          'get_events = events in a range (omit dates = today+tomorrow); ' +
+          'find_free_time = free blocks (omit durationMinutes = 60, omit dates = next 7 days); ' +
+          'search_events = find by title/location words (omit dates = next 90 days); ' +
+          'create_event = open editor for a new event; ' +
+          'update_event/delete_event = open an existing event (search first for eventId).',
         parameters: {
           type: 'object',
           properties: {
@@ -575,16 +649,18 @@ export class CalendarEngine implements TalentEngine {
             },
             start: {
               type: 'string',
-              description: 'Start time, ISO 8601 with timezone offset or Z',
+              description:
+                'Start, ISO 8601 with offset; omit for default range on get_events/find_free_time/search_events',
             },
             end: {
               type: 'string',
-              description: 'End time, ISO 8601 with timezone offset or Z',
+              description:
+                'End, ISO 8601 with offset; omit for default range on get_events/find_free_time/search_events',
             },
             durationMinutes: {
               type: 'integer',
               description:
-                'For find_free_time: minimum free block, 15-480 (60 = 1 hour, 120 = 2 hours)',
+                'For find_free_time: minimum free block, 15-480 (60 = 1 hour, 120 = 2 hours); omit = 60',
             },
             dayStartHour: {
               type: 'integer',

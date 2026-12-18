@@ -491,4 +491,89 @@ describe('CalendarEngine', () => {
       expect(result.type).toBe('error');
     });
   });
+
+  describe('Steering and defaults (small-model robustness)', () => {
+    const ctx = {
+      signal: new AbortController().signal,
+      now: new Date('2026-12-17T23:08:00-07:00'),
+    };
+
+    it('get_events with no dates defaults to today + tomorrow', async () => {
+      const result = await engine.execute({operation: 'get_events'}, ctx);
+      expect(result.type).toBe('text');
+      const [start, end] = access.getEvents.mock.calls[0];
+      const today = new Date(ctx.now);
+      today.setHours(0, 0, 0, 0);
+      const expectedEnd = new Date(today);
+      expectedEnd.setDate(expectedEnd.getDate() + 2);
+      expect(start).toBe(today.getTime());
+      expect(end).toBe(expectedEnd.getTime());
+    });
+
+    it('get_events with only start derives end', async () => {
+      await engine.execute(
+        {operation: 'get_events', start: '2026-12-19T00:00:00-07:00'},
+        ctx,
+      );
+      const [start, end] = access.getEvents.mock.calls[0];
+      expect(end - start).toBe(2 * 86_400_000);
+    });
+
+    it('find_free_time defaults duration 60 and next 7 days', async () => {
+      const result = await engine.execute({operation: 'find_free_time'}, ctx);
+      expect(result.type).toBe('text');
+      expect(result.summary).toContain('Free blocks of at least 60 minutes');
+      const [start, end] = access.getEvents.mock.calls[0];
+      expect(start).toBe(ctx.now.getTime());
+      expect(end - start).toBe(7 * 86_400_000);
+    });
+
+    it('search_events with no dates defaults to next 90 days', async () => {
+      const result = await engine.execute(
+        {operation: 'search_events', query: 'dentist'},
+        ctx,
+      );
+      expect(result.type).toBe('text');
+      const [, start, end] = access.searchEvents.mock.calls[0];
+      expect(start).toBe(ctx.now.getTime());
+      expect(end - start).toBe(90 * 86_400_000);
+    });
+
+    it('malformed present dates still rejected with instructive error', async () => {
+      const result = await engine.execute(
+        {operation: 'get_events', start: 'tomorrow'},
+        ctx,
+      );
+      expect(result.type).toBe('error');
+      expect(result.summary).toContain('get_events');
+      expect(result.summary).toContain('list_calendars');
+    });
+
+    it('invalid duration error teaches the default', async () => {
+      const result = await engine.execute(
+        {operation: 'find_free_time', durationMinutes: -30},
+        ctx,
+      );
+      expect(result.type).toBe('error');
+      expect(result.summary).toContain('omit it to default to 60');
+    });
+
+    it('prompt maps phrases to operations and forbids asking for date', () => {
+      const fragment = engine.systemPromptFragment({
+        now: ctx.now,
+        maxToolTurns: 4,
+        activeTalents: new Set(['calendar']),
+      });
+      expect(fragment).toContain('"list my calendars"');
+      expect(fragment).toContain('list_calendars (no dates needed)');
+      expect(fragment).toContain("what's on tomorrow");
+      expect(fragment).toContain('NEVER ask the user for the current date');
+    });
+
+    it('tool description enumerates operations with defaults', () => {
+      const description = engine.toToolDefinition().function.description;
+      expect(description).toContain('list_calendars = list calendars');
+      expect(description).toContain('omit dates = today+tomorrow');
+    });
+  });
 });
