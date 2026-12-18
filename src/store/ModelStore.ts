@@ -41,6 +41,7 @@ import {
 } from './draftResolution';
 import {checkGpuSupport} from '../utils/deviceCapabilities';
 import {resolveDeviceSelection} from '../utils/deviceSelection';
+import {applyHexagonSafeguards} from '../utils/hexagonSafeguards';
 import {
   deepMerge,
   getSHA256Hash,
@@ -88,6 +89,7 @@ import {
   ChatTemplateConfig,
   ContextInitParams,
   DraftConfig,
+  GGUFMetadata,
   HuggingFaceModel,
   Model,
   ModelFile,
@@ -568,6 +570,7 @@ class ModelStore {
   getEffectiveContextInitParams = async (
     filePath?: string,
     draftConfig?: DraftConfig,
+    ggufMetadata?: GGUFMetadata,
   ): Promise<Omit<ContextParams, 'model'>> => {
     // Apply batch constraints
     const effectiveContext = this.contextInitParams.n_ctx;
@@ -694,6 +697,23 @@ class ModelStore {
         n_gpu_layers: params.n_gpu_layers,
       }),
     );
+
+    // The Hexagon NPU can only map so much memory at once; keep the attention scores within it so
+    // models with many heads (Llama 3.2 1B) still load. See utils/hexagonSafeguards.ts.
+    const hexagon = applyHexagonSafeguards(
+      {
+        devices: params.devices,
+        n_ctx: effectiveContext,
+        n_ubatch: params.n_ubatch ?? effectiveUBatch,
+        flash_attn_type: params.flash_attn_type ?? flash_attn_type,
+      },
+      ggufMetadata,
+    );
+    if (hexagon.notes.length > 0) {
+      params.n_ubatch = hexagon.n_ubatch;
+      params.flash_attn_type = hexagon.flash_attn_type;
+      hexagon.notes.forEach(note => console.warn(note));
+    }
 
     // Remove undefined values from the params object
     return Object.fromEntries(
@@ -2497,6 +2517,7 @@ class ModelStore {
     const effectiveSettings = await this.getEffectiveContextInitParams(
       filePath,
       draftConfig,
+      model.ggufMetadata,
     );
 
     try {

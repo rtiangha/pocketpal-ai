@@ -1,0 +1,97 @@
+import type {GGUFMetadata} from '../types';
+import {
+  applyHexagonSafeguards,
+  estimateAttnScoresBytes,
+  isHexagonSelection,
+  HEXAGON_ATTN_SCORES_BUDGET_BYTES,
+  HEXAGON_MIN_UBATCH,
+} from '../hexagonSafeguards';
+
+const meta = (over: Record<string, number> = {}): GGUFMetadata => {
+  const m: Record<string, number> = {n_head: 32, ...over};
+  return m as unknown as GGUFMetadata;
+};
+
+const base = {
+  devices: ['HTP0'],
+  n_ctx: 16384,
+  n_ubatch: 512,
+  flash_attn_type: 'off' as const,
+};
+
+describe('hexagonSafeguards', () => {
+  it('recognises a Hexagon selection', () => {
+    expect(isHexagonSelection(['HTP0'])).toBe(true);
+    expect(isHexagonSelection(['GPUOpenCL'])).toBe(false);
+    expect(isHexagonSelection(undefined)).toBe(false);
+  });
+
+  it('estimates the scores as ctx x ubatch x heads x 4 bytes', () => {
+    // Llama 3.2 1B at 16384 / 512: exactly 1 GiB, the buffer that failed.
+    const bytes = estimateAttnScoresBytes(16384, 512, meta());
+    expect(bytes).toBe(1024 * 1024 * 1024);
+  });
+
+  it('does nothing when the NPU is not selected', () => {
+    const gpu = {...base, devices: ['GPUOpenCL']};
+    const r = applyHexagonSafeguards(gpu, meta());
+    expect(r).toEqual({n_ubatch: 512, flash_attn_type: 'off', notes: []});
+  });
+
+  it('does nothing when flash attention is already on or auto', () => {
+    for (const fa of ['on', 'auto'] as const) {
+      const r = applyHexagonSafeguards({...base, flash_attn_type: fa}, meta());
+      expect(r.notes).toEqual([]);
+      expect(r.flash_attn_type).toBe(fa);
+    }
+  });
+
+  it('leaves a model with few heads alone (Gemma 3 1B has 4)', () => {
+    const r = applyHexagonSafeguards(base, meta({n_head: 4}));
+    expect(r).toEqual({n_ubatch: 512, flash_attn_type: 'off', notes: []});
+  });
+
+  it('reduces the micro-batch for a many-head model', () => {
+    const r = applyHexagonSafeguards(base, meta());
+    expect(r.flash_attn_type).toBe('off');
+    expect(r.n_ubatch).toBe(128);
+    const bytes = estimateAttnScoresBytes(base.n_ctx, r.n_ubatch, meta());
+    expect(bytes).toBeLessThanOrEqual(HEXAGON_ATTN_SCORES_BUDGET_BYTES);
+    expect(r.notes).toHaveLength(1);
+    expect(r.notes[0]).toContain('512 -> 128');
+  });
+
+  it('only reduces as far as needed (16 heads needs 256)', () => {
+    const r = applyHexagonSafeguards(base, meta({n_head: 16}));
+    expect(r.n_ubatch).toBe(256);
+    expect(r.flash_attn_type).toBe('off');
+  });
+
+  it('turns flash attention on if the floor is still too big', () => {
+    const m64 = meta({n_head: 64});
+    const huge = {...base, n_ctx: 65536};
+    const r = applyHexagonSafeguards(huge, m64);
+    expect(r.flash_attn_type).toBe('on');
+    expect(r.n_ubatch).toBe(512); // the micro-batch is left alone
+    const floor = estimateAttnScoresBytes(65536, HEXAGON_MIN_UBATCH, m64);
+    expect(floor).toBeGreaterThan(HEXAGON_ATTN_SCORES_BUDGET_BYTES);
+  });
+
+  it('assumes 32 heads when the metadata is missing', () => {
+    const r = applyHexagonSafeguards(base, undefined);
+    expect(r.n_ubatch).toBe(128);
+  });
+
+  it('does not count a sliding-window model beyond its window', () => {
+    const r = applyHexagonSafeguards(base, meta({sliding_window: 256}));
+    expect(r.notes).toEqual([]);
+  });
+
+  it('never goes below the micro-batch floor', () => {
+    // 32768 x 128 x 32 x 4 = 512 MiB, over budget and no smaller size allowed
+    const big = {...base, n_ubatch: 128, n_ctx: 32768};
+    const r = applyHexagonSafeguards(big, meta());
+    expect(r.flash_attn_type).toBe('on');
+    expect(r.n_ubatch).toBe(128);
+  });
+});
