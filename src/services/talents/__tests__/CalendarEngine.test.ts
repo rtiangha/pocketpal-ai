@@ -96,23 +96,21 @@ describe('CalendarEngine', () => {
       expect(access.getEvents).not.toHaveBeenCalled();
     });
 
-    it('preserves the requested local time', async () => {
+    it('preserves local appointment time', async () => {
       await engine.execute({
         operation: 'create_event',
-        title: 'Three Hour Appointment',
-        start: '2026-12-19T15:00:00-07:00',
-        end: '2026-12-19T18:00:00-07:00',
+        title: 'Test Meeting',
+        start: '2026-12-22T21:00:00',
+        end: '2026-12-22T22:00:00',
       });
 
-      const [title, start, end] = access.openEventEditor.mock.calls[0];
-
-      expect(title).toBe('Three Hour Appointment');
-
-      expect(new Date(start).toISOString()).toBe('2026-12-19T22:00:00.000Z');
-
-      expect(new Date(end).toISOString()).toBe('2026-12-20T01:00:00.000Z');
-
-      expect((end - start) / 3600000).toBe(3);
+      expect(access.openEventEditor).toHaveBeenCalledWith(
+        'Test Meeting',
+        '2026-12-22T21:00:00',
+        '2026-12-22T22:00:00',
+        '',
+        '',
+      );
     });
 
     it('does not claim the event was saved', async () => {

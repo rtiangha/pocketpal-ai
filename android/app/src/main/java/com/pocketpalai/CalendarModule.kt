@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.module.annotations.ReactModule
+import com.pocketpal.calendar.CalendarTime
 import com.pocketpal.specs.NativeCalendarModuleSpec
 import org.json.JSONArray
 import org.json.JSONObject
@@ -84,34 +85,94 @@ class CalendarModule(private val context: ReactApplicationContext) : NativeCalen
   }
 
   override fun openEventEditor(
-    title: String, startMillis: Double, endMillis: Double, location: String, promise: Promise
+    title: String, startTime: String, endTime: String, location: String, timezone: String, promise: Promise
   ) {
-    if (title.isBlank() || title.length > 200 || location.length > 500 ||
-      !startMillis.isFinite() || !endMillis.isFinite() || endMillis <= startMillis) {
-      promise.reject("INVALID_EVENT", "Invalid event fields")
-      return
-    }
     try {
-      val intent = Intent(Intent.ACTION_INSERT).apply {
-        data = CalendarContract.Events.CONTENT_URI
-        putExtra(CalendarContract.Events.TITLE, title)
-        putExtra(CalendarContract.Events.EVENT_LOCATION, location)
-        putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis.toLong())
-        putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMillis.toLong())
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
-      context.startActivity(intent)
-      // Opening an editor never means the user actually saved the event.
-      promise.resolve(true)
-    } catch (error: ActivityNotFoundException) {
-      promise.reject("NO_CALENDAR_EDITOR", "Install a compatible calendar app", error)
+
+        require(title.isNotBlank() && title.length <= 200) {
+            "Invalid event title"
+        }
+
+        require(location.length <= 500) {
+            "Location is too long"
+        }
+
+        val selectedTimezone =
+            timezone.takeIf { it.isNotBlank() }
+
+        val startMillis = CalendarTime.toMillis(
+            startTime,
+            selectedTimezone
+        )
+
+        val endMillis = CalendarTime.toMillis(
+            endTime,
+            selectedTimezone
+        )
+
+        require(endMillis > startMillis) {
+            "Event end time must follow start time"
+        }
+
+        val durationHours =
+            (endMillis - startMillis) / 3600000.0
+
+        android.util.Log.d(
+            "CalendarTalent",
+            "Timezone: ${selectedTimezone ?: CalendarTime.getDeviceTimezone()}, " +
+            "Start: ${CalendarTime.formatLocal(startMillis, selectedTimezone)}, " +
+            "End: ${CalendarTime.formatLocal(endMillis, selectedTimezone)}, " +
+            "Duration: $durationHours hours"
+        )
+
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+
+            data = CalendarContract.Events.CONTENT_URI
+
+            putExtra(
+                CalendarContract.Events.TITLE,
+                title
+            )
+
+            putExtra(
+                CalendarContract.Events.EVENT_LOCATION,
+                location
+            )
+
+            putExtra(
+                CalendarContract.EXTRA_EVENT_BEGIN_TIME,
+                startMillis
+            )
+
+            putExtra(
+                CalendarContract.EXTRA_EVENT_END_TIME,
+                endMillis
+            )
+
+            putExtra(
+                CalendarContract.EXTRA_EVENT_ALL_DAY,
+                false
+            )
+
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        context.startActivity(intent)
+
+        promise.resolve(true)
+
     } catch (error: Exception) {
-      promise.reject("CALENDAR_EDITOR_FAILED", error.message, error)
+
+        promise.reject(
+            "CALENDAR_EDITOR_FAILED",
+            error.message,
+            error
+        )
     }
-  }
+}
 
   override fun invalidate() {
     executor.shutdownNow()
     super.invalidate()
-  }
+  }	
 }

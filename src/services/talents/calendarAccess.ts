@@ -17,9 +17,10 @@ export interface CalendarAccess {
   getEvents(start: number, end: number): Promise<CalendarItem[]>;
   openEventEditor(
     title: string,
-    start: number,
-    end: number,
+    start: string,
+    end: string,
     location: string,
+    timezone?: string,
   ): Promise<void>;
 }
 
@@ -51,6 +52,14 @@ export function createCalendarAccess(): CalendarAccess {
         start,
         end,
         location,
+        timezone,
+      ) {
+      const launched = await module().openEventEditor(
+        title,
+        start,
+        end,
+        location,
+        timezone ?? '',
       );
       if (!launched) {
         throw new Error('No compatible calendar editor was available');

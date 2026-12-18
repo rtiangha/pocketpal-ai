@@ -7,9 +7,10 @@ export interface Spec extends TurboModule {
   /** Opens the system calendar editor. true means launched, NOT saved. */
   openEventEditor(
     title: string,
-    startMillis: number,
-    endMillis: number,
+    startTime: string,
+    endTime: string,
     location: string,
+    timezone: string,
   ): Promise<boolean>;
 }
 
