@@ -355,6 +355,8 @@ describe('CalendarEngine', () => {
         expect.objectContaining({eventId: '123', mode: 'edit'}),
       );
       expect(result.summary).toContain('NOT changed');
+      expect(result.summary).toContain('Requested new time:');
+      expect(result.summary).toContain('change the time manually');
     });
 
     it('update double-check mismatch does not open editor', async () => {
@@ -413,6 +415,119 @@ describe('CalendarEngine', () => {
         expect.objectContaining({mode: 'view'}),
       );
       expect(result.summary).toContain('NOT deleted');
+    });
+
+    it('delete accepts title as expectedTitle alias, still double-checks', async () => {
+      const ok = await engine.execute({
+        operation: 'delete_event',
+        eventId: '123',
+        instanceStart: '2026-12-19T15:00:00-07:00',
+        title: 'Test Appointment',
+      });
+      expect(ok.type).toBe('text');
+      expect(access.openExistingEvent).toHaveBeenCalledWith(
+        expect.objectContaining({mode: 'view'}),
+      );
+      access.openExistingEvent.mockClear();
+      const mismatch = await engine.execute({
+        operation: 'delete_event',
+        eventId: '123',
+        instanceStart: '2026-12-19T15:00:00-07:00',
+        title: 'Something Else',
+      });
+      expect(mismatch.type).toBe('error');
+      expect(access.openExistingEvent).not.toHaveBeenCalled();
+    });
+
+    it('delete accepts offset-less and date-only instanceStart as local', async () => {
+      const offsetLess = await engine.execute({
+        operation: 'delete_event',
+        eventId: '123',
+        instanceStart: '2026-12-19T15:00:00',
+        expectedTitle: 'Test Appointment',
+      });
+      expect(offsetLess.type).toBe('text');
+      expect(access.openExistingEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          instanceStart: new Date(2026, 11, 19, 15, 0, 0).getTime(),
+        }),
+      );
+      const dateOnly = await engine.execute({
+        operation: 'delete_event',
+        eventId: 123,
+        instanceStart: '2026-12-19',
+        title: 'Test Appointment',
+      });
+      expect(dateOnly.type).toBe('text');
+      expect(access.openExistingEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventId: '123',
+          instanceStart: new Date(2026, 11, 19, 0, 0, 0).getTime(),
+        }),
+      );
+    });
+
+    it('delete without instanceStart uses non-recurring event start', async () => {
+      const result = await engine.execute({
+        operation: 'delete_event',
+        eventId: '123',
+        expectedTitle: 'Test Appointment',
+      });
+      expect(result.type).toBe('text');
+      expect(access.openExistingEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          instanceStart: Date.parse('2026-12-19T22:00:00Z'),
+        }),
+      );
+      access.getEventById.mockResolvedValue({
+        id: '123',
+        calendarId: '1',
+        title: 'Test Appointment',
+        start: '2026-12-19T22:00:00Z',
+        end: '2026-12-20T01:00:00Z',
+        recurring: true,
+      });
+      const recurring = await engine.execute({
+        operation: 'delete_event',
+        eventId: '123',
+        expectedTitle: 'Test Appointment',
+      });
+      expect(recurring.type).toBe('error');
+      expect(recurring.summary).toContain('recurring');
+    });
+
+    it('update title echo is alias, differing title is a rename', async () => {
+      const echo = await engine.execute({
+        operation: 'update_event',
+        eventId: '123',
+        instanceStart: '2026-12-19T15:00:00',
+        title: 'Test Appointment',
+        start: '2026-12-19T17:00:00-07:00',
+        end: '2026-12-19T18:00:00-07:00',
+      });
+      expect(echo.type).toBe('text');
+      const rename = await engine.execute({
+        operation: 'update_event',
+        eventId: '123',
+        instanceStart: '2026-12-19T15:00:00-07:00',
+        title: 'Renamed Appointment',
+      });
+      expect(rename.type).toBe('text');
+      expect(access.openExistingEvent).toHaveBeenCalledWith(
+        expect.objectContaining({mode: 'edit', title: 'Renamed Appointment'}),
+      );
+    });
+
+    it('error summary says nothing happened, never claim success', async () => {
+      const result = await engine.execute({
+        operation: 'delete_event',
+        eventId: '123',
+        instanceStart: '2026-12-19T15:00:00-07:00',
+      });
+      expect(result.type).toBe('error');
+      expect(result.summary).toContain('FAILED');
+      expect(result.summary).toContain('Nothing was created');
+      expect(result.summary).toContain('expectedTitle');
     });
 
     it('stale ID gives search-again error, no editor', async () => {
@@ -480,6 +595,10 @@ describe('CalendarEngine', () => {
       expect(fragment).toContain('FIRST call search_events');
       expect(fragment).toContain('Never invent an eventId');
       expect(fragment).toContain('60 for one hour, 120 for two hours');
+      expect(fragment).toContain(
+        'delete_event requires ALL of eventId, instanceStart, and expectedTitle',
+      );
+      expect(fragment).toContain('"operation":"update_event"');
     });
   });
 

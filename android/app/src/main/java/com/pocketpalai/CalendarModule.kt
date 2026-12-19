@@ -313,14 +313,28 @@ class CalendarModule(private val context: ReactApplicationContext) : NativeCalen
         if (location.isNotEmpty()) {
           putExtra(CalendarContract.Events.EVENT_LOCATION, location)
         }
-        // Begin time identifies the occurrence for recurring events when no
-        // new start is being prefilled.
-        val begin = if (startMillis > 0) startMillis else instanceStartMillis
-        if (begin > 0) {
-          putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin.toLong())
+        // EXTRA_EVENT_BEGIN_TIME identifies WHICH occurrence to open; it
+        // is not a new start time. Sending the requested new start here
+        // (as an earlier version did) asks the editor for an occurrence
+        // that does not exist, and Google Calendar then just shows the
+        // stored event unchanged. Always send the original instance.
+        if (instanceStartMillis > 0) {
+          putExtra(
+            CalendarContract.EXTRA_EVENT_BEGIN_TIME,
+            instanceStartMillis.toLong()
+          )
+        }
+        // Best-effort prefill of the requested new times as column extras,
+        // mirroring the documented TITLE extra for ACTION_EDIT. Editors
+        // may ignore these (Google Calendar does as of Dec 2026, showing
+        // the stored times for manual editing); that is a documented
+        // limitation, not a silent change. Direct writes would need
+        // WRITE_CALENDAR, which is deliberately out of scope.
+        if (startMillis > 0) {
+          putExtra(CalendarContract.Events.DTSTART, startMillis.toLong())
         }
         if (endMillis > 0) {
-          putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMillis.toLong())
+          putExtra(CalendarContract.Events.DTEND, endMillis.toLong())
         }
         // Same timezone lesson as create: always state the event timezone.
         putExtra(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
