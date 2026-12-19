@@ -559,6 +559,63 @@ describe('CalendarEngine', () => {
       expect(access.openEventEditor).toHaveBeenCalledTimes(1);
     });
 
+    it('conflict report carries the exact retry call', async () => {
+      access.getEvents.mockResolvedValue([makeEvent()]);
+      const blocked = await engine.execute({
+        operation: 'create_event',
+        title: 'Overlap test',
+        start: '2026-12-19T16:30:00-07:00',
+        end: '2026-12-19T17:30:00-07:00',
+      });
+      expect(blocked.summary).toContain('repeat EXACTLY this same call');
+      expect(blocked.summary).toContain('do NOT ask again');
+      expect(blocked.summary).toContain(
+        'do NOT call update_event or delete_event',
+      );
+      const retry = JSON.parse(
+        blocked.summary.slice(blocked.summary.indexOf('{"operation"')),
+      );
+      expect(retry.operation).toBe('create_event');
+      expect(retry.title).toBe('Overlap test');
+      expect(retry.confirmConflict).toBe(true);
+      expect(Date.parse(retry.start)).toBe(
+        Date.parse('2026-12-19T16:30:00-07:00'),
+      );
+      expect(Date.parse(retry.end)).toBe(
+        Date.parse('2026-12-19T17:30:00-07:00'),
+      );
+      // Repeating the retry verbatim opens the editor.
+      const confirmed = await engine.execute(retry);
+      expect(confirmed.type).toBe('text');
+      expect(access.openEventEditor).toHaveBeenCalledTimes(1);
+    });
+
+    it('find_free_time accepts offset-less and date-only bounds as local', async () => {
+      const result = await engine.execute({
+        operation: 'find_free_time',
+        start: '2026-12-20T09:00:00',
+        end: '2026-12-27',
+        durationMinutes: 120,
+      });
+      expect(result.type).toBe('text');
+      expect(result.summary).toContain('Free blocks of at least 120 minutes');
+      const [start, end] = access.getEvents.mock.calls[0];
+      expect(start).toBe(new Date(2026, 11, 20, 9, 0, 0).getTime());
+      expect(end).toBe(new Date(2026, 11, 27, 0, 0, 0).getTime());
+    });
+
+    it('find_free_time with only offset-less start derives end', async () => {
+      const result = await engine.execute({
+        operation: 'find_free_time',
+        start: '2026-12-20',
+        durationMinutes: 60,
+      });
+      expect(result.type).toBe('text');
+      const [start, end] = access.getEvents.mock.calls[0];
+      expect(start).toBe(new Date(2026, 11, 20, 0, 0, 0).getTime());
+      expect(end - start).toBe(7 * 86_400_000);
+    });
+
     it('create passes description through', async () => {
       await engine.execute({
         operation: 'create_event',
@@ -599,6 +656,7 @@ describe('CalendarEngine', () => {
         'delete_event requires ALL of eventId, instanceStart, and expectedTitle',
       );
       expect(fragment).toContain('"operation":"update_event"');
+      expect(fragment).toContain('never switch to update_event/delete_event');
     });
   });
 
