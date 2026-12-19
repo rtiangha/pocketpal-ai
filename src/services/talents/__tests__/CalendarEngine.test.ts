@@ -543,51 +543,67 @@ describe('CalendarEngine', () => {
       expect(access.openExistingEvent).not.toHaveBeenCalled();
     });
 
-    it('create reports conflict and does not open editor until confirmed', async () => {
+    it('create with conflict opens editor and warns, no confirm round-trip', async () => {
       access.getEvents.mockResolvedValue([makeEvent()]);
-      const args = {
-        operation: 'create_event',
-        title: 'Overlap',
-        start: '2026-12-19T16:00:00-07:00',
-        end: '2026-12-19T17:00:00-07:00',
-      };
-      const blocked = await engine.execute(args);
-      expect(blocked.summary).toContain('Scheduling conflict');
-      expect(access.openEventEditor).not.toHaveBeenCalled();
-      const confirmed = await engine.execute({...args, confirmConflict: true});
-      expect(confirmed.type).toBe('text');
-      expect(access.openEventEditor).toHaveBeenCalledTimes(1);
-    });
-
-    it('conflict report carries the exact retry call', async () => {
-      access.getEvents.mockResolvedValue([makeEvent()]);
-      const blocked = await engine.execute({
+      const result = await engine.execute({
         operation: 'create_event',
         title: 'Overlap test',
         start: '2026-12-19T16:30:00-07:00',
         end: '2026-12-19T17:30:00-07:00',
       });
-      expect(blocked.summary).toContain('repeat EXACTLY this same call');
-      expect(blocked.summary).toContain('do NOT ask again');
-      expect(blocked.summary).toContain(
-        'do NOT call update_event or delete_event',
-      );
-      const retry = JSON.parse(
-        blocked.summary.slice(blocked.summary.indexOf('{"operation"')),
-      );
-      expect(retry.operation).toBe('create_event');
-      expect(retry.title).toBe('Overlap test');
-      expect(retry.confirmConflict).toBe(true);
-      expect(Date.parse(retry.start)).toBe(
-        Date.parse('2026-12-19T16:30:00-07:00'),
-      );
-      expect(Date.parse(retry.end)).toBe(
-        Date.parse('2026-12-19T17:30:00-07:00'),
-      );
-      // Repeating the retry verbatim opens the editor.
-      const confirmed = await engine.execute(retry);
-      expect(confirmed.type).toBe('text');
+      expect(result.type).toBe('text');
       expect(access.openEventEditor).toHaveBeenCalledTimes(1);
+      expect(result.summary).toContain('Opened the Android calendar editor');
+      expect(result.summary).toContain('WARNING');
+      expect(result.summary).toContain('scheduling conflict');
+      expect(result.summary).toContain('Test Appointment');
+      expect(result.summary).toContain('Do NOT ask for confirmation');
+      expect(result.summary).not.toContain('confirmConflict');
+    });
+
+    it('create without conflict opens editor with no warning', async () => {
+      const result = await engine.execute({
+        operation: 'create_event',
+        title: 'Clear slot',
+        start: '2026-12-19T16:30:00-07:00',
+        end: '2026-12-19T17:30:00-07:00',
+      });
+      expect(result.type).toBe('text');
+      expect(access.openEventEditor).toHaveBeenCalledTimes(1);
+      expect(result.summary).not.toContain('WARNING');
+    });
+
+    it('confirmConflict arg is accepted harmlessly', async () => {
+      access.getEvents.mockResolvedValue([makeEvent()]);
+      const result = await engine.execute({
+        operation: 'create_event',
+        title: 'Overlap test',
+        start: '2026-12-19T16:30:00-07:00',
+        end: '2026-12-19T17:30:00-07:00',
+        confirmConflict: true,
+      });
+      expect(result.type).toBe('text');
+      expect(access.openEventEditor).toHaveBeenCalledTimes(1);
+      expect(result.summary).toContain('WARNING');
+    });
+
+    it('update into a conflict opens editor and warns', async () => {
+      access.getEvents.mockResolvedValue([
+        makeEvent({id: '456', title: 'Dinner'}),
+      ]);
+      const result = await engine.execute({
+        operation: 'update_event',
+        eventId: '123',
+        instanceStart: '2026-12-19T15:00:00-07:00',
+        expectedTitle: 'Test Appointment',
+        start: '2026-12-19T16:30:00-07:00',
+        end: '2026-12-19T17:30:00-07:00',
+      });
+      expect(result.type).toBe('text');
+      expect(access.openExistingEvent).toHaveBeenCalledTimes(1);
+      expect(result.summary).toContain('WARNING');
+      expect(result.summary).toContain('Dinner');
+      expect(result.summary).toContain('Do NOT ask for confirmation');
     });
 
     it('find_free_time accepts offset-less and date-only bounds as local', async () => {
@@ -656,7 +672,9 @@ describe('CalendarEngine', () => {
         'delete_event requires ALL of eventId, instanceStart, and expectedTitle',
       );
       expect(fragment).toContain('"operation":"update_event"');
-      expect(fragment).toContain('never switch to update_event/delete_event');
+      expect(fragment).toContain(
+        'never search for or act on the conflicting event',
+      );
     });
   });
 
