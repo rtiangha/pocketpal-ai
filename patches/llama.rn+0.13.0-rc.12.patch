@@ -19153,14 +19153,14 @@ index 235b99c..5b66303 100644
  extern int    opt_fa_split;
  extern int    opt_li_select;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
-index 6d365b8..568e0d6 100644
+index 6d365b8..f998fdb 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
 @@ -836,6 +836,7 @@ static void htp_kparams_solve_hvx_mm(
                          dst->nb[1], src0->nb[1], src1->nb[1], src2_row_size, best_n_prefetch, vtcm_budget,
                          &L, &m_chunk)) {
                      kparams->n_prefetch     = best_n_prefetch;
-+                    kparams->flags          = (opt_mm_x4 & 0x0F) ? (uint8_t) (opt_mm_x4 & 0x0F) : 0;
++                    kparams->flags          = (opt_mm_x4 & 0x1F) ? (uint8_t) (opt_mm_x4 & 0x1F) : 0;
                      kparams->m_chunk        = (m_chunk < (uint32_t) src1_nrows) ? m_chunk : 0;
                      kparams->vtcm_size      = L.total_bytes;
                      kparams->vtcm_bias_size = L.bias_bytes;
@@ -19168,15 +19168,15 @@ index 6d365b8..568e0d6 100644
              kparams->vtcm_bias_size    = 0;
              kparams->vtcm_size         = L.total_bytes;
              kparams->n_prefetch        = best_n_prefetch;
-+            kparams->flags             = (opt_mm_x4 & 0x0F) ? (uint8_t) (opt_mm_x4 & 0x0F) : 0;
++            kparams->flags             = (opt_mm_x4 & 0x1F) ? (uint8_t) (opt_mm_x4 & 0x1F) : 0;
              kparams->n_weights         = n_weights;
          } else {
              kparams->kernel_type = HTP_MM_KERNEL_UNSUPPORTED;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
-index e39ca33..86f807c 100644
+index e39ca33..77de771 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
-@@ -1147,6 +1147,146 @@ static void tiled_vec_dot_q4_0_32x2(const uint32_t n, float * restrict s0, float
+@@ -1147,6 +1147,156 @@ static void tiled_vec_dot_q4_0_32x2(const uint32_t n, float * restrict s0, float
      }
  }
  
@@ -19202,14 +19202,16 @@ index e39ca33..86f807c 100644
 +//
 +// abl != 0 builds TIMING-ONLY ablations (results are wrong, use for benchmarks only; GGML_HEXAGON_MM_X4=1|abl<<1):
 +//   1: no float epilogue (integer sums only)     2: no 4-bit unpack     4: no vrmpy (loads + adds only)
++//   8: stagger the four activation columns by 128 B each (tests VTCM bank conflicts; reads shifted data)
 +static inline __attribute__((always_inline)) void tiled_vec_dot_q4_0_32x4_impl(
 +        const uint32_t n, float * restrict s, const size_t s_stride, const void * restrict vx,
 +        const void * restrict vy, const size_t y_stride, uint32_t valid_rows, const int abl) {
 +    const uint8_t * restrict tile_ptr = vx;
 +    const uint8_t * restrict y0 = (const uint8_t *) vy;
-+    const uint8_t * restrict y1 = y0 + y_stride;
-+    const uint8_t * restrict y2 = y1 + y_stride;
-+    const uint8_t * restrict y3 = y2 + y_stride;
++    const size_t stag = (abl & 8) ? 128 : 0;
++    const uint8_t * restrict y1 = y0 + y_stride + stag;
++    const uint8_t * restrict y2 = y1 + y_stride + stag;
++    const uint8_t * restrict y3 = y2 + y_stride + stag;
 +
 +    const HVX_Vector v_zero   = Q6_V_vzero();
 +    const HVX_Vector i8       = Q6_Vb_vsplat_R(8);
@@ -19318,13 +19320,21 @@ index e39ca33..86f807c 100644
 +HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl5,   5)
 +HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl6,   6)
 +HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl7,   7)
++HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl8, 8)
++HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl9, 9)
++HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl10, 10)
++HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl11, 11)
++HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl12, 12)
++HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl13, 13)
++HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl14, 14)
++HTP_Q4_0_X4_WRAP(tiled_vec_dot_q4_0_32x4_abl15, 15)
 +#endif // __HVX_ARCH__ < 73
 +
  static void tiled_vec_dot_q4_1_32x1(const uint32_t n, float * restrict s, const void * restrict vx, const void * restrict vy, uint32_t valid_rows, const float * restrict sz) {
      const uint8_t * restrict tile_ptr = vx;
      const uint8_t * restrict y_q = vy;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-index ea05937..dc6313a 100644
+index ea05937..272c63b 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
 @@ -99,6 +99,11 @@ struct htp_mm_context {
@@ -19389,26 +19399,29 @@ index ea05937..dc6313a 100644
      switch (type) {
          case HTP_TYPE_Q4_0:
              mmctx->type         = "q4_0_tiled-f32";
-@@ -1851,6 +1878,17 @@ static int hvx_mm_matmul(struct htp_ops_context * octx) {
+@@ -1851,6 +1878,20 @@ static int hvx_mm_matmul(struct htp_ops_context * octx) {
              if (hvx_mm_init_tiled_vec_dot(mmctx, src0->type) != 0) {
                  return HTP_STATUS_NO_SUPPORT;
              }
 +#ifdef HTP_HAVE_Q4_0_X4
 +            if (src0->type == HTP_TYPE_Q4_0 && (kparams->flags & HTP_MM_FLAG_X4)) {
-+                static void (* const x4_kernels[8])(const uint32_t, float * restrict, const size_t, const void * restrict,
++                static void (* const x4_kernels[16])(const uint32_t, float * restrict, const size_t, const void * restrict,
 +                                                   const void * restrict, const size_t, uint32_t) = {
 +                    tiled_vec_dot_q4_0_32x4,      tiled_vec_dot_q4_0_32x4_abl1, tiled_vec_dot_q4_0_32x4_abl2,
 +                    tiled_vec_dot_q4_0_32x4_abl3, tiled_vec_dot_q4_0_32x4_abl4, tiled_vec_dot_q4_0_32x4_abl5,
-+                    tiled_vec_dot_q4_0_32x4_abl6, tiled_vec_dot_q4_0_32x4_abl7,
++                    tiled_vec_dot_q4_0_32x4_abl6, tiled_vec_dot_q4_0_32x4_abl7,  tiled_vec_dot_q4_0_32x4_abl8,
++                    tiled_vec_dot_q4_0_32x4_abl9, tiled_vec_dot_q4_0_32x4_abl10, tiled_vec_dot_q4_0_32x4_abl11,
++                    tiled_vec_dot_q4_0_32x4_abl12, tiled_vec_dot_q4_0_32x4_abl13, tiled_vec_dot_q4_0_32x4_abl14,
++                    tiled_vec_dot_q4_0_32x4_abl15,
 +                };
-+                mmctx->vec_dot_32x4 = x4_kernels[(kparams->flags >> HTP_MM_FLAG_ABL_SHIFT) & 7];
++                mmctx->vec_dot_32x4 = x4_kernels[(kparams->flags >> HTP_MM_FLAG_ABL_SHIFT) & 15];
 +            }
 +#endif
  
              const uint32_t qk = HTP_MM_ACT_BLOCK_K;
              const uint32_t nb = (ne10 + qk - 1) / qk;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
-index 94441cf..5080acb 100644
+index 94441cf..0be32c2 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
 @@ -58,10 +58,14 @@ enum htp_mm_kernel_type {
@@ -19417,7 +19430,7 @@ index 94441cf..5080acb 100644
  // Op-specific struct for precomputed matmul params
 +// htp_mm_kernel_params.flags
 +#define HTP_MM_FLAG_X4 0x01  // HVX tiled q4_0: process 4 activation columns per weight tile (v68/v69 only)
-+#define HTP_MM_FLAG_ABL_SHIFT 1  // bits 1..3: timing-only ablation of the 4-column kernel (benchmarks only)
++#define HTP_MM_FLAG_ABL_SHIFT 1  // bits 1..4: timing-only ablation of the 4-column kernel (benchmarks only)
 +
  struct htp_mm_kernel_params {
      uint8_t  kernel_type;        // enum htp_mm_kernel_type
