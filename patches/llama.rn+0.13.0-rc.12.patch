@@ -19188,10 +19188,10 @@ index 6d365b8..0f2b1eb 100644
          } else {
              kparams->kernel_type = HTP_MM_KERNEL_UNSUPPORTED;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
-index e39ca33..ed9d863 100644
+index e39ca33..52b6cf4 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
-@@ -1147,6 +1147,256 @@ static void tiled_vec_dot_q4_0_32x2(const uint32_t n, float * restrict s0, float
+@@ -1147,6 +1147,290 @@ static void tiled_vec_dot_q4_0_32x2(const uint32_t n, float * restrict s0, float
      }
  }
  
@@ -19365,22 +19365,48 @@ index e39ca33..ed9d863 100644
 +    }
 +}
 +
-+// Same arithmetic as tiled_vec_dot_q4_0_32x4, activations read from the compact layout: each replicated
-+// vector is rebuilt with a scalar load + vsplat. ncols (1..4) columns are valid; missing ones alias the last
-+// valid column and are not stored.
++// vdelta controls that replicate the first word / the first halfword of a vector over all lanes (the same
++// tables the tiled quantizer and hvx_vec_repl_f16 use)
++static const uint8_t __attribute__((aligned(128))) htp_c4_repl_w[128] = {
++    0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x04, 0x04, 0x08, 0x08, 0x08, 0x08, 0x04, 0x04, 0x04, 0x04,
++    0x10, 0x10, 0x10, 0x10, 0x04, 0x04, 0x04, 0x04, 0x08, 0x08, 0x08, 0x08, 0x04, 0x04, 0x04, 0x04,
++    0x20, 0x20, 0x20, 0x20, 0x04, 0x04, 0x04, 0x04, 0x08, 0x08, 0x08, 0x08, 0x04, 0x04, 0x04, 0x04,
++    0x10, 0x10, 0x10, 0x10, 0x04, 0x04, 0x04, 0x04, 0x08, 0x08, 0x08, 0x08, 0x04, 0x04, 0x04, 0x04,
++    0x40, 0x40, 0x40, 0x40, 0x04, 0x04, 0x04, 0x04, 0x08, 0x08, 0x08, 0x08, 0x04, 0x04, 0x04, 0x04,
++    0x10, 0x10, 0x10, 0x10, 0x04, 0x04, 0x04, 0x04, 0x08, 0x08, 0x08, 0x08, 0x04, 0x04, 0x04, 0x04,
++    0x20, 0x20, 0x20, 0x20, 0x04, 0x04, 0x04, 0x04, 0x08, 0x08, 0x08, 0x08, 0x04, 0x04, 0x04, 0x04,
++    0x10, 0x10, 0x10, 0x10, 0x04, 0x04, 0x04, 0x04, 0x08, 0x08, 0x08, 0x08, 0x04, 0x04, 0x04, 0x04,
++};
++static const uint8_t __attribute__((aligned(128))) htp_c4_repl_h[128] = {
++    0x00, 0x00, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02, 0x08, 0x08, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02,
++    0x10, 0x10, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02, 0x08, 0x08, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02,
++    0x20, 0x20, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02, 0x08, 0x08, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02,
++    0x10, 0x10, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02, 0x08, 0x08, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02,
++    0x40, 0x40, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02, 0x08, 0x08, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02,
++    0x10, 0x10, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02, 0x08, 0x08, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02,
++    0x20, 0x20, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02, 0x08, 0x08, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02,
++    0x10, 0x10, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02, 0x08, 0x08, 0x02, 0x02, 0x04, 0x04, 0x02, 0x02,
++};
++
++// Same arithmetic as tiled_vec_dot_q4_0_32x4, activations read from the compact layout with vector loads only
++// (one quant vector + one scale vector per column per 32-block); the replicated operands are rebuilt with
++// vror + vdelta, exactly as the tiled quantizer builds them. ncols (1..4) columns are valid; missing ones alias
++// column 0 and are not stored.
 +static void tiled_vec_dot_q4_0_32x4_c4(const uint32_t n, float * restrict s, const size_t s_stride,
 +                                       const void * restrict vx, const void * restrict vy, const size_t y_stride,
 +                                       uint32_t valid_rows, uint32_t ncols) {
 +    const uint8_t * restrict tile_ptr = vx;
-+    const uint8_t * restrict y0 = (const uint8_t *) vy;
-+    const uint8_t * restrict y1 = y0 + (ncols > 1 ? y_stride : 0);
-+    const uint8_t * restrict y2 = y0 + (ncols > 2 ? 2 * y_stride : 0);
-+    const uint8_t * restrict y3 = y0 + (ncols > 3 ? 3 * y_stride : 0);
++    const uint8_t * y0 = (const uint8_t *) vy;
++    const uint8_t * y1 = y0 + (ncols > 1 ? y_stride : 0);
++    const uint8_t * y2 = y0 + (ncols > 2 ? 2 * y_stride : 0);
++    const uint8_t * y3 = y0 + (ncols > 3 ? 3 * y_stride : 0);
 +
 +    const HVX_Vector v_zero   = Q6_V_vzero();
 +    const HVX_Vector i8       = Q6_Vb_vsplat_R(8);
 +    const HVX_Vector mask_h4  = Q6_Vb_vsplat_R(0x0F);
 +    const HVX_Vector v_magic  = Q6_V_vsplat_R(0x4B400000);
++    const HVX_Vector v_ctl_w  = *(const HVX_Vector *) htp_c4_repl_w;
++    const HVX_Vector v_ctl_h  = *(const HVX_Vector *) htp_c4_repl_h;
 +
 +    HVX_Vector acc0 = Q6_Vqf32_vadd_VsfVsf(v_zero, v_zero);
 +    HVX_Vector acc1 = acc0;
@@ -19392,10 +19418,11 @@ index e39ca33..ed9d863 100644
 +        const HVX_Vector * restrict vptr = (const HVX_Vector *) (tile_ptr + kt * 640);
 +        const uint32_t rec = (kt >> 2) * HTP_MM_C4_RECORD_BYTES;
 +        const uint32_t sub = kt & 3;
-+        const int32_t * restrict q0 = (const int32_t *) (y0 + rec + sub * 32);
-+        const int32_t * restrict q1 = (const int32_t *) (y1 + rec + sub * 32);
-+        const int32_t * restrict q2 = (const int32_t *) (y2 + rec + sub * 32);
-+        const int32_t * restrict q3 = (const int32_t *) (y3 + rec + sub * 32);
++        const HVX_Vector Q0 = *(const HVX_Vector *) (y0 + rec);
++        const HVX_Vector Q1 = *(const HVX_Vector *) (y1 + rec);
++        const HVX_Vector Q2 = *(const HVX_Vector *) (y2 + rec);
++        const HVX_Vector Q3 = *(const HVX_Vector *) (y3 + rec);
++        const uint32_t rot = sub * 32;
 +
 +        HVX_Vector s0a = v_zero, s0b = v_zero;
 +        HVX_Vector s1a = v_zero, s1b = v_zero;
@@ -19407,15 +19434,17 @@ index e39ca33..ed9d863 100644
 +            HVX_VectorPair v_W_pair = unpack_and_interleave_4bit_x2(vptr[i], mask_h4);
 +            HVX_Vector v_W0 = Q6_Vb_vsub_VbVb(Q6_V_lo_W(v_W_pair), i8);
 +            HVX_Vector v_W1 = Q6_Vb_vsub_VbVb(Q6_V_hi_W(v_W_pair), i8);
++            const uint32_t ra = rot + 8 * i;
++            const uint32_t rb = ra + 4;
 +
-+            s0a = Q6_Vw_vrmpyacc_VwVbVb(s0a, v_W0, Q6_V_vsplat_R(q0[i * 2 + 0]));
-+            s0b = Q6_Vw_vrmpyacc_VwVbVb(s0b, v_W1, Q6_V_vsplat_R(q0[i * 2 + 1]));
-+            s1a = Q6_Vw_vrmpyacc_VwVbVb(s1a, v_W0, Q6_V_vsplat_R(q1[i * 2 + 0]));
-+            s1b = Q6_Vw_vrmpyacc_VwVbVb(s1b, v_W1, Q6_V_vsplat_R(q1[i * 2 + 1]));
-+            s2a = Q6_Vw_vrmpyacc_VwVbVb(s2a, v_W0, Q6_V_vsplat_R(q2[i * 2 + 0]));
-+            s2b = Q6_Vw_vrmpyacc_VwVbVb(s2b, v_W1, Q6_V_vsplat_R(q2[i * 2 + 1]));
-+            s3a = Q6_Vw_vrmpyacc_VwVbVb(s3a, v_W0, Q6_V_vsplat_R(q3[i * 2 + 0]));
-+            s3b = Q6_Vw_vrmpyacc_VwVbVb(s3b, v_W1, Q6_V_vsplat_R(q3[i * 2 + 1]));
++            s0a = Q6_Vw_vrmpyacc_VwVbVb(s0a, v_W0, Q6_V_vdelta_VV(Q6_V_vror_VR(Q0, ra), v_ctl_w));
++            s0b = Q6_Vw_vrmpyacc_VwVbVb(s0b, v_W1, Q6_V_vdelta_VV(Q6_V_vror_VR(Q0, rb), v_ctl_w));
++            s1a = Q6_Vw_vrmpyacc_VwVbVb(s1a, v_W0, Q6_V_vdelta_VV(Q6_V_vror_VR(Q1, ra), v_ctl_w));
++            s1b = Q6_Vw_vrmpyacc_VwVbVb(s1b, v_W1, Q6_V_vdelta_VV(Q6_V_vror_VR(Q1, rb), v_ctl_w));
++            s2a = Q6_Vw_vrmpyacc_VwVbVb(s2a, v_W0, Q6_V_vdelta_VV(Q6_V_vror_VR(Q2, ra), v_ctl_w));
++            s2b = Q6_Vw_vrmpyacc_VwVbVb(s2b, v_W1, Q6_V_vdelta_VV(Q6_V_vror_VR(Q2, rb), v_ctl_w));
++            s3a = Q6_Vw_vrmpyacc_VwVbVb(s3a, v_W0, Q6_V_vdelta_VV(Q6_V_vror_VR(Q3, ra), v_ctl_w));
++            s3b = Q6_Vw_vrmpyacc_VwVbVb(s3b, v_W1, Q6_V_vdelta_VV(Q6_V_vror_VR(Q3, rb), v_ctl_w));
 +        }
 +
 +        const HVX_Vector v_scale_w = vptr[4];
@@ -19425,11 +19454,16 @@ index e39ca33..ed9d863 100644
 +        HVX_Vector q_2 = Q6_Vqf32_vsub_VsfVsf(Q6_Vw_vadd_VwVw(Q6_Vw_vadd_VwVw(s2a, s2b), v_magic), v_magic);
 +        HVX_Vector q_3 = Q6_Vqf32_vsub_VsfVsf(Q6_Vw_vadd_VwVw(Q6_Vw_vadd_VwVw(s3a, s3b), v_magic), v_magic);
 +
-+        const uint32_t soff = rec + 128 + sub * 2;
-+        HVX_Vector sc0 = hvx_vec_mul_f16_f16_to_qf32_lower32(v_scale_w, Q6_Vh_vsplat_R((int) *(const uint16_t *) (y0 + soff)));
-+        HVX_Vector sc1 = hvx_vec_mul_f16_f16_to_qf32_lower32(v_scale_w, Q6_Vh_vsplat_R((int) *(const uint16_t *) (y1 + soff)));
-+        HVX_Vector sc2 = hvx_vec_mul_f16_f16_to_qf32_lower32(v_scale_w, Q6_Vh_vsplat_R((int) *(const uint16_t *) (y2 + soff)));
-+        HVX_Vector sc3 = hvx_vec_mul_f16_f16_to_qf32_lower32(v_scale_w, Q6_Vh_vsplat_R((int) *(const uint16_t *) (y3 + soff)));
++        const uint32_t srot = sub * 2;
++        HVX_Vector a_sc0 = Q6_V_vdelta_VV(Q6_V_vror_VR(*(const HVX_Vector *) (y0 + rec + 128), srot), v_ctl_h);
++        HVX_Vector a_sc1 = Q6_V_vdelta_VV(Q6_V_vror_VR(*(const HVX_Vector *) (y1 + rec + 128), srot), v_ctl_h);
++        HVX_Vector a_sc2 = Q6_V_vdelta_VV(Q6_V_vror_VR(*(const HVX_Vector *) (y2 + rec + 128), srot), v_ctl_h);
++        HVX_Vector a_sc3 = Q6_V_vdelta_VV(Q6_V_vror_VR(*(const HVX_Vector *) (y3 + rec + 128), srot), v_ctl_h);
++
++        HVX_Vector sc0 = hvx_vec_mul_f16_f16_to_qf32_lower32(v_scale_w, a_sc0);
++        HVX_Vector sc1 = hvx_vec_mul_f16_f16_to_qf32_lower32(v_scale_w, a_sc1);
++        HVX_Vector sc2 = hvx_vec_mul_f16_f16_to_qf32_lower32(v_scale_w, a_sc2);
++        HVX_Vector sc3 = hvx_vec_mul_f16_f16_to_qf32_lower32(v_scale_w, a_sc3);
 +
 +        acc0 = Q6_Vqf32_vadd_Vqf32Vqf32(acc0, Q6_Vqf32_vmpy_Vqf32Vqf32(q_0, sc0));
 +        acc1 = Q6_Vqf32_vadd_Vqf32Vqf32(acc1, Q6_Vqf32_vmpy_Vqf32Vqf32(q_1, sc1));
@@ -19598,7 +19632,7 @@ index ea05937..535d422 100644
      } else if (kparams->kernel_type == HTP_MM_KERNEL_HVX_F16_F16_VTCM) {
          mmctx->vtcm_act_raw_stride = hex_round_up(ne10 * sizeof(float), 128);
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
-index 94441cf..42ccfd7 100644
+index 94441cf..769466b 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
 @@ -55,13 +55,19 @@ enum htp_mm_kernel_type {
@@ -19622,15 +19656,16 @@ index 94441cf..42ccfd7 100644
      uint8_t  n_hmx;              // 1 = use HMX, 0 = use HVX
  
      uint8_t  n_hvx;              // Number of threads to spawn
-@@ -214,6 +220,16 @@ static inline size_t htp_mm_tiled_act_row_size(int weight_type, uint32_t ne) {
+@@ -214,6 +220,17 @@ static inline size_t htp_mm_tiled_act_row_size(int weight_type, uint32_t ne) {
      return htp_mm_weight_has_offset(weight_type) ? htp_mm_q8_1_tiled_row_size(ne) : htp_mm_q8_0_tiled_row_size(ne);
  }
  
 +// Compact q8_0 activations for the v68/v69 q4_0 kernel (HTP_MM_KERNEL_HVX_QUANT_ROW_C4). The tiled layout above
 +// stores every 4-byte group replicated into a full vector (36 bytes per activation byte); this one keeps the
-+// quants once and the kernel splats them with a scalar load. One record per 128 values: 128 int8 quants
-+// (4 blocks of 32) followed by the four fp16 block scales.
-+#define HTP_MM_C4_RECORD_BYTES 136
++// quants once and the kernel rebuilds the splats in registers (vror + vdelta). One 256-byte record per 128
++// values (so every vector load is aligned): 128 int8 quants (4 blocks of 32), then a vector whose first four
++// halfwords are the four fp16 block scales (the rest is unused).
++#define HTP_MM_C4_RECORD_BYTES 256
 +static inline size_t htp_mm_q4_c4_act_row_size(uint32_t ne) {
 +    const uint32_t ne_padded = hex_round_up(ne, HTP_MM_ACT_BLOCK_K);
 +    return hex_round_up((size_t) (ne_padded / HTP_MM_ACT_BLOCK_K) * HTP_MM_C4_RECORD_BYTES, 128);
@@ -19639,7 +19674,7 @@ index 94441cf..42ccfd7 100644
  static inline size_t htp_mm_act_raw_row_size(uint32_t ne) {
      return hex_round_up(ne, HTP_MM_ACT_BLOCK_K) * sizeof(float);
  }
-@@ -506,8 +522,10 @@ static inline void htp_mm_hvx_vtcm_layout_build(
+@@ -506,8 +523,10 @@ static inline void htp_mm_hvx_vtcm_layout_build(
                  break;
              }
              case HTP_MM_KERNEL_HVX_QUANT_BLOCK:
@@ -19651,7 +19686,7 @@ index 94441cf..42ccfd7 100644
                  uint32_t aligned_tile_size = htp_tensor_get_tile_padded_size(wtype);
                  uint32_t n_weight_tiles = (ne10 + htp_tensor_get_tile_k(wtype) - 1) / htp_tensor_get_tile_k(wtype);
                  uint32_t tile_row_size = n_weight_tiles * aligned_tile_size;
-@@ -587,7 +605,9 @@ static inline bool htp_mm_hvx_solve_vtcm_params(
+@@ -587,7 +606,9 @@ static inline bool htp_mm_hvx_solve_vtcm_params(
  
      const size_t avail_act = vtcm_budget - fixed_bytes;
      size_t row_size = 0;
@@ -19662,7 +19697,7 @@ index 94441cf..42ccfd7 100644
          row_size = htp_mm_tiled_act_row_size(wtype, ne10);
      } else if (kernel_type == HTP_MM_KERNEL_HVX_F16_F16_VTCM) {
          row_size = hex_round_up(ne10 * 2, 128);
-@@ -599,7 +619,8 @@ static inline bool htp_mm_hvx_solve_vtcm_params(
+@@ -599,7 +620,8 @@ static inline bool htp_mm_hvx_solve_vtcm_params(
      }
  
      size_t eff_row_size = row_size;
