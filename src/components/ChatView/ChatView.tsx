@@ -1152,6 +1152,11 @@ export const ChatView = observer(
                 Platform.OS === 'ios' ? 'interactive' : 'none'
               }
               keyExtractor={keyExtractor}
+              // Android scrolls a newly focused child into view without the
+              // inverted list's transform, so a tap on selectable reply text
+              // (which takes focus) jumped the chat to that text's mirror
+              // position in its row.
+              scrollsChildToFocus={false}
               onEndReached={handleEndReached}
               onScrollToIndexFailed={handleScrollToIndexFailed}
               ref={list}
