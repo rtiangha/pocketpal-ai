@@ -571,6 +571,7 @@ class ModelStore {
     filePath?: string,
     draftConfig?: DraftConfig,
     ggufMetadata?: GGUFMetadata,
+    modelSizeBytes?: number,
   ): Promise<Omit<ContextParams, 'model'>> => {
     // Apply batch constraints
     const effectiveContext = this.contextInitParams.n_ctx;
@@ -706,6 +707,7 @@ class ModelStore {
         n_ctx: effectiveContext,
         n_ubatch: params.n_ubatch ?? effectiveUBatch,
         flash_attn_type: params.flash_attn_type ?? flash_attn_type,
+        model_size_bytes: modelSizeBytes,
       },
       ggufMetadata,
     );
@@ -2060,6 +2062,9 @@ class ModelStore {
         qwen2: 151936,
         qwen3: 151936,
         lfm2: 65536,
+        lfm3: 128000,
+        qwen35: 248320,
+        gemma3: 262208,
         phi3: 32064,
         mistral: 32000,
         deepseek2: 102400,
@@ -2518,6 +2523,7 @@ class ModelStore {
       filePath,
       draftConfig,
       model.ggufMetadata,
+      model.size,
     );
 
     try {

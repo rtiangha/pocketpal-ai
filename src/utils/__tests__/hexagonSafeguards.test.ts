@@ -2,6 +2,7 @@ import type {GGUFMetadata} from '../types';
 import {
   applyHexagonSafeguards,
   estimateAttnScoresBytes,
+  estimateLogitsBytes,
   isHexagonSelection,
   HEXAGON_ATTN_SCORES_BUDGET_BYTES,
   HEXAGON_MIN_UBATCH,
@@ -93,5 +94,80 @@ describe('hexagonSafeguards', () => {
     const r = applyHexagonSafeguards(big, meta());
     expect(r.flash_attn_type).toBe('on');
     expect(r.n_ubatch).toBe(128);
+  });
+
+  describe('logits and weights budget', () => {
+    const fa = {...base, flash_attn_type: 'on' as const};
+
+    it('estimates the logits as vocab x ubatch x 4 bytes', () => {
+      // Qwen3.5 (vocab 248320) at 512: the buffer that failed to map.
+      expect(estimateLogitsBytes(512, meta({n_vocab: 248320}))).toBe(
+        248320 * 512 * 4,
+      );
+      expect(estimateLogitsBytes(512, meta())).toBeUndefined();
+    });
+
+    it('shrinks the micro-batch for a large vocabulary (Qwen3.5 2B)', () => {
+      // 1.25 GB file, 248320-token vocabulary: 485 MiB of logits at 512.
+      const r = applyHexagonSafeguards(
+        {...fa, model_size_bytes: 1.25e9},
+        meta({n_vocab: 248320, n_head: 8}),
+      );
+      expect(r.flash_attn_type).toBe('on');
+      expect(r.n_ubatch).toBe(128);
+      expect(r.notes).toHaveLength(1);
+      expect(r.notes[0]).toContain('512 -> 128');
+      expect(r.notes[0]).toContain('logits');
+    });
+
+    it('leaves LFM3 alone with flash attention on', () => {
+      // 1.09 GB file, 128000-token vocabulary: 250 MiB of logits, loaded fine.
+      const r = applyHexagonSafeguards(
+        {...fa, model_size_bytes: 1.09e9},
+        meta({n_vocab: 128000, n_head: 16}),
+      );
+      expect(r).toEqual({n_ubatch: 512, flash_attn_type: 'on', notes: []});
+    });
+
+    it('uses an absolute logits cap when the model size is unknown', () => {
+      const r = applyHexagonSafeguards(fa, meta({n_vocab: 248320}));
+      expect(r.n_ubatch).toBe(256); // 243 MiB <= 256 MiB
+    });
+
+    it('applies the score and the logits rules together', () => {
+      // 16 heads, flash attention off: scores force 256, logits are fine there.
+      const r = applyHexagonSafeguards(
+        {...base, model_size_bytes: 1.09e9},
+        meta({n_head: 16, n_vocab: 128000}),
+      );
+      expect(r.n_ubatch).toBe(256);
+      expect(r.flash_attn_type).toBe('off');
+      expect(r.notes).toHaveLength(1);
+    });
+
+    it('ignores the logits rule when the vocabulary is unknown', () => {
+      const r = applyHexagonSafeguards(
+        {...fa, model_size_bytes: 1.5e9},
+        meta(),
+      );
+      expect(r.notes).toEqual([]);
+    });
+
+    it('does not touch other devices', () => {
+      const r = applyHexagonSafeguards(
+        {...fa, devices: ['GPUOpenCL'], model_size_bytes: 1.25e9},
+        meta({n_vocab: 248320}),
+      );
+      expect(r.n_ubatch).toBe(512);
+      expect(r.notes).toEqual([]);
+    });
+
+    it('never goes below the micro-batch floor', () => {
+      const r = applyHexagonSafeguards(
+        {...fa, model_size_bytes: 1.6e9},
+        meta({n_vocab: 262208}),
+      );
+      expect(r.n_ubatch).toBe(HEXAGON_MIN_UBATCH);
+    });
   });
 });
