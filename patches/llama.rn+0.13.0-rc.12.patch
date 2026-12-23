@@ -19461,3 +19461,31 @@ index 94441cf..2762f4d 100644
      uint8_t  n_hmx;              // 1 = use HMX, 0 = use HVX
  
      uint8_t  n_hvx;              // Number of threads to spawn
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-fusion.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-fusion.cpp
+index eb08626..d017459 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-fusion.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-fusion.cpp
+@@ -440,10 +440,22 @@ static bool fuse_unary_mul_glu(const ggml_hexagon_session * sess, htp_opnode & p
+     const ggml_tensor * dst  = cur.dst();
+     if (htp_inputs_overlap_unsafe(prev, dst, up)) return false;
+ 
++    // The GLU kernels need a gate and a second operand of the same shape. A gate that is broadcast over the
++    // other operand (the gated attention of LFM3 and Qwen3.5: sigmoid(gate) * attention output) stays a
++    // separate unary + mul.
++    if (!ggml_are_same_shape(gate, up)) return false;
++
++    // htp_kparams_solve() works on prev itself: if it fails, put prev back as it was (otherwise the unary op
++    // would be left rewritten as a GLU with no kernel parameters and the mul would read its unwritten output).
++    const htp_opnode backup = prev;
++
+     prev.opcode  = glu_op;
+     prev.inputs  = { gate, up };
+     prev.outputs = { dst };
+-    if (!htp_kparams_solve(sess, prev)) return false;
++    if (!htp_kparams_solve(sess, prev)) {
++        prev = backup;
++        return false;
++    }
+ 
+     prev.fused.push_back(cur.node);
+     memset(prev.params, 0, sizeof(prev.params));
