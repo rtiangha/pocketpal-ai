@@ -136,6 +136,7 @@ const CALENDAR_OPERATIONS = new Set([
   'update_event',
   'delete_event',
   'list_calendars',
+  'day_summary',
 ]);
 
 /**
@@ -194,7 +195,11 @@ export function salvageCalendarToolCall(
     // bare {"operation": ...} mention is not hijacked.
     const rest = {...obj};
     delete rest.operation;
-    if (Object.keys(rest).length === 0 && operation !== 'list_calendars') {
+    if (
+      Object.keys(rest).length === 0 &&
+      operation !== 'list_calendars' &&
+      operation !== 'day_summary'
+    ) {
       return [];
     }
     args = rest;

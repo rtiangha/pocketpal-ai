@@ -32,6 +32,7 @@ describe('Calendar Talent registration', () => {
 
     expect(parameters.properties.operation.enum).toEqual([
       'get_events',
+      'day_summary',
       'find_free_time',
       'create_event',
       'search_events',

@@ -2690,6 +2690,13 @@ describe('salvageCalendarToolCall', () => {
     expect(JSON.parse(list[0].function.arguments)).toEqual({
       operation: 'list_calendars',
     });
+    const summary = salvageCalendarToolCall('{"operation":"day_summary"}', [
+      'calendar',
+    ]);
+    expect(summary).toHaveLength(1);
+    expect(JSON.parse(summary[0].function.arguments)).toEqual({
+      operation: 'day_summary',
+    });
   });
   it('does not hijack ordinary JSON or when calendar disabled', () => {
     expect(

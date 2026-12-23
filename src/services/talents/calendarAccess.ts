@@ -57,6 +57,7 @@ export interface CalendarAccess {
     end: number,
     location: string,
     description: string,
+    allDay: boolean,
   ): Promise<void>;
   openExistingEvent(options: OpenExistingEventOptions): Promise<void>;
 }
@@ -115,13 +116,14 @@ export function createCalendarAccess(): CalendarAccess {
       }
       return JSON.parse(json) as ExistingEvent;
     },
-    async openEventEditor(title, start, end, location, description) {
+    async openEventEditor(title, start, end, location, description, allDay) {
       const launched = await module().openEventEditor(
         title,
         start,
         end,
         location,
         description,
+        allDay,
       );
       if (!launched) {
         throw new Error('No compatible calendar editor was available');

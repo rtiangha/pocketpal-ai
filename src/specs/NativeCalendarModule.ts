@@ -20,6 +20,7 @@ export interface Spec extends TurboModule {
     endMillis: number,
     location: string,
     description: string,
+    allDay: boolean,
   ): Promise<boolean>;
   /**
    * Opens an existing event in the editor ('edit') or viewer ('view').

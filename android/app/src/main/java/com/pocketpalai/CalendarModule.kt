@@ -256,7 +256,7 @@ class CalendarModule(private val context: ReactApplicationContext) : NativeCalen
 
   override fun openEventEditor(
     title: String, startMillis: Double, endMillis: Double, location: String,
-    description: String, promise: Promise
+    description: String, allDay: Boolean, promise: Promise
   ) {
     if (title.isBlank() || title.length > 200 || location.length > 500 ||
       description.length > 2000 ||
@@ -274,10 +274,17 @@ class CalendarModule(private val context: ReactApplicationContext) : NativeCalen
         }
         putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis.toLong())
         putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMillis.toLong())
-        // Without an explicit event timezone, some editors (Google Calendar)
-        // display the epoch-millis instant in the calendar/account timezone
-        // instead of the device timezone, shifting the shown wall time.
-        putExtra(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+        if (allDay) {
+          // All-day events are UTC-midnight instants with the all-day
+          // flag; JS sends UTC midnights for the chosen local date(s).
+          putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true)
+          putExtra(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
+        } else {
+          // Without an explicit event timezone, some editors (Google Calendar)
+          // display the epoch-millis instant in the calendar/account timezone
+          // instead of the device timezone, shifting the shown wall time.
+          putExtra(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+        }
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       context.startActivity(intent)

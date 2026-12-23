@@ -55,6 +55,7 @@ describe('CalendarEngine', () => {
 
       expect(parameters.properties.operation.enum).toEqual([
         'get_events',
+        'day_summary',
         'find_free_time',
         'create_event',
         'search_events',
@@ -818,6 +819,131 @@ describe('CalendarEngine', () => {
       const description = engine.toToolDefinition().function.description;
       expect(description).toContain('list_calendars = list calendars');
       expect(description).toContain('omit dates = today+tomorrow');
+      expect(description).toContain('day_summary');
+    });
+
+    it('create_event passes location/description and where/notes aliases', async () => {
+      await engine.execute(
+        {
+          operation: 'create_event',
+          title: 'Dentist',
+          start: '2026-12-24T09:00:00-06:00',
+          where: '123 Main St',
+          notes: 'Bring insurance card',
+        },
+        ctx,
+      );
+      const call = access.openEventEditor.mock.calls[0];
+      expect(call[3]).toBe('123 Main St');
+      expect(call[4]).toBe('Bring insurance card');
+      expect(call[5]).toBe(false);
+    });
+
+    it('date-only start creates a single all-day event at UTC midnight', async () => {
+      const result = await engine.execute(
+        {
+          operation: 'create_event',
+          title: 'Christmas Day',
+          start: '2026-12-25',
+        },
+        ctx,
+      );
+      expect(result.type).toBe('text');
+      expect(result.summary).toContain('All-day event on 2026-12-25');
+      const call = access.openEventEditor.mock.calls[0];
+      expect(call[1]).toBe(Date.UTC(2026, 11, 25));
+      expect(call[2]).toBe(Date.UTC(2026, 11, 26));
+      expect(call[5]).toBe(true);
+    });
+
+    it('all-day multi-day end date is inclusive', async () => {
+      const result = await engine.execute(
+        {
+          operation: 'create_event',
+          title: 'Trip',
+          start: '2026-12-25',
+          end: '2026-12-27',
+          allDay: true,
+        },
+        ctx,
+      );
+      expect(result.summary).toContain('2026-12-25 to 2026-12-27 inclusive');
+      const call = access.openEventEditor.mock.calls[0];
+      expect(call[2]).toBe(Date.UTC(2026, 11, 28));
+    });
+
+    it('allDay with a datetime uses its local date', async () => {
+      await engine.execute(
+        {
+          operation: 'create_event',
+          title: 'Holiday',
+          start: '2026-12-25T10:00:00',
+          all_day: 'true',
+        },
+        ctx,
+      );
+      const call = access.openEventEditor.mock.calls[0];
+      expect(call[1]).toBe(Date.UTC(2026, 11, 25));
+      expect(call[5]).toBe(true);
+    });
+
+    it('invalid all-day date is rejected without opening the editor', async () => {
+      const result = await engine.execute(
+        {operation: 'create_event', title: 'Nope', start: '2026-02-30'},
+        ctx,
+      );
+      expect(result.type).toBe('error');
+      expect(access.openEventEditor).not.toHaveBeenCalled();
+    });
+
+    it('day_summary defaults to tomorrow and reports an empty day', async () => {
+      const result = await engine.execute({operation: 'day_summary'}, ctx);
+      expect(result.type).toBe('text');
+      const tomorrow = new Date(ctx.now);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      const label = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+      expect(result.summary).toContain(`Day summary for ${label}`);
+      expect(result.summary).toContain('nothing scheduled');
+    });
+
+    it('day_summary orders events, puts all-day first, and shows gaps', async () => {
+      const at = (h: number, m = 0) =>
+        new Date(2026, 11, 20, h, m).toISOString();
+      access.getEvents.mockResolvedValue([
+        makeEvent({
+          id: '2',
+          title: 'Lunch',
+          start: at(12),
+          end: at(13),
+          location: 'Cafe',
+        }),
+        makeEvent({
+          id: '1',
+          title: 'Standup',
+          start: at(9),
+          end: at(9, 30),
+          location: '',
+        }),
+        makeEvent({
+          id: '3',
+          title: 'Birthday',
+          start: new Date(Date.UTC(2026, 11, 20)).toISOString(),
+          end: new Date(Date.UTC(2026, 11, 21)).toISOString(),
+          allDay: true,
+          location: '',
+        }),
+      ]);
+      const result = await engine.execute(
+        {operation: 'agenda', date: '2026-12-20'},
+        ctx,
+      );
+      expect(result.type).toBe('text');
+      const lines = result.summary.split('\n').slice(1);
+      expect(lines[0]).toContain('All day: Birthday');
+      expect(lines[1]).toContain('09:00-09:30 Standup');
+      expect(lines[2]).toContain('Gap 09:30-12:00 (2h 30m free)');
+      expect(lines[3]).toContain('12:00-13:00 Lunch');
+      expect(lines[3]).toContain('@ Cafe');
     });
   });
 });
