@@ -19173,36 +19173,32 @@ index 6d365b8..46bd9c6 100644
          } else {
              kparams->kernel_type = HTP_MM_KERNEL_UNSUPPORTED;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
-index e39ca33..739a8ff 100644
+index e39ca33..3619534 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
-@@ -33,6 +33,7 @@ static inline void quantize_block_f32_q8_1_tiled_impl(float * restrict x, uint8_
-     HVX_Vector vmax1_qf = Q6_Vqf32_vsub_VsfVsf(vmax1_sf, zero);
+@@ -26,6 +26,10 @@ static inline void quantize_block_f32_q8_1_tiled_impl(float * restrict x, uint8_
+         vmax2_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[2]));
+         vmax3_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[3]));
+     }
++    vmax0_sf = hvx_vec_clamp_amax_f32(vmax0_sf);
++    vmax1_sf = hvx_vec_clamp_amax_f32(vmax1_sf);
++    vmax2_sf = hvx_vec_clamp_amax_f32(vmax2_sf);
++    vmax3_sf = hvx_vec_clamp_amax_f32(vmax3_sf);
  
-     HVX_Vector vmax01_hf   = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vmax1_qf, vmax0_qf)));
-+    vmax01_hf = hvx_vec_clamp_amax_hf(vmax01_hf);
-     HVX_Vector vx01_hf     = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vx1_qf, vx0_qf)));
-     HVX_Vector vd01_qf16   = Q6_Vqf16_vmpy_VhfVhf(vmax01_hf, Q6_Vh_vsplat_R(0x2008));  // 1.0 / 127.0
-     HVX_Vector vd01_hf     = Q6_Vhf_equals_Vqf16(vd01_qf16);
-@@ -45,6 +46,7 @@ static inline void quantize_block_f32_q8_1_tiled_impl(float * restrict x, uint8_
-     HVX_Vector vmax3_qf = Q6_Vqf32_vsub_VsfVsf(vmax3_sf, zero);
+     HVX_Vector vx0_qf = Q6_Vqf32_vsub_VsfVsf(vx[0], zero);
+     HVX_Vector vx1_qf = Q6_Vqf32_vsub_VsfVsf(vx[1], zero);
+@@ -149,6 +153,10 @@ static inline void quantize_block_f32_q8_0_tiled(float * restrict x, uint8_t * r
+     HVX_Vector vmax1_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[1]));
+     HVX_Vector vmax2_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[2]));
+     HVX_Vector vmax3_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[3]));
++    vmax0_sf = hvx_vec_clamp_amax_f32(vmax0_sf);
++    vmax1_sf = hvx_vec_clamp_amax_f32(vmax1_sf);
++    vmax2_sf = hvx_vec_clamp_amax_f32(vmax2_sf);
++    vmax3_sf = hvx_vec_clamp_amax_f32(vmax3_sf);
  
-     HVX_Vector vmax23_hf   = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vmax3_qf, vmax2_qf)));
-+    vmax23_hf = hvx_vec_clamp_amax_hf(vmax23_hf);
-     HVX_Vector vx23_hf     = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vx3_qf, vx2_qf)));
-     HVX_Vector vd23_qf16   = Q6_Vqf16_vmpy_VhfVhf(vmax23_hf, Q6_Vh_vsplat_R(0x2008));  // 1.0 / 127.0
-     HVX_Vector vd23_hf     = Q6_Vhf_equals_Vqf16(vd23_qf16);
-@@ -161,7 +163,9 @@ static inline void quantize_block_f32_q8_0_tiled(float * restrict x, uint8_t * r
-     HVX_Vector vmax3_qf = Q6_Vqf32_vsub_VsfVsf(vmax3_sf, zero);
- 
-     HVX_Vector vmax01_hf = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vmax1_qf, vmax0_qf)));
-+    vmax01_hf = hvx_vec_clamp_amax_hf(vmax01_hf);
-     HVX_Vector vmax23_hf = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vmax3_qf, vmax2_qf)));
-+    vmax23_hf = hvx_vec_clamp_amax_hf(vmax23_hf);
- 
-     HVX_Vector vx01_hf = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vx1_qf, vx0_qf)));
-     HVX_Vector vx23_hf = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vx3_qf, vx2_qf)));
-@@ -1147,6 +1151,183 @@ static void tiled_vec_dot_q4_0_32x2(const uint32_t n, float * restrict s0, float
+     HVX_Vector vx0_qf = Q6_Vqf32_vsub_VsfVsf(vx[0], zero);
+     HVX_Vector vx1_qf = Q6_Vqf32_vsub_VsfVsf(vx[1], zero);
+@@ -1147,6 +1155,183 @@ static void tiled_vec_dot_q4_0_32x2(const uint32_t n, float * restrict s0, float
      }
  }
  
@@ -19516,7 +19512,7 @@ index eb08626..d017459 100644
      prev.fused.push_back(cur.node);
      memset(prev.params, 0, sizeof(prev.params));
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-inverse.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-inverse.h
-index 256a884..da48900 100644
+index 256a884..982247c 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-inverse.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-inverse.h
 @@ -207,4 +207,15 @@ DEFINE_HVX_INV_OP_VARIANTS(hvx_inverse_f16, hvx_inverse_f16_loop_body)
@@ -19526,26 +19522,27 @@ index 256a884..da48900 100644
 +// Blocks with a tiny amax (< 2^-7) would get an fp16 scale below the smallest normal fp16 (2^-14). The fp16 scale
 +// math of the activation quantizers (qf16 multiply, fp16 reciprocal above, fp16 multiply) does not handle that
 +// range: the reciprocal saturates at 65504, so such blocks were attenuated (or zeroed), e.g. the inputs of the
-+// LFM3 conv/attention output projections. Quantize them with the smallest normal scale instead.
-+#define HTP_ACT_MIN_AMAX_HF 0x2000  // 2^-7 (times 1/127: 6.15e-5, just above the smallest normal fp16)
-+static inline HVX_Vector hvx_vec_clamp_amax_hf(HVX_Vector vmax_hf) {
-+    const HVX_Vector vmin_hf = Q6_Vh_vsplat_R(HTP_ACT_MIN_AMAX_HF);
-+    // amax >= 0, so the bit pattern order is the value order
-+    return Q6_V_vmux_QVV(Q6_Q_vcmp_gt_VhVh(vmin_hf, vmax_hf), vmin_hf, vmax_hf);
++// LFM3 conv/attention output projections. Quantize them with the smallest normal scale instead. The clamp is
++// applied to the fp32 block maximum, before everything is derived from it, so the quantization scale, the stored
++// fp16 scale and the block sums used by the q4_1/q4_K kernels all see the same value.
++static inline HVX_Vector hvx_vec_clamp_amax_f32(HVX_Vector vmax_sf) {
++    const HVX_Vector vmin_sf = Q6_V_vsplat_R(0x3C000000);  // 2^-7
++    return Q6_Vsf_vmax_VsfVsf(vmax_sf, vmin_sf);
 +}
 +
  #endif // HVX_INVERSE_H
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-quant.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-quant.h
-index b0ca6ec..6d29039 100644
+index b0ca6ec..3439cea 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-quant.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-quant.h
-@@ -43,7 +43,9 @@ static inline void hvx_quantize_row_q8_0_f32(void * restrict dst_ptr, const floa
-         HVX_Vector vmax3_qf = Q6_Vqf32_vsub_VsfVsf(vmax3_sf, zero);
+@@ -31,6 +31,10 @@ static inline void hvx_quantize_row_q8_0_f32(void * restrict dst_ptr, const floa
+         HVX_Vector vmax1_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[1]));
+         HVX_Vector vmax2_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[2]));
+         HVX_Vector vmax3_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[3]));
++        vmax0_sf = hvx_vec_clamp_amax_f32(vmax0_sf);
++        vmax1_sf = hvx_vec_clamp_amax_f32(vmax1_sf);
++        vmax2_sf = hvx_vec_clamp_amax_f32(vmax2_sf);
++        vmax3_sf = hvx_vec_clamp_amax_f32(vmax3_sf);
  
-         HVX_Vector vmax01_hf = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vmax1_qf, vmax0_qf)));
-+        vmax01_hf = hvx_vec_clamp_amax_hf(vmax01_hf);
-         HVX_Vector vmax23_hf = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vmax3_qf, vmax2_qf)));
-+        vmax23_hf = hvx_vec_clamp_amax_hf(vmax23_hf);
- 
-         HVX_Vector vx01_hf = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vx1_qf, vx0_qf)));
-         HVX_Vector vx23_hf = Q6_Vh_vdeal_Vh(Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(vx3_qf, vx2_qf)));
+         HVX_Vector vx0_qf = Q6_Vqf32_vsub_VsfVsf(vx[0], zero);
+         HVX_Vector vx1_qf = Q6_Vqf32_vsub_VsfVsf(vx[1], zero);
