@@ -813,6 +813,12 @@ describe('CalendarEngine', () => {
       expect(fragment).toContain('NEVER ask the user for the current date');
       expect(fragment).toContain('NEVER say an event was created');
       expect(fragment).toContain('Do not narrate your plan');
+      expect(fragment).toContain('needs ONLY a title and a date/time');
+      expect(fragment).toContain('Location and description are OPTIONAL');
+      expect(fragment).toContain('NEVER ask for them');
+      expect(fragment).toContain('ask only for the title');
+      expect(fragment).toContain('"title":"Visiting family"');
+      expect(fragment).toContain('"allDay":true');
     });
 
     it('tool description enumerates operations with defaults', () => {

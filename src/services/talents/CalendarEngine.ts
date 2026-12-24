@@ -946,8 +946,9 @@ export class CalendarEngine implements TalentEngine {
   - Do not append Z unless the timestamp represents UTC.
   - Preserve the requested appointment duration.
   - For create_event, call the tool directly: the editor opening is the user's approval step, so do not ask them to confirm first.
-  - Pass location and description on create_event whenever the user mentions a place or details. Example: {"operation":"create_event","title":"Dentist","start":"2026-12-24T09:00:00${offset}","location":"123 Main St","description":"Bring insurance card"}
-  - All-day events: set allDay true and give date-only start (and inclusive date-only end for multi-day). Example: {"operation":"create_event","title":"Christmas Day","start":"2026-12-25","allDay":true}
+  - create_event needs ONLY a title and a date/time. Location and description are OPTIONAL: pass them only if the user already mentioned a place or details, and NEVER ask for them. If the title is missing, ask only for the title, then call immediately once given. Do not ask follow-up questions about optional fields.
+  - Example with optional fields given: {"operation":"create_event","title":"Dentist","start":"2026-12-24T09:00:00${offset}","location":"123 Main St","description":"Bring insurance card"}
+  - All-day events: set allDay true and give date-only start (and inclusive date-only end for multi-day). "Create an all day event for December 25" then title "Visiting family" -> call immediately: {"operation":"create_event","title":"Visiting family","start":"2026-12-25","allDay":true}
   - Opening the editor does not mean the event was saved.
   - NEVER say an event was created, updated, or deleted unless the tool result says so. If the tool returns an error, say it failed; do not claim success.
   - Do not narrate your plan or parameters. Call the tool directly.
@@ -976,7 +977,7 @@ export class CalendarEngine implements TalentEngine {
           'day_summary = one day in order with gaps (omit date = tomorrow); ' +
           'find_free_time = free blocks (omit durationMinutes = 60, omit dates = next 7 days); ' +
           'search_events = find by title/location words (omit dates = next 90 days); ' +
-          'create_event = open editor for a new event (omit end = 1 hour; allDay with date-only start for all-day); ' +
+          'create_event = open editor for a new event (only title + date/time needed; location/description optional, never ask; omit end = 1 hour; allDay with date-only start for all-day); ' +
           'update_event/delete_event = open an existing event (search first for eventId).',
         parameters: {
           type: 'object',
@@ -1066,12 +1067,12 @@ export class CalendarEngine implements TalentEngine {
             location: {
               type: 'string',
               description:
-                'Optional event location; pass it whenever the user mentions a place',
+                'OPTIONAL event location; pass only if the user already mentioned a place. Never ask for it.',
             },
             description: {
               type: 'string',
               description:
-                'Optional event description/notes for create_event; pass it whenever the user gives details',
+                'OPTIONAL event description/notes for create_event; pass only if the user already gave details. Never ask for it.',
             },
           },
           required: ['operation'],
