@@ -127,6 +127,13 @@ function optString(
   }
   return value.trim();
 }
+// Steering examples use <angle-bracket placeholders> so small models do
+// not copy example values (a real example title once became the default
+// title for untitled all-day events). If a placeholder is passed through
+// literally, treat it as missing rather than creating a bogus event.
+function isPlaceholder(value: string | undefined): boolean {
+  return !!value && /^<[^>]+>$/.test(value.trim());
+}
 function eventId(value: unknown): string {
   // Small models sometimes send the numeric ID as a JSON number.
   const asString =
@@ -378,9 +385,10 @@ export class CalendarEngine implements TalentEngine {
     if (operation === 'delete_event' && !expectedTitle) {
       throw new Error(
         'delete_event requires eventId, instanceStart, and expectedTitle, ' +
-          'all copied from search_events, e.g. ' +
-          '{"operation":"delete_event","eventId":"192",' +
-          '"instanceStart":"2026-12-19T15:00:00-06:00","expectedTitle":"Test event"}',
+          'all copied exactly from search_events: ' +
+          '{"operation":"delete_event","eventId":"<eventId from search_events>",' +
+          '"instanceStart":"<instanceStart from search_events>",' +
+          '"expectedTitle":"<exact title from search_events>"}',
       );
     }
     if (expectedTitle && existing.title !== expectedTitle) {
@@ -484,18 +492,23 @@ export class CalendarEngine implements TalentEngine {
 
       if (operation === 'create_event') {
         const title = optString(args.title, 'title', 200) ?? '';
-        if (!title) {
-          throw new Error('A title (1-200 characters) is required');
+        if (!title || isPlaceholder(title)) {
+          throw new Error(
+            'A title from the user is required; ask the user only for the ' +
+              'title. Never invent a title or copy one from an example.',
+          );
         }
         // Small-model aliases: where -> location, notes/details -> description.
-        const location =
+        const locationRaw =
           optString(args.location ?? args.where, 'location', 500) ?? '';
-        const description =
+        const location = isPlaceholder(locationRaw) ? '' : locationRaw;
+        const descriptionRaw =
           optString(
             args.description ?? args.notes ?? args.details,
             'description',
             2000,
           ) ?? '';
+        const description = isPlaceholder(descriptionRaw) ? '' : descriptionRaw;
         const startDateOnly = dateOnlyParts(args.start);
         const allDay =
           boolArg(args.allDay ?? args.all_day) || startDateOnly !== null;
@@ -932,7 +945,7 @@ export class CalendarEngine implements TalentEngine {
   - "what's my day look like tomorrow" / "what's on tomorrow" / "what's on <date>" / "my agenda for <date>" -> day_summary (omit date for tomorrow; date as YYYY-MM-DD)
   - "what's happening this week" / a date range -> get_events (omit start/end for today and tomorrow)
   - "when am I free" / "when do I have an hour/two hours free" -> find_free_time (durationMinutes 60 or 120; omit dates for the next 7 days)
-  - "find my dentist appointment" -> search_events with query (omit dates for the next 90 days)
+  - "find my <words from the event title>" -> search_events with query set to those words (omit dates for the next 90 days)
   - "schedule/create/add an appointment" -> create_event
   - "move/change/reschedule my <event>" -> search_events first, then update_event
   - "delete/cancel/remove my <event>" -> search_events first, then delete_event
@@ -947,8 +960,9 @@ export class CalendarEngine implements TalentEngine {
   - Preserve the requested appointment duration.
   - For create_event, call the tool directly: the editor opening is the user's approval step, so do not ask them to confirm first.
   - create_event needs ONLY a title and a date/time. Location and description are OPTIONAL: pass them only if the user already mentioned a place or details, and NEVER ask for them. If the title is missing, ask only for the title, then call immediately once given. Do not ask follow-up questions about optional fields.
-  - Example with optional fields given: {"operation":"create_event","title":"Dentist","start":"2026-12-24T09:00:00${offset}","location":"123 Main St","description":"Bring insurance card"}
-  - All-day events: set allDay true and give date-only start (and inclusive date-only end for multi-day). "Create an all day event for December 25" then title "Visiting family" -> call immediately: {"operation":"create_event","title":"Visiting family","start":"2026-12-25","allDay":true}
+  - NEVER invent a title, and NEVER copy a title, date, time, place, or any other value from the examples below: <angle-bracket values> are placeholders to replace with what the user actually said. If the user gave no title, ask only for the title.
+  - Shape when optional fields were given: {"operation":"create_event","title":"<title the user gave>","start":"<YYYY-MM-DD>T<HH:MM:SS>${offset}","location":"<place the user mentioned>","description":"<details the user gave>"}
+  - All-day events: set allDay true and give date-only start (and inclusive date-only end for multi-day). Once the user has given both a date and a title, call immediately: {"operation":"create_event","title":"<title the user gave>","start":"<YYYY-MM-DD the user gave>","allDay":true}
   - Opening the editor does not mean the event was saved.
   - NEVER say an event was created, updated, or deleted unless the tool result says so. If the tool returns an error, say it failed; do not claim success.
   - Do not narrate your plan or parameters. Call the tool directly.
@@ -956,8 +970,8 @@ export class CalendarEngine implements TalentEngine {
   - To change or delete an event, FIRST call search_events to find it and get its eventId and instanceStart. Never invent an eventId.
   - If search returns more than one match, ask the user which one. Do not guess.
   - Confirm the exact event (title, date, time) with the user before calling update_event or delete_event, and pass expectedTitle from the search result.
-  - delete_event requires ALL of eventId, instanceStart, and expectedTitle, copied exactly from search_events. Example: {"operation":"delete_event","eventId":"192","instanceStart":"2026-12-19T15:00:00${offset}","expectedTitle":"Test event"}
-  - update_event requires eventId and instanceStart from search_events, expectedTitle from the search result, plus the change. Example: {"operation":"update_event","eventId":"192","instanceStart":"2026-12-19T15:00:00${offset}","expectedTitle":"Test event","start":"2026-12-19T17:00:00${offset}","end":"2026-12-19T18:00:00${offset}"}
+  - delete_event requires ALL of eventId, instanceStart, and expectedTitle, copied exactly from search_events. Shape: {"operation":"delete_event","eventId":"<eventId from search_events>","instanceStart":"<instanceStart from search_events>","expectedTitle":"<exact title from search_events>"}
+  - update_event requires eventId and instanceStart from search_events, expectedTitle from the search result, plus the change the user asked for. Shape: {"operation":"update_event","eventId":"<eventId from search_events>","instanceStart":"<instanceStart from search_events>","expectedTitle":"<exact title from search_events>","start":"<new YYYY-MM-DD>T<new HH:MM:SS>${offset}","end":"<new YYYY-MM-DD>T<new HH:MM:SS>${offset}"}
   - update_event and delete_event only OPEN the calendar app. The user makes and saves the change, or deletes the event, there. Never say an event was updated or deleted.
   - The editor may ignore the requested new time and show the old time; warn the user to check and change it manually in the editor if needed.
   - If an event is recurring, tell the user the calendar app will ask whether the change applies to one occurrence or the whole series.
@@ -1062,7 +1076,8 @@ export class CalendarEngine implements TalentEngine {
             },
             title: {
               type: 'string',
-              description: 'For create_event/update_event',
+              description:
+                'For create_event/update_event: the title the user gave. Never invent one or copy one from an example; if missing, ask only for the title.',
             },
             location: {
               type: 'string',

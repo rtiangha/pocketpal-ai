@@ -817,8 +817,50 @@ describe('CalendarEngine', () => {
       expect(fragment).toContain('Location and description are OPTIONAL');
       expect(fragment).toContain('NEVER ask for them');
       expect(fragment).toContain('ask only for the title');
-      expect(fragment).toContain('"title":"Visiting family"');
+      expect(fragment).toContain('NEVER invent a title');
+      expect(fragment).toContain('NEVER copy a title');
+      expect(fragment).toContain('placeholders to replace');
+      expect(fragment).toContain('"title":"<title the user gave>"');
       expect(fragment).toContain('"allDay":true');
+      // No copyable example values: small models treat them as defaults.
+      expect(fragment).not.toContain('Visiting family');
+      expect(fragment).not.toContain('Test event');
+      expect(fragment).not.toContain('123 Main St');
+      expect(fragment).not.toContain('"eventId":"192"');
+    });
+
+    it('create_event rejects a literal placeholder title', async () => {
+      const result = await engine.execute(
+        {
+          operation: 'create_event',
+          title: '<title the user gave>',
+          start: '2026-12-25',
+          allDay: true,
+        },
+        ctx,
+      );
+      expect(result.type).toBe('error');
+      expect(result.summary).toContain('ask the user only for the title');
+      expect(result.summary).toContain('Never invent a title');
+      expect(access.openEventEditor).not.toHaveBeenCalled();
+    });
+
+    it('create_event strips placeholder location/description', async () => {
+      const result = await engine.execute(
+        {
+          operation: 'create_event',
+          title: 'Real title',
+          start: '2026-12-24T09:00:00-06:00',
+          location: '<place the user mentioned>',
+          description: '<details the user gave>',
+        },
+        ctx,
+      );
+      expect(result.type).toBe('text');
+      const call = access.openEventEditor.mock.calls[0];
+      expect(call[0]).toBe('Real title');
+      expect(call[3]).toBe('');
+      expect(call[4]).toBe('');
     });
 
     it('tool description enumerates operations with defaults', () => {
