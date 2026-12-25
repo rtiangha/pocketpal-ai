@@ -1,4 +1,4 @@
-import {View, ScrollView} from 'react-native';
+import {View, ScrollView, Alert} from 'react-native';
 import React, {useState, useCallback, useContext} from 'react';
 
 import {v4 as uuidv4} from 'uuid';
@@ -109,6 +109,13 @@ export const BenchmarkScreen: React.FC = observer(() => {
         if (error instanceof Error) {
           console.error('Model initialization error:', error);
         }
+        // The benchmark needs a loaded model: tell the user why it did not load
+        // (on the Hexagon NPU this includes what to change).
+        Alert.alert(
+          'Model failed to load',
+          modelStore.modelLoadError?.message ??
+            (error instanceof Error ? error.message : String(error)),
+        );
       }
     } else {
       setSelectedModel(model);
