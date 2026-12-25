@@ -97,8 +97,8 @@ const REQUIRED_HEXAGON_SYMBOLS = [
   'ggml_backend_is_hexagon',
 ];
 
-const CORE_PATCH_MARKER = 'rnllama_patch_abort_v4';
-const JSI_PATCH_MARKER = 'rnllama_jsi_patch_ownership_v4';
+const CORE_PATCH_MARKER = 'rnllama_patch_abort_v5';
+const JSI_PATCH_MARKER = 'rnllama_jsi_patch_ownership_v5';
 
 const isJniWrapper = lib => lib.startsWith('librnllama_jni');
 
