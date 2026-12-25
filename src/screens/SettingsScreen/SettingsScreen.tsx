@@ -94,6 +94,13 @@ import {asrTierHint, asrTierLabel} from '../../utils/asrTierLabel';
 import {checkGpuSupport} from '../../utils/deviceCapabilities';
 import {exportLegacyChatSessions} from '../../utils/exportUtils';
 import {
+  applySettingsBackup,
+  exportBenchmarkHistory,
+  exportSettingsBackup,
+  pickSettingsBackup,
+} from '../../utils/settingsBackupService';
+import {summarizeSettingsBackup} from '../../utils/settingsBackup';
+import {
   getDeviceOptions,
   validateModelQuantizationForDevice,
   DeviceOption,
@@ -1892,6 +1899,109 @@ export const SettingsScreen: React.FC = observer(() => {
                         Alert.alert(
                           'Export Error',
                           'Failed to export legacy chat sessions. The file may not exist.',
+                        );
+                      }
+                    }}
+                    style={styles.menuButton}>
+                    {l10n.settings.exportButton}
+                  </Button>
+                </View>
+
+                {/* Settings backup export */}
+                <View style={styles.switchContainer}>
+                  <View style={styles.textContainer}>
+                    <Text variant="titleMedium" style={styles.textLabel}>
+                      {l10n.settings.exportSettings}
+                    </Text>
+                    <Text variant="labelSmall" style={styles.textDescription}>
+                      {l10n.settings.exportSettingsDescription}
+                    </Text>
+                  </View>
+                  <Button
+                    mode="outlined"
+                    onPress={async () => {
+                      try {
+                        await exportSettingsBackup();
+                      } catch {
+                        Alert.alert(
+                          'Export Error',
+                          'Failed to export settings.',
+                        );
+                      }
+                    }}
+                    style={styles.menuButton}>
+                    {l10n.settings.exportButton}
+                  </Button>
+                </View>
+
+                {/* Settings backup import */}
+                <View style={styles.switchContainer}>
+                  <View style={styles.textContainer}>
+                    <Text variant="titleMedium" style={styles.textLabel}>
+                      {l10n.settings.importSettings}
+                    </Text>
+                    <Text variant="labelSmall" style={styles.textDescription}>
+                      {l10n.settings.importSettingsDescription}
+                    </Text>
+                  </View>
+                  <Button
+                    mode="outlined"
+                    onPress={async () => {
+                      try {
+                        const backup = await pickSettingsBackup();
+                        if (!backup) {
+                          return;
+                        }
+                        const summary =
+                          summarizeSettingsBackup(backup).join('\n');
+                        Alert.alert(
+                          l10n.settings.importSettingsConfirmTitle,
+                          `${summary}\n\n${l10n.settings.importSettingsConfirmMessage}`,
+                          [
+                            {text: 'Cancel', style: 'cancel'},
+                            {
+                              text: l10n.settings.importButton,
+                              onPress: async () => {
+                                await applySettingsBackup(backup);
+                                Alert.alert(
+                                  l10n.settings.importSettings,
+                                  l10n.settings.importSettingsSuccess,
+                                );
+                              },
+                            },
+                          ],
+                        );
+                      } catch {
+                        Alert.alert(
+                          l10n.settings.importSettings,
+                          l10n.settings.importSettingsError,
+                        );
+                      }
+                    }}
+                    style={styles.menuButton}>
+                    {l10n.settings.importButton}
+                  </Button>
+                </View>
+
+                {/* Benchmark history export */}
+                <View style={styles.switchContainer}>
+                  <View style={styles.textContainer}>
+                    <Text variant="titleMedium" style={styles.textLabel}>
+                      {l10n.settings.exportBenchmarks}
+                    </Text>
+                    <Text variant="labelSmall" style={styles.textDescription}>
+                      {l10n.settings.exportBenchmarksDescription}
+                    </Text>
+                  </View>
+                  <Button
+                    mode="outlined"
+                    onPress={async () => {
+                      try {
+                        await exportBenchmarkHistory();
+                      } catch {
+                        Alert.alert(
+                          'Export Error',
+                          'Failed to export benchmark history.',
                         );
                       }
                     }}
