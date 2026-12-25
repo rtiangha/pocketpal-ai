@@ -42,6 +42,10 @@ import {
 import {checkGpuSupport} from '../utils/deviceCapabilities';
 import {resolveDeviceSelection} from '../utils/deviceSelection';
 import {
+  applyHexagonSafeguards,
+  hexagonLoadFailureHint,
+} from '../utils/hexagonSafeguards';
+import {
   deepMerge,
   getSHA256Hash,
   hfAsModel,
@@ -88,6 +92,7 @@ import {
   ChatTemplateConfig,
   ContextInitParams,
   DraftConfig,
+  GGUFMetadata,
   HuggingFaceModel,
   Model,
   ModelFile,
@@ -568,6 +573,8 @@ class ModelStore {
   getEffectiveContextInitParams = async (
     filePath?: string,
     draftConfig?: DraftConfig,
+    ggufMetadata?: GGUFMetadata,
+    modelSizeBytes?: number,
   ): Promise<Omit<ContextParams, 'model'>> => {
     // Apply batch constraints
     const effectiveContext = this.contextInitParams.n_ctx;
@@ -694,6 +701,24 @@ class ModelStore {
         n_gpu_layers: params.n_gpu_layers,
       }),
     );
+
+    // The Hexagon NPU can only map so much memory at once; keep the attention scores within it so
+    // models with many heads (Llama 3.2 1B) still load. See utils/hexagonSafeguards.ts.
+    const hexagon = applyHexagonSafeguards(
+      {
+        devices: params.devices,
+        n_ctx: effectiveContext,
+        n_ubatch: params.n_ubatch ?? effectiveUBatch,
+        flash_attn_type: params.flash_attn_type ?? flash_attn_type,
+        model_size_bytes: modelSizeBytes,
+      },
+      ggufMetadata,
+    );
+    if (hexagon.notes.length > 0) {
+      params.n_ubatch = hexagon.n_ubatch;
+      params.flash_attn_type = hexagon.flash_attn_type;
+      hexagon.notes.forEach(note => console.warn(note));
+    }
 
     // Remove undefined values from the params object
     return Object.fromEntries(
@@ -2040,6 +2065,9 @@ class ModelStore {
         qwen2: 151936,
         qwen3: 151936,
         lfm2: 65536,
+        lfm3: 128000,
+        qwen35: 248320,
+        gemma3: 262208,
         phi3: 32064,
         mistral: 32000,
         deepseek2: 102400,
@@ -2497,6 +2525,8 @@ class ModelStore {
     const effectiveSettings = await this.getEffectiveContextInitParams(
       filePath,
       draftConfig,
+      model.ggufMetadata,
+      model.size,
     );
 
     try {
@@ -2625,14 +2655,29 @@ class ModelStore {
         error,
       );
 
+      // On the Hexagon NPU most load failures are memory failures: say what to change.
+      const hexagonHint = hexagonLoadFailureHint(
+        effectiveSettings,
+        error instanceof Error ? error.message : String(error),
+      );
+      const reportedError =
+        hexagonHint && error instanceof Error
+          ? new Error(`${error.message}\n\n${hexagonHint}`)
+          : error;
+
       // Set error state for UI feedback - include model info and context params for error reporting
-      const errorState = createErrorState(error, 'modelInit', undefined, {
-        modelId: model.id,
-        modelName: model.name,
-        modelUrl: model.hfUrl,
-        modelSize: model.size,
-        contextParams: effectiveSettings,
-      });
+      const errorState = createErrorState(
+        reportedError,
+        'modelInit',
+        undefined,
+        {
+          modelId: model.id,
+          modelName: model.name,
+          modelUrl: model.hfUrl,
+          modelSize: model.size,
+          contextParams: effectiveSettings,
+        },
+      );
       runInAction(() => {
         this.modelLoadError = errorState;
       });
