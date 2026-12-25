@@ -268,7 +268,7 @@ jobs:
         uses: actions/setup-java@v6
         with:
           java-version: '17'
-          distribution: 'temurin'
+          distribution: 'jetbrains'
           cache: 'gradle'
 
       - name: Set up the Hexagon SDK
