@@ -15,13 +15,195 @@ const SEARCH_RESULT_CAP = 50;
 const DAY = 86_400_000;
 const ISO_WITH_ZONE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/i;
-function millis(value: unknown, field: string, operation?: string): number {
+// Small models often copy the date the user said verbatim ("Jan 1")
+// instead of converting it to ISO-8601. Accept natural month-name and
+// numeric dates, resolving a year-less date to its next occurrence
+// (from Dec 24, "Jan 1" is next year; "Dec 25" is this year), with an
+// optional local time. Returns local epoch millis, or null when the
+// value is not a natural date at all. A value that looks like a natural
+// date but is impossible (e.g. "Feb 30") also returns null so the
+// caller raises its instructive format error.
+const MONTHS: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+const NATURAL_TIME = String.raw`(?:\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?)?`;
+const NATURAL_MONTH_FIRST = new RegExp(
+  `^([A-Za-z]+)\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?${NATURAL_TIME}$`,
+  'i',
+);
+const NATURAL_DAY_FIRST = new RegExp(
+  `^(\\d{1,2})(?:st|nd|rd|th)?\\s+([A-Za-z]+)\\.?(?:,?\\s+(\\d{4}))?${NATURAL_TIME}$`,
+  'i',
+);
+const NATURAL_NUMERIC = new RegExp(
+  `^(\\d{1,2})[/-](\\d{1,2})(?:[/-](\\d{2,4}))?${NATURAL_TIME}$`,
+  'i',
+);
+type DateParts = {year: number; month: number; day: number};
+function validParts(year: number, month: number, day: number): boolean {
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+// Resolve month/day to concrete parts: explicit year as given, else the
+// next occurrence on/after today (local). Feb 29 rolls to the next
+// leap year. Null when impossible.
+function resolveParts(
+  month: number,
+  day: number,
+  year: number | undefined,
+  now: Date,
+): DateParts | null {
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  if (year !== undefined) {
+    return validParts(year, month, day) ? {year, month, day} : null;
+  }
+  const todayYear = now.getFullYear();
+  const todayMonth = now.getMonth() + 1;
+  const todayDay = now.getDate();
+  for (let y = todayYear; y <= todayYear + 8; y++) {
+    if (!validParts(y, month, day)) {
+      continue;
+    }
+    if (
+      y > todayYear ||
+      month > todayMonth ||
+      (month === todayMonth && day >= todayDay)
+    ) {
+      return {year: y, month, day};
+    }
+  }
+  return null;
+}
+function naturalDateTime(
+  value: unknown,
+  now: Date,
+): {parts: DateParts; hour: number; minute: number; hasTime: boolean} | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const text = value.trim();
+  let month: number | undefined;
+  let day: number | undefined;
+  let year: number | undefined;
+  let hourText: string | undefined;
+  let minuteText: string | undefined;
+  let meridiem: string | undefined;
+  const monthFirst = text.match(NATURAL_MONTH_FIRST);
+  const dayFirst = monthFirst ? null : text.match(NATURAL_DAY_FIRST);
+  const numeric = monthFirst || dayFirst ? null : text.match(NATURAL_NUMERIC);
+  if (monthFirst) {
+    month = MONTHS[monthFirst[1].toLowerCase()];
+    day = Number(monthFirst[2]);
+    year = monthFirst[3] ? Number(monthFirst[3]) : undefined;
+    [, , , , hourText, minuteText, meridiem] = monthFirst;
+  } else if (dayFirst) {
+    day = Number(dayFirst[1]);
+    month = MONTHS[dayFirst[2].toLowerCase()];
+    year = dayFirst[3] ? Number(dayFirst[3]) : undefined;
+    [, , , , hourText, minuteText, meridiem] = dayFirst;
+  } else if (numeric) {
+    month = Number(numeric[1]);
+    day = Number(numeric[2]);
+    if (numeric[3]) {
+      year = Number(numeric[3]);
+      if (year < 100) {
+        year += 2000;
+      }
+    }
+    [, , , , hourText, minuteText, meridiem] = numeric;
+  } else {
+    return null;
+  }
+  if (month === undefined || day === undefined) {
+    return null;
+  }
+  const parts = resolveParts(month, day, year, now);
+  if (!parts) {
+    return null;
+  }
+  let hour = 0;
+  let minute = 0;
+  const hasTime = hourText !== undefined;
+  if (hasTime) {
+    hour = Number(hourText);
+    minute = minuteText ? Number(minuteText) : 0;
+    if (minute > 59) {
+      return null;
+    }
+    if (meridiem) {
+      if (hour < 1 || hour > 12) {
+        return null;
+      }
+      const pm = meridiem.toLowerCase().startsWith('p');
+      hour = pm ? (hour % 12) + 12 : hour % 12;
+    } else if (hour > 23) {
+      return null;
+    }
+  }
+  return {parts, hour, minute, hasTime};
+}
+function naturalMillis(value: unknown, now: Date): number | null {
+  const parsed = naturalDateTime(value, now);
+  if (!parsed) {
+    return null;
+  }
+  return new Date(
+    parsed.parts.year,
+    parsed.parts.month - 1,
+    parsed.parts.day,
+    parsed.hour,
+    parsed.minute,
+  ).getTime();
+}
+const DATE_FORMAT_HINT =
+  'use "<YYYY-MM-DD>T<HH:MM:SS><offset>" (copy the offset from the ' +
+  'system prompt), a date-only "<YYYY-MM-DD>", or the date the user ' +
+  'said as "<Month> <day>"';
+function millis(
+  value: unknown,
+  field: string,
+  operation?: string,
+  now: Date = new Date(),
+): number {
   if (typeof value !== 'string' || !ISO_WITH_ZONE.test(value)) {
+    const natural = naturalMillis(value, now);
+    if (natural !== null) {
+      return natural;
+    }
     throw new Error(
       `${field} must be an ISO-8601 timestamp including timezone (Z or offset)` +
-        (operation
-          ? ` for ${operation}; copy the current local date/time and offset from the system prompt, or omit start/end to use the default range. To list calendars, use operation list_calendars with no dates.`
-          : ''),
+        (operation ? ` for ${operation}; ` : '; ') +
+        `${DATE_FORMAT_HINT}, or omit start/end to use the default range. ` +
+        'To list calendars, use operation list_calendars with no dates.',
     );
   }
   // Small models flip the offset sign (e.g. +06:00 for Edmonton).
@@ -67,15 +249,17 @@ type MillisParser = (
   value: unknown,
   field: string,
   operation?: string,
+  now?: Date,
 ) => number;
 function interval(
   args: Record<string, any>,
   maxDays: number = MAX_DAYS,
   operation?: string,
   parse: MillisParser = millis,
+  now: Date = new Date(),
 ): [number, number] {
-  const start = parse(args.start, 'start', operation);
-  const end = parse(args.end, 'end', operation);
+  const start = parse(args.start, 'start', operation, now);
+  const end = parse(args.end, 'end', operation, now);
   if (end <= start || end - start > DAY * maxDays) {
     throw new Error(
       `Date range for ${operation ?? 'calendar'} must be positive and at most ${maxDays} days; ` +
@@ -94,6 +278,7 @@ function intervalWithDefaults(
   defaultStart: number,
   defaultEnd: number,
   parse: MillisParser = millis,
+  now: Date = new Date(),
 ): [number, number] {
   const hasStart =
     args.start !== undefined && args.start !== null && args.start !== '';
@@ -102,14 +287,14 @@ function intervalWithDefaults(
     return [defaultStart, defaultEnd];
   }
   if (hasStart && !hasEnd) {
-    const start = parse(args.start, 'start', operation);
+    const start = parse(args.start, 'start', operation, now);
     return [start, start + (defaultEnd - defaultStart)];
   }
   if (!hasStart && hasEnd) {
-    const end = parse(args.end, 'end', operation);
+    const end = parse(args.end, 'end', operation, now);
     return [end - (defaultEnd - defaultStart), end];
   }
-  return interval(args, maxDays, operation, parse);
+  return interval(args, maxDays, operation, parse, now);
 }
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -155,9 +340,17 @@ function eventId(value: unknown): string {
 // via millis(), where the offset carries real intent.)
 const LOCAL_DATETIME =
   /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?)?$/;
-function localMillis(value: unknown, field: string): number {
+function localMillis(
+  value: unknown,
+  field: string,
+  now: Date = new Date(),
+): number {
   if (typeof value === 'string' && ISO_WITH_ZONE.test(value)) {
-    return millis(value, field);
+    return millis(value, field, undefined, now);
+  }
+  const natural = naturalMillis(value, now);
+  if (natural !== null) {
+    return natural;
   }
   if (typeof value === 'string') {
     const match = value.trim().match(LOCAL_DATETIME);
@@ -184,12 +377,20 @@ function localMillis(value: unknown, field: string): number {
     }
   }
   throw new Error(
-    `${field} must be an ISO-8601 date/time ` +
+    `${field} must be an ISO-8601 date/time; ${DATE_FORMAT_HINT} ` +
       '(an offset-less local date/time is also accepted, or omit it to use the default range)',
   );
 }
 function instanceStartMillis(value: unknown): number {
   try {
+    // Natural dates are deliberately not accepted here: instanceStart
+    // identifies an existing occurrence and must be copied exactly.
+    if (
+      typeof value !== 'string' ||
+      (!ISO_WITH_ZONE.test(value.trim()) && !LOCAL_DATETIME.test(value.trim()))
+    ) {
+      throw new Error('not an ISO instanceStart');
+    }
     return localMillis(value, 'instanceStart');
   } catch {
     throw new Error(
@@ -262,13 +463,17 @@ const overlaps = (
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 function dateOnlyParts(
   value: unknown,
+  now: Date = new Date(),
 ): {year: number; month: number; day: number} | null {
   if (typeof value !== 'string') {
     return null;
   }
   const match = value.trim().match(DATE_ONLY);
   if (!match) {
-    return null;
+    // A natural date with no time ("Jan 1") is a date-only all-day
+    // date, resolved to its next occurrence.
+    const natural = naturalDateTime(value, now);
+    return natural && !natural.hasTime ? natural.parts : null;
   }
   const parts = {
     year: Number(match[1]),
@@ -471,6 +676,8 @@ export class CalendarEngine implements TalentEngine {
           SEARCH_MAX_DAYS,
           nowMs,
           nowMs + SEARCH_MAX_DAYS * DAY,
+          millis,
+          now,
         );
         const {items, truncated} = await this.access.searchEvents(
           query,
@@ -509,7 +716,7 @@ export class CalendarEngine implements TalentEngine {
             2000,
           ) ?? '';
         const description = isPlaceholder(descriptionRaw) ? '' : descriptionRaw;
-        const startDateOnly = dateOnlyParts(args.start);
+        const startDateOnly = dateOnlyParts(args.start, now);
         const allDay =
           boolArg(args.allDay ?? args.all_day) || startDateOnly !== null;
         let start: number;
@@ -520,16 +727,17 @@ export class CalendarEngine implements TalentEngine {
         if (allDay) {
           // Date-only start, or a datetime whose local date is the day.
           const startParts =
-            startDateOnly ?? partsOfLocalDate(localMillis(args.start, 'start'));
+            startDateOnly ??
+            partsOfLocalDate(localMillis(args.start, 'start', now));
           start = utcMidnight(startParts);
-          const endDateOnly = dateOnlyParts(args.end);
+          const endDateOnly = dateOnlyParts(args.end, now);
           if (args.end === undefined || args.end === null || args.end === '') {
             end = start + DAY;
           } else if (endDateOnly) {
             // Date-only end is the inclusive last day.
             end = utcMidnight(endDateOnly) + DAY;
           } else {
-            const endMs = localMillis(args.end, 'end');
+            const endMs = localMillis(args.end, 'end', now);
             const endParts = partsOfLocalDate(endMs);
             const endLocal = new Date(endMs);
             const atMidnight =
@@ -559,11 +767,11 @@ export class CalendarEngine implements TalentEngine {
         } else {
           // End may be omitted: default to a one-hour event so the user
           // does not have to specify a duration for ordinary appointments.
-          start = millis(args.start, 'start', 'create_event');
+          start = millis(args.start, 'start', 'create_event', now);
           end =
             args.end === undefined || args.end === null || args.end === ''
               ? start + 3_600_000
-              : millis(args.end, 'end', 'create_event');
+              : millis(args.end, 'end', 'create_event', now);
           if (end <= start || end - start > DAY * MAX_DAYS) {
             throw new Error(
               `Date range for create_event must be positive and at most ${MAX_DAYS} days; ` +
@@ -602,9 +810,13 @@ export class CalendarEngine implements TalentEngine {
         const title = optString(args.title, 'title', 200);
         const location = optString(args.location, 'location', 500);
         const start =
-          args.start === undefined ? undefined : millis(args.start, 'start');
+          args.start === undefined
+            ? undefined
+            : millis(args.start, 'start', 'update_event', now);
         const end =
-          args.end === undefined ? undefined : millis(args.end, 'end');
+          args.end === undefined
+            ? undefined
+            : millis(args.end, 'end', 'update_event', now);
         if (start !== undefined && end !== undefined && end <= start) {
           throw new Error('end must be after start');
         }
@@ -688,8 +900,8 @@ export class CalendarEngine implements TalentEngine {
           dayParts = partsOfLocalDate(tomorrow.getTime());
         } else {
           dayParts =
-            dateOnlyParts(rawDate) ??
-            partsOfLocalDate(localMillis(rawDate, 'date'));
+            dateOnlyParts(rawDate, now) ??
+            partsOfLocalDate(localMillis(rawDate, 'date', now));
         }
         const dayStart = localMidnight(dayParts);
         const dayEndDate = new Date(
@@ -776,6 +988,8 @@ export class CalendarEngine implements TalentEngine {
           GET_EVENTS_MAX_DAYS,
           today.getTime(),
           defaultEndDate.getTime(),
+          millis,
+          now,
         );
         const events = await this.access.getEvents(start, end);
         if (ctx?.signal.aborted) {
@@ -797,8 +1011,10 @@ export class CalendarEngine implements TalentEngine {
           FREE_TIME_MAX_DAYS,
           nowMs,
           nowMs + 7 * DAY,
-          // Read-only range: offset-less/date-only bounds are local.
-          localMillis,
+          // Read-only range: offset-less/date-only/natural bounds are local.
+          (value, field, _operation, at) =>
+            localMillis(value, field, at ?? now),
+          now,
         );
         const duration = args.durationMinutes ?? 60;
         if (
@@ -953,6 +1169,7 @@ export class CalendarEngine implements TalentEngine {
 
   IMPORTANT:
   - Interpret relative dates using the device's local timezone and the current local date above.
+  - Convert a date the user said (for example a month name and day) to YYYY-MM-DD using the current date above: if that month/day has already passed this year, it means next year. Never omit start because you are unsure of the year, and never default an all-day event to today when the user named a date.
   - When the user specifies a time, preserve that local time.
   - Include the timezone offset in ISO-8601 timestamps. For dates near today, copy the offset shown above (${offset}); do not work it out yourself.
   - Never assume that a local time is UTC.
@@ -1031,7 +1248,7 @@ export class CalendarEngine implements TalentEngine {
             start: {
               type: 'string',
               description:
-                'Start, ISO 8601 with offset; omit for default range on get_events/find_free_time/search_events',
+                'Start, ISO 8601 with offset (a natural date like "<Month> <day>" is also accepted); omit for default range on get_events/find_free_time/search_events',
             },
             end: {
               type: 'string',
@@ -1067,7 +1284,8 @@ export class CalendarEngine implements TalentEngine {
             },
             date: {
               type: 'string',
-              description: 'For day_summary: YYYY-MM-DD; omit for tomorrow',
+              description:
+                'For day_summary: YYYY-MM-DD (a natural date is also accepted); omit for tomorrow',
             },
             allDay: {
               type: 'boolean',

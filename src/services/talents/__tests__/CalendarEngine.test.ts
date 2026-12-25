@@ -993,5 +993,113 @@ describe('CalendarEngine', () => {
       expect(lines[3]).toContain('12:00-13:00 Lunch');
       expect(lines[3]).toContain('@ Cafe');
     });
+    describe('natural date tolerance', () => {
+      const dec24 = {
+        signal: new AbortController().signal,
+        now: new Date('2026-12-24T22:44:00-06:00'),
+      };
+
+      it('all-day "Jan 1" from Dec 24 resolves to next year', async () => {
+        const result = await engine.execute(
+          {operation: 'create_event', title: 'New Year', start: 'Jan 1'},
+          dec24,
+        );
+        expect(result.type).toBe('text');
+        expect(result.summary).toContain('All-day event on 2027-01-01');
+        const call = access.openEventEditor.mock.calls[0];
+        expect(call[1]).toBe(Date.UTC(2027, 0, 1));
+        expect(call[2]).toBe(Date.UTC(2027, 0, 2));
+        expect(call[5]).toBe(true);
+      });
+
+      it('all-day "Dec 25" from Dec 24 stays this year', async () => {
+        const result = await engine.execute(
+          {
+            operation: 'create_event',
+            title: 'Christmas',
+            start: 'December 25',
+            allDay: true,
+          },
+          dec24,
+        );
+        expect(result.summary).toContain('All-day event on 2026-12-25');
+        expect(access.openEventEditor.mock.calls[0][1]).toBe(
+          Date.UTC(2026, 11, 25),
+        );
+      });
+
+      it('accepts day-first, ordinal, explicit-year and numeric dates', async () => {
+        for (const [start, expected] of [
+          ['1 Jan', Date.UTC(2027, 0, 1)],
+          ['January 1st, 2027', Date.UTC(2027, 0, 1)],
+          ['1/1', Date.UTC(2027, 0, 1)],
+          ['12/25/2026', Date.UTC(2026, 11, 25)],
+        ] as const) {
+          access.openEventEditor.mockClear();
+          const result = await engine.execute(
+            {operation: 'create_event', title: 'Dated', start},
+            dec24,
+          );
+          expect(result.type).toBe('text');
+          expect(access.openEventEditor.mock.calls[0][1]).toBe(expected);
+        }
+      });
+
+      it('timed natural date with a time creates a timed event', async () => {
+        const result = await engine.execute(
+          {
+            operation: 'create_event',
+            title: 'Brunch',
+            start: 'Jan 1 at 11:30 a.m.',
+          },
+          dec24,
+        );
+        expect(result.type).toBe('text');
+        const call = access.openEventEditor.mock.calls[0];
+        expect(call[1]).toBe(new Date(2027, 0, 1, 11, 30).getTime());
+        expect(call[2] - call[1]).toBe(3_600_000);
+        expect(call[5]).toBe(false);
+      });
+
+      it('day_summary and find_free_time accept natural dates', async () => {
+        const summary = await engine.execute(
+          {operation: 'day_summary', date: 'Jan 1'},
+          dec24,
+        );
+        expect(summary.summary).toContain('Day summary for 2027-01-01');
+        access.getEvents.mockClear();
+        const free = await engine.execute(
+          {operation: 'find_free_time', start: 'Dec 28', end: 'Dec 30'},
+          dec24,
+        );
+        expect(free.type).toBe('text');
+        const [start, end] = access.getEvents.mock.calls[0];
+        expect(start).toBe(new Date(2026, 11, 28).getTime());
+        expect(end).toBe(new Date(2026, 11, 30).getTime());
+      });
+
+      it('impossible natural dates are rejected instructively', async () => {
+        for (const start of ['Feb 30', 'Smarch 1', 'Jan 32', '13/1']) {
+          const result = await engine.execute(
+            {operation: 'create_event', title: 'Nope', start},
+            dec24,
+          );
+          expect(result.type).toBe('error');
+          expect(result.summary).toContain('<Month> <day>');
+        }
+        expect(access.openEventEditor).not.toHaveBeenCalled();
+      });
+
+      it('prompt tells the model to convert named dates, not omit start', () => {
+        const fragment = engine.systemPromptFragment({
+          now: dec24.now,
+          maxToolTurns: 4,
+          activeTalents: new Set(['calendar']),
+        });
+        expect(fragment).toContain('already passed this year');
+        expect(fragment).toContain('Never omit start');
+        expect(fragment).not.toContain('Visiting family');
+      });
+    });
   });
 });
