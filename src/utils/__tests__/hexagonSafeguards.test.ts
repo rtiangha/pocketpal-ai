@@ -3,6 +3,7 @@ import {
   applyHexagonSafeguards,
   estimateAttnScoresBytes,
   estimateLogitsBytes,
+  hexagonLoadFailureHint,
   isHexagonSelection,
   HEXAGON_ATTN_SCORES_BUDGET_BYTES,
   HEXAGON_MIN_UBATCH,
@@ -168,6 +169,41 @@ describe('hexagonSafeguards', () => {
         meta({n_vocab: 262208}),
       );
       expect(r.n_ubatch).toBe(HEXAGON_MIN_UBATCH);
+    });
+  });
+
+  describe('hexagonLoadFailureHint', () => {
+    const failed = 'ggml-hex: fastrpc_mmap failed';
+
+    it('explains a memory failure on the Hexagon with the settings used', () => {
+      const hint = hexagonLoadFailureHint(
+        {
+          devices: ['HTP0'],
+          n_ctx: 16384,
+          n_ubatch: 512,
+          flash_attn_type: 'off',
+        },
+        failed,
+      );
+      expect(hint).toContain('Hexagon NPU');
+      expect(hint).toContain('context 16384');
+      expect(hint).toContain('micro-batch 512');
+      expect(hint).toContain('flash attention off');
+    });
+
+    it('says nothing for other devices', () => {
+      expect(
+        hexagonLoadFailureHint({devices: ['GPUOpenCL']}, failed),
+      ).toBeUndefined();
+      expect(
+        hexagonLoadFailureHint({devices: ['CPU']}, failed),
+      ).toBeUndefined();
+    });
+
+    it('says nothing for unrelated errors', () => {
+      expect(
+        hexagonLoadFailureHint({devices: ['HTP0']}, 'file not found'),
+      ).toBeUndefined();
     });
   });
 });

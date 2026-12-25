@@ -174,3 +174,38 @@ export function applyHexagonSafeguards(
 
   return result;
 }
+
+/**
+ * A hint for the user when a context fails to load on the Hexagon NPU. The DSP can only map about 1.9 GB at a
+ * time (weights + KV cache + compute buffers + output buffer), so most load failures are memory failures.
+ */
+export function hexagonLoadFailureHint(
+  settings: {
+    devices?: string[];
+    n_ctx?: number;
+    n_ubatch?: number;
+    flash_attn_type?: FlashAttnType;
+  },
+  errorMessage: string,
+): string | undefined {
+  if (!isHexagonSelection(settings.devices)) {
+    return undefined;
+  }
+  if (!/fastrpc|HTP|IOVA|mmap|alloc|buffer|context/i.test(errorMessage)) {
+    return undefined;
+  }
+  const used = [
+    settings.n_ctx ? `context ${settings.n_ctx}` : undefined,
+    settings.n_ubatch ? `micro-batch ${settings.n_ubatch}` : undefined,
+    settings.flash_attn_type
+      ? `flash attention ${settings.flash_attn_type}`
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return (
+    'Hexagon NPU: the model probably does not fit in the memory the NPU can map ' +
+    `(${used}). Try flash attention on, a smaller micro-batch (128 or 64), ` +
+    'or a smaller context.'
+  );
+}

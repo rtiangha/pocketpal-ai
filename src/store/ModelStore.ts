@@ -41,7 +41,10 @@ import {
 } from './draftResolution';
 import {checkGpuSupport} from '../utils/deviceCapabilities';
 import {resolveDeviceSelection} from '../utils/deviceSelection';
-import {applyHexagonSafeguards} from '../utils/hexagonSafeguards';
+import {
+  applyHexagonSafeguards,
+  hexagonLoadFailureHint,
+} from '../utils/hexagonSafeguards';
 import {
   deepMerge,
   getSHA256Hash,
@@ -2652,14 +2655,29 @@ class ModelStore {
         error,
       );
 
+      // On the Hexagon NPU most load failures are memory failures: say what to change.
+      const hexagonHint = hexagonLoadFailureHint(
+        effectiveSettings,
+        error instanceof Error ? error.message : String(error),
+      );
+      const reportedError =
+        hexagonHint && error instanceof Error
+          ? new Error(`${error.message}\n\n${hexagonHint}`)
+          : error;
+
       // Set error state for UI feedback - include model info and context params for error reporting
-      const errorState = createErrorState(error, 'modelInit', undefined, {
-        modelId: model.id,
-        modelName: model.name,
-        modelUrl: model.hfUrl,
-        modelSize: model.size,
-        contextParams: effectiveSettings,
-      });
+      const errorState = createErrorState(
+        reportedError,
+        'modelInit',
+        undefined,
+        {
+          modelId: model.id,
+          modelName: model.name,
+          modelUrl: model.hfUrl,
+          modelSize: model.size,
+          contextParams: effectiveSettings,
+        },
+      );
       runInAction(() => {
         this.modelLoadError = errorState;
       });
