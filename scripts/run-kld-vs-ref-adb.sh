@@ -15,9 +15,21 @@
 # Run from the folder holding lib/, bin/ and data/. The two models must share a tokenizer.
 set -u
 
+# --help/-h: print the header documentation above (usage, env vars, defaults, examples).
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,/^set -u/p' "$0" | sed -e 's/^# \{0,1\}//' -e '/^set -u/d'
+    echo "Common: local Termux mode is the default; ADB=1 selects adb staging/execution."
+    echo "Driver env: DRIVER/PRESET/TURNIP_DRIVER (Vulkan), OPENCL_BUNDLE (OpenCL),"
+    echo "GGML_HEXAGON_*/GGML_OPENCL_*/GGML_VK_*/RNLLAMA_VK_* pass through where relevant."
+    exit 0 ;;
+esac
+
 # Termux paths (~/storage/downloads/x, ~/storage/shared/x) are the same files as /sdcard/Download/x and
 # /sdcard/x on the phone; the program runs through adb shell and needs the phone's path.
 tophone() {
+    # Local mode runs in Termux: keep the path as typed. Only adb needs phone paths.
+    if [ "${ADB:-0}" != 1 ] && [ "${PP_LOCAL:-1}" = 1 ]; then echo "$1"; return; fi
     case "$1" in
         */storage/downloads/*) echo "/sdcard/Download/${1##*/storage/downloads/}" ;;
         */storage/shared/*)    echo "/sdcard/${1##*/storage/shared/}" ;;
@@ -41,18 +53,16 @@ NAME=$(basename "$QUANT" .gguf)
 
 cd "$(dirname "$0")" || exit 1
 [ -d lib ] && [ -d bin ] && [ -f data/wiki.test.raw ] || { echo "lib/, bin/ and data/wiki.test.raw must be next to this script"; exit 1; }
-adb get-state >/dev/null 2>&1 || { echo "adb is not connected to the phone"; exit 1; }
-for f in "$REF" "$QUANT"; do adb shell "ls -l '$f'" >/dev/null 2>&1 || { echo "the phone cannot read $f"; exit 1; }; done
-adb shell "mkdir -p $D" || exit 1
-adb push lib "$D/" >/dev/null && adb push bin "$D/" >/dev/null && adb push data "$D/" >/dev/null || exit 1
-adb shell "chmod +x $D/bin/*"
+pp_check_adb || exit 1
+for f in "$REF" "$QUANT"; do pp_check_readable "$f" || exit 1; done
+pp_stage lib bin data || exit 1
 
 pp_driver_init "$BACKEND" || exit 1
 ENVS="$PP_DRIVER_ENVS"
 DEVLOG="hex"; [ "$BACKEND" != "HTP0" ] && DEVLOG="$(echo "$BACKEND" | tr '[:upper:]' '[:lower:]')"
 OPTS="-f $D/data/wiki.test.raw -c $CTX -b 256 -ub 256 --chunks $CHUNKS -fa $FA -t 4 --seed 1 -fit off"
 run() {  # $1 model  $2 device options  $3 extra options  $4 env
-    adb shell "cd $D && $4 LD_LIBRARY_PATH=$D/lib timeout 3300 ./bin/llama-perplexity -m '$1' $OPTS $2 $3" 2>&1
+    pp_exec "$4 timeout 3300 ./bin/llama-perplexity -m '$1' $OPTS $2 $3" 2>&1
 }
 
 echo "== 1/3 reference (F16) on the CPU =="

@@ -15,6 +15,16 @@
 # from Termux on the same phone: under memory pressure both ends can be killed together.
 # Run from the folder that holds lib/ and bin/ (the "hexagon-v68-test-backend-ops" artifact).
 set -u
+
+# --help/-h: print the header documentation above (usage, env vars, defaults, examples).
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,/^set -u/p' "$0" | sed -e 's/^# \{0,1\}//' -e '/^set -u/d'
+    echo "Common: local Termux mode is the default; ADB=1 selects adb staging/execution."
+    echo "Driver env: DRIVER/PRESET/TURNIP_DRIVER (Vulkan), OPENCL_BUNDLE (OpenCL),"
+    echo "GGML_HEXAGON_*/GGML_OPENCL_*/GGML_VK_*/RNLLAMA_VK_* pass through where relevant."
+    exit 0 ;;
+esac
 D=/data/local/tmp/hexv68
 BACKEND="${BACKEND:-HTP0}"
 PER_OP_TIMEOUT="${PER_OP_TIMEOUT:-600}"
@@ -35,10 +45,8 @@ OPS="${*:-$ALL_OPS}"
 
 cd "$(dirname "$0")" || exit 1
 [ -d lib ] && [ -d bin ] || { echo "lib/ and bin/ not found next to this script"; exit 1; }
-adb get-state >/dev/null 2>&1 || { echo "adb is not connected to the phone"; exit 1; }
-adb shell "rm -rf $D && mkdir -p $D" || exit 1
-adb push lib "$D/" >/dev/null && adb push bin "$D/" >/dev/null || exit 1
-adb shell "chmod +x $D/bin/*"
+pp_check_adb || exit 1
+pp_stage --fresh lib bin || exit 1
 mkdir -p ops-logs
 
 pp_driver_init "$BACKEND" || exit 1
@@ -47,7 +55,7 @@ ENVS="$PP_DRIVER_ENVS"
 printf '%-22s %6s %6s %6s  %s\n' OP OK FAIL UNSUP STATUS > ops-logs/summary.txt
 for op in $OPS; do
     log="ops-logs/$op.log"
-    adb shell "cd $D && $ENVS LD_LIBRARY_PATH=$D/lib timeout $PER_OP_TIMEOUT ./bin/test-backend-ops test -b $BACKEND -o $op" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$log"
+    pp_exec "$ENVS timeout $PER_OP_TIMEOUT ./bin/test-backend-ops test -b $BACKEND -o $op" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$log"
     ok=$(grep -cE ': OK[[:space:]]*$' "$log"); fail=$(grep -cE ': FAIL' "$log"); uns=$(grep -c 'not supported' "$log")
     status="ok"
     [ "$fail" -gt 0 ] && status="FAILURES"

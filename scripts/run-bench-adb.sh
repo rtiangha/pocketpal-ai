@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# llama-bench on the phone through adb, with the PocketPal in-app Benchmark defaults:
+# llama-bench on the phone, locally in Termux by default (ADB=1 for adb), with the PocketPal in-app Benchmark defaults:
 # PP 512 / TG 128 / PL 1 / Rep 3, batch+ubatch 512, flash attention on, 4 CPU threads,
 # 99 GPU layers. Same measurement shape as the app (which reimplements it natively);
 # treat CLI numbers as their own baseline, not interchangeable with app screenshots
@@ -11,7 +11,7 @@
 #   BACKEND=CPU ./run-bench-adb.sh /sdcard/Download/model.gguf
 #
 # Run from the matching artifact folder (hexagon-v68-/vulkan-/opencl-test-backend-ops)
-# so lib/ has that backend + driver shim. Needs adb connected.
+# so lib/ has that backend + driver shim. Local by default; ADB=1 uses adb.
 #
 # Options (environment variables; defaults are the PocketPal Benchmark defaults):
 #   BACKEND=HTP0    device: HTP0 (default), Vulkan0, GPUOpenCL, or CPU
@@ -30,7 +30,19 @@
 # Log: bench-<backend>-<model>.log
 set -u
 
+# --help/-h: print the header documentation above (usage, env vars, defaults, examples).
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,/^set -u/p' "$0" | sed -e 's/^# \{0,1\}//' -e '/^set -u/d'
+    echo "Common: local Termux mode is the default; ADB=1 selects adb staging/execution."
+    echo "Driver env: DRIVER/PRESET/TURNIP_DRIVER (Vulkan), OPENCL_BUNDLE (OpenCL),"
+    echo "GGML_HEXAGON_*/GGML_OPENCL_*/GGML_VK_*/RNLLAMA_VK_* pass through where relevant."
+    exit 0 ;;
+esac
+
 tophone() {
+    # Local mode runs in Termux: keep the path as typed. Only adb needs phone paths.
+    if [ "${ADB:-0}" != 1 ] && [ "${PP_LOCAL:-1}" = 1 ]; then echo "$1"; return; fi
     case "$1" in
         */storage/downloads/*) echo "/sdcard/Download/${1##*/storage/downloads/}" ;;
         */storage/shared/*)    echo "/sdcard/${1##*/storage/shared/}" ;;
@@ -58,12 +70,11 @@ LOG="bench-$DEVLOG-$NAME.log"
 cd "$(dirname "$0")" || exit 1
 [ -d lib ] && [ -d bin ] || { echo "lib/ and bin/ must be next to this script (run from the artifact folder)"; exit 1; }
 [ -f bin/llama-bench ] || { echo "bin/llama-bench missing: rebuild the $BACKEND test workflow artifact (llama-bench target added Dec 26, 2026)"; exit 1; }
-adb get-state >/dev/null 2>&1 || { echo "adb is not connected to the phone"; exit 1; }
-adb shell "ls -l '$MODEL'" >/dev/null 2>&1 || { echo "the phone cannot read $MODEL (use the /sdcard/Download/... path)"; exit 1; }
-
-adb shell "mkdir -p $D" || exit 1
-adb push lib "$D/" >/dev/null && adb push bin "$D/" >/dev/null || exit 1
-adb shell "chmod +x $D/bin/*"
+pp_check_adb || exit 1
+pp_check_readable "$MODEL" || exit 1
+pp_stage lib bin || exit 1
+# Turnip + flash attention device-loses at bench shape (Dec 26, 2026); warn, do not block.
+case "$BACKEND:${DRIVER:-}:$FA" in Vulkan0:turnip:on|Vulkan0:turnip:auto) echo "!! WARNING: FA=$FA on Turnip device-lost at bench shape Dec 26, 2026; FA=off completed";; esac
 
 pp_driver_init "$BACKEND" || exit 1
 case "$BACKEND" in CPU|cpu|none) DEVOPT="-dev none" ;; *) DEVOPT="-dev $BACKEND" ;; esac
@@ -74,7 +85,7 @@ ARGS="-m '$MODEL' -p $PP -n $TG -r $REP -ngl $NGL $DEVOPT -b $BATCH -ub $UBATCH 
 [ -n "${EXTRA:-}" ] && ARGS="$ARGS $EXTRA"
 
 echo "== bench: $NAME backend=$BACKEND pp=$PP tg=$TG rep=$REP batch=$BATCH ubatch=$UBATCH fa=$FA threads=$THREADS ngl=$NGL =="
-adb shell "cd $D && $PP_DRIVER_ENVS LD_LIBRARY_PATH=$D/lib timeout 3300 ./bin/llama-bench $ARGS; echo __EXIT__=\$?" 2>&1 | tee "$LOG"
+pp_exec "$PP_DRIVER_ENVS timeout 3300 ./bin/llama-bench $ARGS; echo __EXIT__=\$?" 2>&1 | tee "$LOG"
 REMOTE_EXIT="$(grep -o '__EXIT__=[0-9]*' "$LOG" | tail -1 | cut -d= -f2)"
 
 echo
@@ -82,7 +93,7 @@ echo "################ SUMMARY (paste this) ################"
 echo "model: $(basename "$MODEL") ($MODEL) backend=$BACKEND"
 echo "pp=$PP tg=$TG pl=$PL rep=$REP batch=$BATCH ubatch=$UBATCH fa=$FA threads=$THREADS ngl=$NGL${CTK:+ ctk=$CTK}${CTV:+ ctv=$CTV}"
 pp_driver_summary "$LOG"
-echo "exit: remote=${REMOTE_EXIT:-unknown}"
+echo "exit: mode=$(pp_mode_label) remote=${REMOTE_EXIT:-unknown}"
 # llama-bench markdown table rows: | model | size | params | backend | ngl | pp512 | 46.74 ± 0.10 |
 grep -E "^\|.*\| *(pp|tg)[0-9]+ *\|" "$LOG" | sed -E 's/^\| *//; s/ *\| */ | /g' || true
 grep -E "^\|.*\| *(pp|tg)[0-9]+ *\|" "$LOG" >/dev/null || {

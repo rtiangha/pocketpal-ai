@@ -13,11 +13,21 @@
 # binaries locally (Termux), so driver staging is local too: GPUOpenCL needs OPENCL_BUNDLE=
 # <dir|tarball|zip|apk> (vendor sphal libraries must be inside it; no adb pull here) and the
 # opencl artifact's lib/; Vulkan0 stock unless DRIVER=turnip TURNIP_DRIVER=<so|zip>. The
-# Hexagon backend itself does not start from a Termux shell (libcdsprpc) -- use
-# run-eval-hex-adb.sh for HTP0; GPUOpenCL/Vulkan0 local runs are unproven, treat as harness tests.
+# Local Termux execution proven for all backends Dec 26, 2026 (vendor dirs on
+# LD_LIBRARY_PATH load libcdsprpc.so); this script is local-only by design.
 # Needs python3 only for the comparison step (pkg install python); the two logs
 # (cpu.log, hex.log) are written either way and can be compared on a PC with compare-eval.py.
 set -u
+
+# --help/-h: print the header documentation above (usage, env vars, defaults, examples).
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,/^set -u/p' "$0" | sed -e 's/^# \{0,1\}//' -e '/^set -u/d'
+    echo "Common: local Termux mode is the default; ADB=1 selects adb staging/execution."
+    echo "Driver env: DRIVER/PRESET/TURNIP_DRIVER (Vulkan), OPENCL_BUNDLE (OpenCL),"
+    echo "GGML_HEXAGON_*/GGML_OPENCL_*/GGML_VK_*/RNLLAMA_VK_* pass through where relevant."
+    exit 0 ;;
+esac
 BACKEND="${BACKEND:-HTP0}"
 
 # Shared driver staging (OpenCL bundle / Turnip / presets): driver-env.sh next to this
@@ -32,7 +42,7 @@ command -v pp_driver_init >/dev/null || { echo "driver-env.sh not found next to 
 MODEL="${1:?usage: $0 model.gguf [prompt]}"
 PROMPT="${2:-Summarize The Art of War by Sun Tzu.}"
 cd "$(dirname "$0")" || exit 1
-export LD_LIBRARY_PATH="$PWD/lib"
+export LD_LIBRARY_PATH="$PWD/lib:/vendor/lib64:/system/vendor/lib64"
 COMMON=(-m "$MODEL" -p "$PROMPT" -c 512 -b 512 -ub 512 -fa off --seed 1 -t 4)
 
 echo "== CPU reference =="

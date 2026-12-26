@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pushes the test-backend-ops package to the phone with adb and runs it against the Hexagon device,
+# Runs test-backend-ops locally in Termux by default (ADB=1 pushes via adb) against the Hexagon device,
 # comparing every op with the CPU.
 #
 #   1. Download the workflow artifact "hexagon-v68-test-backend-ops" and unzip it.
@@ -17,6 +17,16 @@
 #
 # Results go to ./results.txt; a summary of the failures is printed at the end.
 set -u
+
+# --help/-h: print the header documentation above (usage, env vars, defaults, examples).
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,/^set -u/p' "$0" | sed -e 's/^# \{0,1\}//' -e '/^set -u/d'
+    echo "Common: local Termux mode is the default; ADB=1 selects adb staging/execution."
+    echo "Driver env: DRIVER/PRESET/TURNIP_DRIVER (Vulkan), OPENCL_BUNDLE (OpenCL),"
+    echo "GGML_HEXAGON_*/GGML_OPENCL_*/GGML_VK_*/RNLLAMA_VK_* pass through where relevant."
+    exit 0 ;;
+esac
 
 DIR=/data/local/tmp/hexv68
 BACKEND="${BACKEND:-HTP0}"
@@ -36,9 +46,8 @@ command -v pp_driver_init >/dev/null || { echo "driver-env.sh not found next to 
 cd "$(dirname "$0")" || exit 1
 [ -d lib ] && [ -d bin ] || { echo "lib/ and bin/ not found next to this script"; exit 1; }
 
-adb shell "rm -rf $DIR && mkdir -p $DIR" || exit 1
-adb push lib "$DIR/" >/dev/null && adb push bin "$DIR/" >/dev/null || exit 1
-adb shell "chmod +x $DIR/bin/test-backend-ops"
+pp_check_adb || exit 1
+D="$DIR"; pp_stage --fresh lib bin || exit 1; DIR="$D"
 
 pp_driver_init "$BACKEND" || exit 1
 ENVS="$PP_DRIVER_ENVS"
@@ -48,7 +57,7 @@ OPARG=""
 
 echo "Running on the phone: backend=$BACKEND ops=$OPS env=[$ENVS ]"
 # timeout: if the DSP process dies, the host can spin forever (same as the app's endless spinner).
-adb shell "cd $DIR && ulimit -c 0 && $ENVS LD_LIBRARY_PATH=$DIR/lib timeout 1800 ./bin/test-backend-ops test -b $BACKEND $OPARG" 2>&1 | tee results.txt
+pp_exec "ulimit -c 0 && $ENVS timeout 1800 ./bin/test-backend-ops test -b $BACKEND $OPARG" 2>&1 | tee results.txt
 
 echo
 echo "################ SUMMARY (paste this) ################"

@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Runs llama-eval-callback on the Hexagon NPU through adb and saves the log. Your CPU logs
-# (cpu.log, cpu-hello.log) from the direct run are already fine, so only this part is needed.
-#
-# Why adb: a program started directly from a Termux shell cannot load the vendor DSP library
-# (libcdsprpc.so), so the Hexagon backend never starts. Programs started with `adb shell` can
-# (this is also how test-backend-ops ran). In Termux, `adb` comes from `pkg install android-tools`
-# and must be connected to the phone (wireless debugging) as it was for run-on-device.sh.
+# Runs llama-eval-callback on the Hexagon NPU and saves the log. Local Termux mode is the
+# default (proven Dec 26, 2026: LD_LIBRARY_PATH with lib/ + vendor dirs loads libcdsprpc.so);
+# ADB=1 selects the old adb staging/execution.
 #
 #   ./run-eval-hex-adb.sh /sdcard/Download/gemma-3-1b-it-Q4_K_M.gguf                   -> hex.log
 #   ./run-eval-hex-adb.sh /sdcard/Download/gemma-3-1b-it-Q4_K_M.gguf "Hello" hex-hello.log
@@ -18,9 +14,21 @@
 # TURNIP_DRIVER=<so|zip> (PRESET=...). Use the matching artifact folder.
 set -u
 
+# --help/-h: print the header documentation above (usage, env vars, defaults, examples).
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,/^set -u/p' "$0" | sed -e 's/^# \{0,1\}//' -e '/^set -u/d'
+    echo "Common: local Termux mode is the default; ADB=1 selects adb staging/execution."
+    echo "Driver env: DRIVER/PRESET/TURNIP_DRIVER (Vulkan), OPENCL_BUNDLE (OpenCL),"
+    echo "GGML_HEXAGON_*/GGML_OPENCL_*/GGML_VK_*/RNLLAMA_VK_* pass through where relevant."
+    exit 0 ;;
+esac
+
 # Termux paths (~/storage/downloads/x, ~/storage/shared/x) are the same files as /sdcard/Download/x and
 # /sdcard/x on the phone; the program runs through adb shell and needs the phone's path.
 tophone() {
+    # Local mode runs in Termux: keep the path as typed. Only adb needs phone paths.
+    if [ "${ADB:-0}" != 1 ] && [ "${PP_LOCAL:-1}" = 1 ]; then echo "$1"; return; fi
     case "$1" in
         */storage/downloads/*) echo "/sdcard/Download/${1##*/storage/downloads/}" ;;
         */storage/shared/*)    echo "/sdcard/${1##*/storage/shared/}" ;;
@@ -45,18 +53,15 @@ command -v pp_driver_init >/dev/null || { echo "driver-env.sh not found next to 
 
 cd "$(dirname "$0")" || exit 1
 [ -d lib ] && [ -d bin ] || { echo "lib/ and bin/ not found next to this script"; exit 1; }
-adb get-state >/dev/null 2>&1 || { echo "adb is not connected to the phone"; exit 1; }
-
-adb shell "rm -rf $D && mkdir -p $D" || exit 1
-adb push lib "$D/" >/dev/null && adb push bin "$D/" >/dev/null || exit 1
-adb shell "chmod +x $D/bin/*"
-adb shell "ls -l $MODEL" >/dev/null 2>&1 || { echo "the phone cannot read $MODEL (use the /sdcard/Download/... path)"; exit 1; }
+pp_check_adb || exit 1
+pp_stage --fresh lib bin || exit 1
+pp_check_readable "$MODEL" || exit 1
 
 pp_driver_init "$BACKEND" || exit 1
 ENVS="$PP_DRIVER_ENVS"
 
 echo "$BACKEND run: model=$MODEL prompt='$PROMPT' env=[$ENVS ] -> $OUT"
-adb shell "cd $D && $ENVS LD_LIBRARY_PATH=$D/lib timeout 900 ./bin/llama-eval-callback -m '$MODEL' -p '$PROMPT' -c 512 -b 512 -ub 512 -fa off --seed 1 -t 4 -ngl 99 -dev $BACKEND" > "$OUT" 2>&1
+pp_exec "$ENVS timeout 900 ./bin/llama-eval-callback -m '$MODEL' -p '$PROMPT' -c 512 -b 512 -ub 512 -fa off --seed 1 -t 4 -ngl 99 -dev $BACKEND" > "$OUT" 2>&1
 n=$(grep -c 'common_debug_cb_eval' "$OUT")
 echo
 echo "################ SUMMARY (paste this) ################"

@@ -41,6 +41,24 @@
 # name is rejected, the script parses the device list from that error and retries once
 # with the listed non-CPU device, so other llama.cpp versions keep working.
 set -u
+
+# --help/-h: print the header documentation above (usage, env vars, defaults, examples).
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,/^set -u/p' "$0" | sed -e 's/^# \{0,1\}//' -e '/^set -u/d'
+    echo "Common: local Termux mode is the default; ADB=1 selects adb staging/execution."
+    echo "Driver env: DRIVER/PRESET/TURNIP_DRIVER (Vulkan), OPENCL_BUNDLE (OpenCL),"
+    echo "GGML_HEXAGON_*/GGML_OPENCL_*/GGML_VK_*/RNLLAMA_VK_* pass through where relevant."
+    exit 0 ;;
+esac
+# Local Termux mode is the default (Dec 26, 2026); ADB=1 for adb. Local bundled mode
+# needs OPENCL_BUNDLE (dir/tarball/zip/APK incl. libadreno_app_profiles.so): no
+# installed-APK extraction or vendor pull without adb.
+PP_CALLER_CWD="$PWD"
+for _pp_h in "$(dirname "$0")/driver-env.sh" "$(dirname "$0")/../testing-scripts/driver-env.sh" ./driver-env.sh ./scripts/driver-env.sh ./testing-scripts/driver-env.sh; do
+  [ -f "$_pp_h" ] && { . "$_pp_h"; break; }
+done
+command -v pp_local >/dev/null || { echo "driver-env.sh not found next to this script"; exit 1; }
 D=/data/local/tmp/ocltest
 BACKEND_EXPLICIT="${BACKEND:-}"
 BACKEND="${BACKEND:-GPUOpenCL}"
@@ -68,7 +86,7 @@ case "${OPENCL_BUNDLE:-}" in ""|/*) ;; *) OPENCL_BUNDLE="$PWD/$OPENCL_BUNDLE" ;;
 cd "$(dirname "$0")" || exit 1
 [ -d lib ] && [ -d bin ] || { echo "lib/ and bin/ not found next to this script"; exit 1; }
 [ -f lib/libOpenCL.so ] || { echo "lib/libOpenCL.so (vendored ICD loader) missing from artifact"; exit 1; }
-adb get-state >/dev/null 2>&1 || { echo "adb is not connected to the phone"; exit 1; }
+pp_check_adb || exit 1
 
 BUNDLE_DIR=""
 if [ "$DRIVER" = "bundled" ]; then
@@ -80,6 +98,9 @@ if [ "$DRIVER" = "bundled" ]; then
   STAGE="$(mktemp -d)"
   trap 'rm -rf "$STAGE"' EXIT
   SRC="${OPENCL_BUNDLE:-}"
+  if [ -z "$SRC" ] && pp_local; then
+    echo "local mode: set OPENCL_BUNDLE to a directory/tarball/zip/APK holding the 7 driver libraries + libadreno_app_profiles.so (ADB=1 extracts the installed app instead)"; exit 1
+  fi
   if [ -z "$SRC" ]; then
     APK_PATH="$(adb shell pm path "$APP_ID" 2>/dev/null | head -n1 | tr -d '\r' | sed 's/^package://')"
     [ -n "$APK_PATH" ] || {
@@ -118,6 +139,9 @@ if [ "$DRIVER" = "bundled" ]; then
       exit 1
     }
   done
+  if pp_local; then
+    [ -s "$STAGE/libadreno_app_profiles.so" ] || echo "WARNING: libadreno_app_profiles.so not in OPENCL_BUNDLE; vendor copy is not readable from Termux, driver may fail to enumerate"
+  else
   # Discover any other libadreno*.so the phone ships (future/unknown siblings), excluding
   # names already in the required bundle -- vendor copies must never replace bundled ones.
   DISCOVERED="$(adb shell 'ls /vendor/lib64/libadreno*.so /vendor/lib64/egl/libadreno*.so /system/vendor/lib64/libadreno*.so 2>/dev/null' 2>/dev/null | tr -d '\r' | sed 's#.*/##' | sort -u)"
@@ -143,24 +167,29 @@ if [ "$DRIVER" = "bundled" ]; then
     echo "WARNING: libadreno_app_profiles.so not found in bundle or vendor dirs; driver may fail to enumerate a platform from the shell" ;;
   esac
   [ -n "$MISSING_OPT" ] && echo "NOTE: candidate vendor libraries not present on this phone (fine unless requested):$MISSING_OPT"
+  fi
   BUNDLE_DIR="$STAGE"
 elif [ "$DRIVER" != "stock" ]; then
   echo "DRIVER=$DRIVER: expected 'bundled' or 'stock'"; exit 1
 fi
 
-adb shell "rm -rf $D && mkdir -p $D" || exit 1
-adb push lib "$D/" >/dev/null && adb push bin "$D/" >/dev/null || exit 1
-adb shell "chmod +x $D/bin/*"
+pp_stage --fresh lib bin || exit 1
 
 if [ "$DRIVER" = "bundled" ]; then
   # The bundle path must contain /opencl/arm64-v8a/: opencl_bundle.cpp's GOT-patch lookup
   # only recognises libraries loaded from such a path.
-  adb shell "mkdir -p $D/opencl/arm64-v8a $D/opencl/vendors" || exit 1
-  for f in "$BUNDLE_DIR"/*.so; do
-    adb push "$f" "$D/opencl/arm64-v8a/$(basename "$f")" >/dev/null || exit 1
-  done
-  adb shell "chmod 755 $D/opencl/arm64-v8a/*.so"
-  ENVS="OCL_ICD_FILENAMES=pocketpal-bundled-opencl OCL_ICD_VENDORS=$D/opencl/vendors POCKETPAL_OPENCL_DRIVER_DIR=$D/opencl/arm64-v8a LD_PRELOAD=$D/lib/libappmodules.so"
+  if pp_local; then
+    mkdir -p "$D/.pp-driver/opencl/arm64-v8a" "$D/.pp-driver/opencl/vendors" || exit 1
+    cp -f "$BUNDLE_DIR"/*.so "$D/.pp-driver/opencl/arm64-v8a/" || exit 1
+    ENVS="OCL_ICD_FILENAMES=pocketpal-bundled-opencl OCL_ICD_VENDORS=$D/.pp-driver/opencl/vendors POCKETPAL_OPENCL_DRIVER_DIR=$D/.pp-driver/opencl/arm64-v8a LD_PRELOAD=$D/lib/libappmodules.so"
+  else
+    adb shell "mkdir -p $D/opencl/arm64-v8a $D/opencl/vendors" || exit 1
+    for f in "$BUNDLE_DIR"/*.so; do
+      adb push "$f" "$D/opencl/arm64-v8a/$(basename "$f")" >/dev/null || exit 1
+    done
+    adb shell "chmod 755 $D/opencl/arm64-v8a/*.so"
+    ENVS="OCL_ICD_FILENAMES=pocketpal-bundled-opencl OCL_ICD_VENDORS=$D/opencl/vendors POCKETPAL_OPENCL_DRIVER_DIR=$D/opencl/arm64-v8a LD_PRELOAD=$D/lib/libappmodules.so"
+  fi
 else
   ENVS="OCL_ICD_FILENAMES=${OCL_ICD_FILENAMES:-/vendor/lib64/libOpenCL.so}"
 fi
@@ -171,9 +200,9 @@ OPARG=""
 
 run_ops() {
   echo "Running on the phone: backend=$BACKEND driver=$DRIVER ops=$OPS env=[$ENVS ]"
-  adb shell "cd $D && ulimit -c 0 && $ENVS LD_LIBRARY_PATH=$D/lib timeout 1800 ./bin/test-backend-ops test -b $BACKEND $OPARG" 2>&1 | tee results-opencl.txt
+  pp_exec "ulimit -c 0 && $ENVS timeout 1800 ./bin/test-backend-ops test -b $BACKEND $OPARG" 2>&1 | tee results-opencl.txt
 }
-adb logcat -c >/dev/null 2>&1 || true
+pp_local || adb logcat -c >/dev/null 2>&1 || true
 run_ops
 # Autodetect: if the backend name was rejected but the driver enumerated devices,
 # retry once with the first listed non-CPU device (e.g. GPUOpenCL vs OpenCL across

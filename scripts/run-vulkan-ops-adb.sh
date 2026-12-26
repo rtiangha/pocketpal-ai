@@ -41,6 +41,22 @@
 # this script sets authoritatively. BACKEND overrides the device name if Vulkan0 is not
 # accepted (check the log's device list).
 set -u
+
+# --help/-h: print the header documentation above (usage, env vars, defaults, examples).
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,/^set -u/p' "$0" | sed -e 's/^# \{0,1\}//' -e '/^set -u/d'
+    echo "Common: local Termux mode is the default; ADB=1 selects adb staging/execution."
+    echo "Driver env: DRIVER/PRESET/TURNIP_DRIVER (Vulkan), OPENCL_BUNDLE (OpenCL),"
+    echo "GGML_HEXAGON_*/GGML_OPENCL_*/GGML_VK_*/RNLLAMA_VK_* pass through where relevant."
+    exit 0 ;;
+esac
+# Local Termux mode is the default (Dec 26, 2026); ADB=1 for adb staging/execution.
+PP_CALLER_CWD="$PWD"
+for _pp_h in "$(dirname "$0")/driver-env.sh" "$(dirname "$0")/../testing-scripts/driver-env.sh" ./driver-env.sh ./scripts/driver-env.sh ./testing-scripts/driver-env.sh; do
+  [ -f "$_pp_h" ] && { . "$_pp_h"; break; }
+done
+command -v pp_local >/dev/null || { echo "driver-env.sh not found next to this script"; exit 1; }
 D=/data/local/tmp/vktest
 BACKEND="${BACKEND:-Vulkan0}"
 DRIVER="${DRIVER:-stock}"
@@ -61,10 +77,8 @@ if [ "$DRIVER" = turnip ]; then
   [ -n "${TURNIP_DRIVER:-}" ] || { echo "DRIVER=turnip needs TURNIP_DRIVER=/path/to/driver.so (or driver-package.zip)"; exit 1; }
   [ -f "$TURNIP_DRIVER" ] || { echo "TURNIP_DRIVER=$TURNIP_DRIVER not found"; exit 1; }
 fi
-adb get-state >/dev/null 2>&1 || { echo "adb is not connected to the phone"; exit 1; }
-adb shell "rm -rf $D && mkdir -p $D" || exit 1
-adb push lib "$D/" >/dev/null && adb push bin "$D/" >/dev/null || exit 1
-adb shell "chmod +x $D/bin/*"
+pp_check_adb || exit 1
+pp_stage --fresh lib bin || exit 1
 
 DRIVER_LABEL="stock"
 DRIVER_ENVS=""
@@ -89,11 +103,16 @@ if [ "$DRIVER" = turnip ]; then
       [ -n "$DRV_NAME" ] || DRV_NAME="$(basename "$TURNIP_DRIVER")"
       ;;
   esac
-  adb shell "mkdir -p $D/driver $D/tmp" || exit 1
-  adb push "$DRV_SO" "$D/driver/$DRV_NAME" >/dev/null || exit 1
-  adb shell "chmod 755 $D/driver/$DRV_NAME"
+  if pp_local; then
+    mkdir -p "$D/.pp-driver/driver" "$D/.pp-driver/tmp" && cp -f "$DRV_SO" "$D/.pp-driver/driver/$DRV_NAME" || exit 1
+    DRIVER_ENVS="RNLLAMA_VK_DRIVER_DIR=$D/.pp-driver/driver RNLLAMA_VK_DRIVER_NAME=$DRV_NAME RNLLAMA_VK_HOOK_DIR=$D/lib RNLLAMA_VK_TMP_DIR=$D/.pp-driver/tmp"
+  else
+    adb shell "mkdir -p $D/driver $D/tmp" || exit 1
+    adb push "$DRV_SO" "$D/driver/$DRV_NAME" >/dev/null || exit 1
+    adb shell "chmod 755 $D/driver/$DRV_NAME"
+    DRIVER_ENVS="RNLLAMA_VK_DRIVER_DIR=$D/driver RNLLAMA_VK_DRIVER_NAME=$DRV_NAME RNLLAMA_VK_HOOK_DIR=$D/lib RNLLAMA_VK_TMP_DIR=$D/tmp"
+  fi
   DRIVER_LABEL="turnip:$DRV_NAME"
-  DRIVER_ENVS="RNLLAMA_VK_DRIVER_DIR=$D/driver RNLLAMA_VK_DRIVER_NAME=$DRV_NAME RNLLAMA_VK_HOOK_DIR=$D/lib RNLLAMA_VK_TMP_DIR=$D/tmp"
 fi
 
 # Presets mirror ENV_PRESETS in src/screens/SettingsScreen/TurnipDriverRow.tsx. Keep in sync:
@@ -128,13 +147,14 @@ echo "Running on the phone: backend=$BACKEND ops=$OPS preset=${PRESET:-default} 
 if [ "$DRIVER" = stock ]; then
   echo "(stock driver; DRIVER=turnip TURNIP_DRIVER=... loads a custom driver via libadrenotools)"
 fi
-adb logcat -c >/dev/null 2>&1 || true
-adb shell "cd $D && ulimit -c 0 && echo __STAGE__=preflight && LD_LIBRARY_PATH=$D/lib ./bin/test-backend-ops --help >/dev/null 2>&1; echo __PREFLIGHT_EXIT__=\$?; echo __STAGE__=run && $ENVS LD_LIBRARY_PATH=$D/lib timeout 1800 ./bin/test-backend-ops test -b $BACKEND $OPARG; echo __EXIT__=\$?" 2>&1 | tee results-vulkan.txt
+pp_local || adb logcat -c >/dev/null 2>&1 || true
+pp_exec "ulimit -c 0 && echo __STAGE__=preflight && ./bin/test-backend-ops --help >/dev/null 2>&1; echo __PREFLIGHT_EXIT__=\$?; echo __STAGE__=run && $ENVS timeout 1800 ./bin/test-backend-ops test -b $BACKEND $OPARG; echo __EXIT__=\$?" 2>&1 | tee results-vulkan.txt
 ADB_STATUS=${PIPESTATUS[0]}
 cp results-vulkan.txt "results-vulkan-$DRIVER-${PRESET:-default}.txt" 2>/dev/null || true
 # Self-test report: logcat (RNLlamaVk) + $D/driver/selftest.txt, never stdout. Capture both.
 rm -f selftest.txt results-vulkan-selftest.txt
-adb pull "$D/driver/selftest.txt" selftest.txt >/dev/null 2>&1 || true
+if pp_local; then cp -f "$D/.pp-driver/driver/selftest.txt" selftest.txt 2>/dev/null || true
+else adb pull "$D/driver/selftest.txt" selftest.txt >/dev/null 2>&1 || true; fi
 adb logcat -d 2>/dev/null | grep -a 'RNLlamaVk.*selftest:' > results-vulkan-selftest-logcat.txt || true
 if [ -s selftest.txt ]; then cp selftest.txt results-vulkan-selftest.txt;
 elif [ -s results-vulkan-selftest-logcat.txt ]; then cp results-vulkan-selftest-logcat.txt results-vulkan-selftest.txt; fi
@@ -155,7 +175,7 @@ if [ "$DRIVER" = turnip ]; then
     grep -iE 'custom driver|adrenotools|system driver|Found [0-9]+ Vulkan|Adreno \(TM\)' results-vulkan.txt | head -5
   fi
 fi
-echo "exit: adb=$ADB_STATUS remote=${REMOTE_EXIT:-unknown}"
+echo "exit: mode=$(pp_mode_label) adb=$ADB_STATUS remote=${REMOTE_EXIT:-unknown}"
 if grep -qiE 'Device description:|Found [0-9]+ Vulkan devices' results-vulkan.txt; then
   grep -iE 'ggml_vulkan:.*Adreno|Device description:' results-vulkan.txt | head -3 | sed 's/^/driver check: /'
 else

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs a vision-language model on one image three ways, through adb, with greedy decoding so the
+# Runs a vision-language model on one image three ways, locally by default (ADB=1 for adb), with greedy decoding so the
 # runs are comparable:
 #   1. cpu         everything on the CPU (the reference)
 #   2. hex-llm     language model on the Hexagon NPU, image encoder (mmproj) on the CPU
@@ -9,7 +9,7 @@
 #   ./run-vision-adb.sh /sdcard/Download/model.gguf /sdcard/Download/mmproj.gguf /sdcard/Download/photo.jpg
 #   ./run-vision-adb.sh <model> <mmproj> <image> "Read all the text in this image."
 #
-# Paths are as the phone sees them. Run from the folder holding lib/ and bin/ (the artifact). Needs adb.
+# Paths are as the phone sees them. Run from the folder holding lib/ and bin/ (the artifact). Local by default; ADB=1 uses adb.
 # Options (environment variables):
 #   RUNS="cpu hex-llm hex-all"   which runs to do, in order (dev-llm/dev-all = same shapes on
 #                                BACKEND). Run them ONE AT A TIME if a stage might
@@ -27,9 +27,21 @@
 # summary at the end to paste. Any GGML_HEXAGON_* variables you export are passed to the Hexagon runs.
 set -u
 
+# --help/-h: print the header documentation above (usage, env vars, defaults, examples).
+case "${1:-}" in
+  -h|--help)
+    sed -n '2,/^set -u/p' "$0" | sed -e 's/^# \{0,1\}//' -e '/^set -u/d'
+    echo "Common: local Termux mode is the default; ADB=1 selects adb staging/execution."
+    echo "Driver env: DRIVER/PRESET/TURNIP_DRIVER (Vulkan), OPENCL_BUNDLE (OpenCL),"
+    echo "GGML_HEXAGON_*/GGML_OPENCL_*/GGML_VK_*/RNLLAMA_VK_* pass through where relevant."
+    exit 0 ;;
+esac
+
 # Termux paths (~/storage/downloads/x, ~/storage/shared/x) are the same files as /sdcard/Download/x and
 # /sdcard/x on the phone; the program runs through adb shell and needs the phone's path.
 tophone() {
+    # Local mode runs in Termux: keep the path as typed. Only adb needs phone paths.
+    if [ "${ADB:-0}" != 1 ] && [ "${PP_LOCAL:-1}" = 1 ]; then echo "$1"; return; fi
     case "$1" in
         */storage/downloads/*) echo "/sdcard/Download/${1##*/storage/downloads/}" ;;
         */storage/shared/*)    echo "/sdcard/${1##*/storage/shared/}" ;;
@@ -55,12 +67,9 @@ command -v pp_driver_init >/dev/null || { echo "driver-env.sh not found next to 
 
 cd "$(dirname "$0")" || exit 1
 [ -d lib ] && [ -d bin ] && [ -x bin/llama-mtmd-cli -o -f bin/llama-mtmd-cli ] || { echo "lib/ and bin/llama-mtmd-cli not found next to this script (rebuild the artifact with the updated workflow)"; exit 1; }
-adb get-state >/dev/null 2>&1 || { echo "adb is not connected to the phone"; exit 1; }
-for f in "$MODEL" "$MMPROJ" "$IMAGE"; do adb shell "ls -l '$f'" >/dev/null 2>&1 || { echo "the phone cannot read $f (use /sdcard/Download/... paths)"; exit 1; }; done
-
-adb shell "rm -rf $D/bin $D/lib && mkdir -p $D" || exit 1
-adb push lib "$D/" >/dev/null && adb push bin "$D/" >/dev/null || exit 1
-adb shell "chmod +x $D/bin/*"
+pp_check_adb || exit 1
+for f in "$MODEL" "$MMPROJ" "$IMAGE"; do pp_check_readable "$f" || exit 1; done
+pp_stage --fresh lib bin || exit 1
 
 pp_driver_init "$BACKEND" || exit 1
 ENVS="$PP_DRIVER_ENVS"
@@ -70,9 +79,9 @@ COMMON="-m '$MODEL' --mmproj '$MMPROJ' --image '$IMAGE' -p '$PROMPT' -c $CTX -n 
 
 runone() {  # $1=name  $2=device options  $3=env
     echo "== $1 =="
-    adb shell "cd $D && $3 LD_LIBRARY_PATH=$D/lib timeout 1500 ./bin/llama-mtmd-cli $COMMON $2 > out-$1.txt 2> err-$1.txt; echo exit=\$?" | tr -d '\r'
-    adb shell "cat $D/out-$1.txt" > "vision-$1.txt" 2>/dev/null
-    adb shell "cat $D/err-$1.txt" > "vision-$1.err" 2>/dev/null
+    pp_exec "$3 timeout 1500 ./bin/llama-mtmd-cli $COMMON $2 > out-$1.txt 2> err-$1.txt; echo exit=\$?" | tr -d '\r'
+    pp_fetch "out-$1.txt" "vision-$1.txt"
+    pp_fetch "err-$1.txt" "vision-$1.err"
 }
 for r in $RUNS; do
     case "$r" in

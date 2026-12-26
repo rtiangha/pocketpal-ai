@@ -20,14 +20,15 @@
 #   HTP0       Hexagon: no staging; GGML_HEXAGON_* variables are passed through.
 #   CPU/none   No staging.
 #
-# Usage in a script (adb mode, the default):
+# Usage in a script (LOCAL Termux mode is the DEFAULT since Dec 26, 2026;
+# ADB=1 selects the old adb staging/execution):
 #   D=/data/local/tmp/hexv68            # phone dir; lib/ and bin/ already pushed there
 #   . "$(dirname "$0")/driver-env.sh"    # or wherever the helper sits (see pp_source_helper)
 #   pp_driver_init "$BACKEND" || exit 1  # stages + pushes driver, sets the variables below
 #   adb shell "cd $D && $PP_DRIVER_ENVS LD_LIBRARY_PATH=$D/lib ./bin/<prog> ... -dev $BACKEND"
 #   pp_driver_summary "<logfile>"        # in the SUMMARY block
 #
-# Local mode (program runs in this shell, e.g. Termux; set PP_LOCAL=1 before init):
+# Local mode (default; program runs in this shell, e.g. Termux):
 # staging happens in ./.pp-driver/ next to the script instead of through adb, and
 # PP_DRIVER_ENVS is a string of VAR=value pairs to prefix the command with (or export).
 # Vendor-library pulls are impossible locally; supply them inside OPENCL_BUNDLE.
@@ -39,6 +40,59 @@
 # next to the artifact's lib/ and bin/. Scripts call:  pp_find_helper "$0" || exit 1
 # (Defined here too so a copy in either folder works; scripts inline a tiny finder instead,
 # since they cannot call a function from a file they have not sourced yet.)
+
+
+
+# --help/-h when run directly (this file is normally sourced; sourcing never intercepts args).
+if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then
+  case "${1:-}" in
+    -h|--help) sed -n '2,40p' "$0" | sed -e 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "driver-env.sh is sourced by the run scripts, not run directly. Try: $0 --help"; exit 1 ;;
+  esac
+fi
+
+# --- Execution mode: local by default, ADB=1 opt-in -------------------------------------
+# Proven Dec 26, 2026 on the S21: all four backends run directly in Termux once
+# LD_LIBRARY_PATH includes lib/ plus the vendor dirs (Hexagon needs libcdsprpc.so).
+if [ "${ADB:-0}" = 1 ]; then PP_LOCAL=0; elif [ -z "${PP_LOCAL:-}" ]; then PP_LOCAL=1; fi
+export PP_LOCAL
+pp_local() { [ "${PP_LOCAL:-1}" = 1 ]; }
+pp_mode_label() { if pp_local; then echo local; else echo adb; fi; }
+# Check adb only in adb mode; check a file is readable in whichever domain will run it.
+pp_check_adb() { pp_local || adb get-state >/dev/null 2>&1 || { echo "adb is not connected to the phone (or drop ADB=1 to run locally)"; return 1; }; }
+pp_check_readable() { # $1 = path
+    if pp_local; then [ -r "$1" ] || { echo "cannot read $1 locally"; return 1; }
+    else adb shell "ls -l '$1'" >/dev/null 2>&1 || { echo "the phone cannot read $1 (use the /sdcard/Download/... path)"; return 1; }; fi
+}
+# Stage artifact dirs (lib bin [data]) and set D: local D=$PWD, adb D stays /data/local/tmp/...
+# Usage: pp_stage [--fresh] lib bin [data]
+pp_stage() {
+    local fresh=0; [ "${1:-}" = --fresh ] && { fresh=1; shift; }
+    if pp_local; then
+        D="$PWD"; DIR="$PWD"
+        chmod +x bin/* 2>/dev/null || true
+        return 0
+    fi
+    D="${D:-${DIR:-/data/local/tmp/hexv68}}"; DIR="$D"
+    if [ "$fresh" = 1 ]; then adb shell "rm -rf $D && mkdir -p $D" || return 1
+    else adb shell "mkdir -p $D" || return 1; fi
+    local d; for d in "$@"; do adb push "$d" "$D/" >/dev/null || return 1; done
+    adb shell "chmod +x $D/bin/*"
+}
+# Run a command string in the artifact dir with the right library path.
+# Caller includes env prefix (e.g. "$ENVS timeout 600 ./bin/prog ...").
+pp_exec() {
+    if pp_local; then
+        ( export LD_LIBRARY_PATH="$PWD/lib:/vendor/lib64:/system/vendor/lib64"; eval "$1" )
+    else
+        adb shell "cd $D && export LD_LIBRARY_PATH=$D/lib && $1"
+    fi
+}
+# Fetch a file produced by the run ($1 = name under D) to ./$2 (default same name).
+pp_fetch() {
+    if pp_local; then cp -f "$1" "${2:-$1}" 2>/dev/null || true
+    else adb shell "cat $D/$1" > "${2:-$1}" 2>/dev/null || true; fi
+}
 
 pp__fail() { echo "driver-env: $*" >&2; return 1; }
 
@@ -172,6 +226,8 @@ pp__opencl_init() {
         local LOCAL_D="$PWD/.pp-driver"
         mkdir -p "$LOCAL_D/opencl/arm64-v8a" "$LOCAL_D/opencl/vendors" || return 1
         cp -f "$STAGE"/*.so "$LOCAL_D/opencl/arm64-v8a/" || return 1
+        [ -s "$LOCAL_D/opencl/arm64-v8a/libadreno_app_profiles.so" ] || \
+            echo "WARNING: libadreno_app_profiles.so not in OPENCL_BUNDLE; vendor copy is not readable from Termux, driver may fail to enumerate (include it in the bundle/APK)"
         PP_DRIVER_ENVS="OCL_ICD_FILENAMES=pocketpal-bundled-opencl OCL_ICD_VENDORS=$LOCAL_D/opencl/vendors POCKETPAL_OPENCL_DRIVER_DIR=$LOCAL_D/opencl/arm64-v8a LD_PRELOAD=$PWD/lib/libappmodules.so $PP_DRIVER_ENVS"
     else
         adb shell "mkdir -p $D/opencl/arm64-v8a $D/opencl/vendors" || return 1
