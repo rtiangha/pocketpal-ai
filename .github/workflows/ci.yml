@@ -183,8 +183,8 @@ jobs:
       ORG_GRADLE_PROJECT_rnllamaBuildFromSource: 'true'
       # Git tags of the header-only dependencies the Vulkan variant (custom Turnip driver
       # support) fetches at CMake configure time. Forwarded to CMake by the llama.rn patch.
-      ORG_GRADLE_PROJECT_rnllamaVulkanHeadersTag: 'vulkan-sdk-1.4.363.0'
-      ORG_GRADLE_PROJECT_rnllamaSpirvHeadersTag: 'vulkan-sdk-1.4.363.0'
+      ORG_GRADLE_PROJECT_rnllamaVulkanHeadersTag: 'vulkan-sdk-1.4.370.0'
+      ORG_GRADLE_PROJECT_rnllamaSpirvHeadersTag: 'vulkan-sdk-1.4.370.0'
     steps:
       - name: Check out code
         uses: actions/checkout@v7
