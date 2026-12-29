@@ -248,12 +248,45 @@ function ungatedIntegerDotLoads(
     return sites.some(site => {
       const openers = openersAt(code, site);
       const gatedBlock = openers.some(o => {
-        const m = o.head.match(/^(?:else\s+)?if\s*\(([\s\S]*)\)$/);
+        const m = o.head.match(
+          /(?:^|\s)(?:else\s+)?if\s*\(([\s\S]*?)\)(?:\s|$)/,
+        );
         return !!m && isGateCondition(m[1]);
       });
       const fn = openers.find(o => FUNCTION_HEAD.test(o.head));
-      return !gatedBlock && !(fn && returnsUnlessIntegerDot(code, fn));
+      return (
+        !gatedBlock &&
+        !(fn && returnsUnlessIntegerDot(code, fn)) &&
+        !buildsNonFatally(code, site)
+      );
     });
+  });
+}
+
+/**
+ * A load whose program build is non-fatal cannot exit(1) on a device
+ * without integer dot (0.13.1 coopk/gmem loaders), so it needs no gate.
+ * Direct `, false)` build argument, or a same-file helper that builds
+ * with fatal=false.
+ */
+function buildsNonFatally(code: string, site: number): boolean {
+  const body = code.slice(site, site + 3000);
+  if (/build[\s\S]{0,2000}?,\s*false\s*[,)]/.test(body)) {
+    return true;
+  }
+  const calls = [...body.matchAll(/\b(\w+)\s*\(/g)].map(m => m[1]);
+  return calls.some(name => {
+    const def = new RegExp(
+      `\\b${name}\\s*\\([^)]*\\)\\s*(?:const\\s*)?\\{`,
+    ).exec(code);
+    if (!def) {
+      return false;
+    }
+    const helperBody = bodyOf(code, def.index + def[0].length);
+    return (
+      /fatal[^=]*=\s*false/.test(helperBody) ||
+      /build[\s\S]{0,2000}?,\s*false\s*[,)]/.test(helperBody)
+    );
   });
 }
 
@@ -271,9 +304,19 @@ const installedPrograms = fs
     ),
   )
   .sort();
-const installedCpp = fs.readFileSync(
-  path.join(OPENCL_DIR, 'ggml-opencl.cpp'),
-  'utf-8',
+// 0.13.1 split ggml-opencl into cl-common/ops/*.cpp; load sites live there.
+const installedCppFiles = [
+  ...fs
+    .readdirSync(OPENCL_DIR)
+    .filter(name => name.endsWith('.cpp'))
+    .map(name => path.join(OPENCL_DIR, name)),
+  ...fs
+    .readdirSync(path.join(OPENCL_DIR, 'ops'))
+    .filter(name => name.endsWith('.cpp'))
+    .map(name => path.join(OPENCL_DIR, 'ops', name)),
+].sort();
+const installedCppSources = installedCppFiles.map(file =>
+  fs.readFileSync(file, 'utf-8'),
 );
 
 describe('the parse itself', () => {
@@ -283,13 +326,21 @@ describe('the parse itself', () => {
 
   it('finds a load site for every integer-dot program', () => {
     expect(
-      installedPrograms.filter(p => loadSiteCount(installedCpp, p) === 0),
+      installedPrograms.filter(
+        p =>
+          installedCppSources.reduce(
+            (n, src) => n + loadSiteCount(src, p),
+            0,
+          ) === 0,
+      ),
     ).toEqual([]);
   });
 
-  it('balances the braces of ggml-opencl.cpp', () => {
-    const code = stripComments(installedCpp);
-    expect(openersAt(code, code.length)).toEqual([]);
+  it('balances the braces of every ggml-opencl source', () => {
+    for (const src of installedCppSources) {
+      const code = stripComments(src);
+      expect(openersAt(code, code.length)).toEqual([]);
+    }
   });
 
   it('treats an #ifdef-guarded builtin call as guarded', () => {
@@ -300,7 +351,13 @@ describe('the parse itself', () => {
 
 describe('installed llama.rn ggml-opencl', () => {
   it('loads every integer-dot program only when the device has integer dot', () => {
-    expect(ungatedIntegerDotLoads(installedCpp, installedPrograms)).toEqual([]);
+    expect([
+      ...new Set(
+        installedCppSources.flatMap(src =>
+          ungatedIntegerDotLoads(src, installedPrograms),
+        ),
+      ),
+    ]).toEqual([]);
   });
 });
 

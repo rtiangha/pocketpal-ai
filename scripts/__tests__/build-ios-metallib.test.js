@@ -39,6 +39,8 @@ const tensorKernels = [
     .readFileSync(path.join(GGML_METAL, 'CMakeLists.txt'), 'utf-8')
     .matchAll(/Compiling kernels\/(\w+)\.metal \(tensor API\)/g),
 ].map(match => match[1]);
+// Script also builds conv (reads GGML_METAL_HAS_TENSOR; upstream CMake omits it), in this order.
+const scriptTensorKernels = ['conv', 'fa_tensor', 'mul_mm_tensor'];
 
 const XCRUN = `#!/bin/bash
 line=$(printf '%s\\x1f' "$@")
@@ -158,7 +160,7 @@ describe('the parse itself', () => {
   });
 
   it("finds upstream's tensor API kernels, which the script builds", () => {
-    expect(tensorKernels).toEqual(['mul_mm', 'fa_tensor']);
+    expect(tensorKernels).toEqual(['mul_mm_tensor', 'fa_tensor']);
   });
 });
 
@@ -196,7 +198,7 @@ describe.each([
             `${kernel}.air`,
           ),
         ),
-        ...tensorKernels.map(kernel =>
+        ...scriptTensorKernels.map(kernel =>
           compile(
             'ios26.0',
             ['-DGGML_METAL_HAS_TENSOR', '-DGGML_METAL_HAS_BF16'],
@@ -230,7 +232,7 @@ describe.each([
         '-sdk',
         platform,
         'metallib',
-        ...tensorKernels.map(kernel =>
+        ...scriptTensorKernels.map(kernel =>
           path.join(derived, 'rnllama-metal', 'tensor', `${kernel}.air`),
         ),
         '-o',
@@ -274,7 +276,7 @@ describe("a DerivedSources path as long as an archive build's", () => {
     expect(path.join(airDir, 'fa_aux.air').length).toBeGreaterThan(300);
     const {status, calls} = run({env: {DERIVED_FILE_DIR: longDerived}});
     expect(calls.flat().filter(arg => arg.includes('{}'))).toEqual([]);
-    const tensorAirs = tensorKernels.map(kernel =>
+    const tensorAirs = scriptTensorKernels.map(kernel =>
       path.join(airDir, 'tensor', `${kernel}.air`),
     );
     expect(
@@ -339,7 +341,7 @@ describe('failures', () => {
 
   it.each([
     ['mul_mm.air', 'mul_mm.metal produced no '],
-    ['tensor/mul_mm.air', 'mul_mm.metal produced no '],
+    ['tensor/mul_mm_tensor.air', 'mul_mm_tensor.metal produced no '],
   ])(
     'fails naming the kernel when a compile exits 0 without %s',
     (air, message) => {
@@ -365,7 +367,7 @@ describe('failures', () => {
     expect(fs.readdirSync(app)).toEqual([]);
   });
 
-  it.each(['mul_mm.air', 'tensor/mul_mm.air'])(
+  it.each(['mul_mm.air', 'tensor/mul_mm_tensor.air'])(
     'does not count a %s left over from an earlier build',
     air => {
       const stale = path.join(derived, 'rnllama-metal', air);
