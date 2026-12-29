@@ -222,7 +222,7 @@ new file mode 100644
 index 0000000..6315268
 --- /dev/null
 +++ b/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,186 @@
 +# Vulkan (+ libadrenotools / Turnip) support for the rnllama Android variants whose
 +# name ends in `_vulkan`.  Included from android/src/main/rnllama/CMakeLists.txt.
 +#
@@ -370,6 +370,11 @@ index 0000000..6315268
 +    # target toolchain, mirroring upstream ggml-vulkan/cmake/shaderc.cmake.
 +    if (NOT TARGET ggml-vulkan::shaderc)
 +        find_package(Threads REQUIRED)
++        # shaderc.cmake installs the Shaderc archive to ${CMAKE_INSTALL_LIBDIR};
++        # upstream gets it from ggml/CMakeLists.txt's include(GNUInstallDirs),
++        # which this build never runs, so include it here or configure fails
++        # with "install FILES given no DESTINATION".
++        include(GNUInstallDirs)
 +        include(${vk_dir}/cmake/shaderc.cmake)
 +        ggml_vk_add_shaderc()
 +    endif ()
