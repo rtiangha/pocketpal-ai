@@ -19,10 +19,10 @@ on:
       llama_cpp_ref:
         description: >-
           Upstream llama.cpp tag or commit whose tests and ggml core are used. Must match the ggml
-          that llama.rn 0.13.0-rc.12 vendors (b12445 does; its ggml-vulkan gets the app's edit
+          that llama.rn 0.13.1 vendors (b13679 does; its ggml-vulkan gets the app's edit
           patch applied below, exactly as scripts/fetch-ggml-vulkan.sh does for the app).
         required: false
-        default: b12445
+        default: b13679
       vulkan_headers_tag:
         description: >-
           Khronos Vulkan-Headers and SPIRV-Headers git tag. Keep in sync with

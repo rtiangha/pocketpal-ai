@@ -67,7 +67,7 @@ cp -R "$SRC"/. "$DEST"/
 if ! patch -p1 --no-backup-if-mismatch -d "$DEST" < "$EDIT_PATCH"; then
   rm -rf "$DEST"
   echo "fetch-ggml-vulkan: scripts/llama-rn-ggml-vulkan.patch does not apply to llama.cpp $COMMIT." >&2
-  echo "It was written for the commit llama.rn 0.13.0-rc.12 vendors; regenerate it after a llama.rn upgrade." >&2
+  echo "It was written for the commit llama.rn 0.13.1 vendors; regenerate it after a llama.rn upgrade." >&2
   exit 1
 fi
 

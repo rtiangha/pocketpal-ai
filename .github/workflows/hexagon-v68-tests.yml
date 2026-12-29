@@ -10,9 +10,9 @@ on:
       llama_cpp_ref:
         description: >-
           Upstream llama.cpp tag or commit whose tests and ggml core are used. Must match the ggml
-          that llama.rn 0.13.0-rc.12 vendors (b12445 does; its Hexagon backend is replaced below).
+          that llama.rn 0.13.1 vendors (b13679 does; its Hexagon backend is replaced below).
         required: false
-        default: b12445
+        default: b13679
       htp_debug:
         description: Build the v68 DSP skel with debug logging (adsprpc logcat tag)
         type: boolean

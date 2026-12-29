@@ -137,7 +137,7 @@ export function isCacheTypeVSafe(
           'OpenCL does not support flash attention (required for quantized V cache)',
       };
     }
-    // Hexagon flash attention (llama.cpp b12445, ggml-hexagon) accepts
+    // Hexagon flash attention (llama.cpp b13679, ggml-hexagon) accepts
     // F16 or Q8_0 K/V; other quantized types are rejected by the FA
     // solver and would fall back to CPU.
     if (backend === 'hexagon') {

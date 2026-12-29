@@ -266,7 +266,7 @@ export async function getDeviceOptions(): Promise<DeviceOption[]> {
   // Hexagon: only when the loaded library reports an HTP device.
   if (hexagonDevice) {
     // Hexagon flash attention is supported by the ggml-hexagon backend
-    // (llama.cpp b12445: htp-kparams.cpp accepts F16/Q8_0 K/V and
+    // (llama.cpp b13679: htp-kparams.cpp accepts F16/Q8_0 K/V and
     // opt_fa_select defaults to HMX -> HVX -> CPU). Default stays 'off'
     // (opt-in); the FA solver may still decline individual attention
     // ops to CPU.

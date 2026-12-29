@@ -22,10 +22,10 @@ on:
       llama_cpp_ref:
         description: >-
           Upstream llama.cpp tag or commit whose tests and ggml core are used. Must match the ggml
-          that llama.rn 0.13.0-rc.12 vendors (b12445 does; its ggml-opencl is replaced below with
+          that llama.rn 0.13.1 vendors (b13679 does; its ggml-opencl is replaced below with
           the app's patched copy).
         required: false
-        default: b12445
+        default: b13679
 
 jobs:
   build-test-backend-ops:

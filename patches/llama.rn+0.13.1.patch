@@ -424,7 +424,7 @@ index 0000000..6315268
 +    message(STATUS "rnllama Vulkan backend enabled for ${target_name}")
 +endfunction()
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
-index da47b6c..a937b32 100644
+index 060305f..22bdfab 100644
 --- a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 +++ b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 @@ -18,12 +18,14 @@ public class RNLlama {
@@ -493,7 +493,7 @@ index da47b6c..a937b32 100644
      try {
        String htpLibPath = htpDir.getAbsolutePath();
        android.system.Os.setenv("ADSP_LIBRARY_PATH", htpLibPath, true);
-@@ -171,6 +199,222 @@ public class RNLlama {
+@@ -172,6 +200,222 @@ public class RNLlama {
      }
    }
  
@@ -716,7 +716,7 @@ index da47b6c..a937b32 100644
    public static synchronized boolean loadNative(ReactApplicationContext context) {
      if (libsLoaded) return true;
  
-@@ -193,18 +437,68 @@ public class RNLlama {
+@@ -194,18 +438,68 @@ public class RNLlama {
  
      boolean hasAdreno = hasAdrenoGpuHint();
      boolean hasHexagon = isHexagonSupported();
@@ -786,7 +786,7 @@ index da47b6c..a937b32 100644
          if (!jniLoaded && hasDotProd && hasI8mm) {
            if (tryLoadLibrary("rnllama_jni_v8_2_dotprod_i8mm")) {
              jniLoaded = true;
-@@ -258,6 +552,9 @@ public class RNLlama {
+@@ -259,6 +553,9 @@ public class RNLlama {
        }
  
        System.loadLibrary("rnllama");
@@ -796,7 +796,7 @@ index da47b6c..a937b32 100644
        nativeSetLoadedLibrary(loadedLib);
        libsLoaded = true;
        return true;
-@@ -305,7 +602,8 @@ public class RNLlama {
+@@ -306,7 +603,8 @@ public class RNLlama {
      try {
        System.loadLibrary(libraryName);
        return true;
@@ -807,7 +807,7 @@ index da47b6c..a937b32 100644
      }
    }
 diff --git a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
-index 2b1b324..deaec16 100644
+index 88b4032..7541d36 100644
 --- a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
 +++ b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
 @@ -24,6 +24,40 @@ else()
@@ -897,9 +897,9 @@ index 2b1b324..deaec16 100644
 +            endif()
 +
              # Add host-side hexagon sources
-             target_sources(${variant_objects} PRIVATE
-                 ${RNLLAMA_GGML_HEXAGON_DIR}/ggml-hexagon.cpp
-@@ -269,17 +321,11 @@ function(build_rnllama_library target_name arch cpu_flags)
+             target_sources(${variant_objects} PRIVATE ${RNLLAMA_GGML_HEXAGON_SOURCES})
+ 
+@@ -262,17 +314,11 @@ function(build_rnllama_library target_name arch cpu_flags)
              list(APPEND GGML_OPENCL_KERNEL_HEADERS ${output_file})
          endforeach()
  
@@ -922,7 +922,7 @@ index 2b1b324..deaec16 100644
  
          target_include_directories(${variant_objects} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
          target_sources(${variant_objects} PRIVATE
-@@ -292,10 +338,15 @@ function(build_rnllama_library target_name arch cpu_flags)
+@@ -284,10 +330,15 @@ function(build_rnllama_library target_name arch cpu_flags)
              -DGGML_OPENCL_USE_ADRENO_KERNELS
              -DGGML_OPENCL_EMBED_KERNELS
              -DGGML_OPENCL_SOA_Q
@@ -939,7 +939,7 @@ index 2b1b324..deaec16 100644
      target_link_options(${target_name} PRIVATE -Wl,--gc-sections)
      # ggml/llama symbols keep upstream names. Bind this library's own references
      # at link time so a second ggml copy in the process (e.g. whisper.rn) can
-@@ -326,6 +377,28 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
+@@ -318,6 +369,28 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
      build_rnllama_library("rnllama_v8_2_i8mm" "arm" "-march=armv8.2-a+i8mm")
      build_rnllama_library("rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv8.2-a+dotprod+i8mm")
      build_rnllama_library("rnllama_v8_2_dotprod_i8mm_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod+i8mm")
@@ -1574,13 +1574,13 @@ index 0000000..1afcfd1
 +    writeReport(report, nullptr);
 +}
 diff --git a/node_modules/llama.rn/cmake/rnllama-sources.cmake b/node_modules/llama.rn/cmake/rnllama-sources.cmake
-index 8586c11..5015ea7 100644
+index 51fb160..7f2eec3 100644
 --- a/node_modules/llama.rn/cmake/rnllama-sources.cmake
 +++ b/node_modules/llama.rn/cmake/rnllama-sources.cmake
-@@ -81,6 +81,7 @@ set_source_files_properties(${_metal_asm} PROPERTIES LANGUAGE ASM)
- file(GLOB RNLLAMA_GGML_BLAS_SOURCES CONFIGURE_DEPENDS ${_ggml}/ggml-blas/*.cpp)
- set(RNLLAMA_GGML_OPENCL_DIR  "${_ggml}/ggml-opencl")
- set(RNLLAMA_GGML_HEXAGON_DIR "${_ggml}/ggml-hexagon")
+@@ -91,6 +91,7 @@ set(RNLLAMA_GGML_HEXAGON_DIR "${_ggml}/ggml-hexagon")
+ # scripts/build-hexagon-htp.sh). Globbed so a file upstream adds is not left
+ # out of the link.
+ file(GLOB RNLLAMA_GGML_HEXAGON_SOURCES CONFIGURE_DEPENDS ${_ggml}/ggml-hexagon/*.cpp)
 +set(RNLLAMA_GGML_VULKAN_DIR  "${_ggml}/ggml-vulkan")
  
  # --- llama, common, mtmd ------------------------------------------------------
@@ -1701,12 +1701,12 @@ index a11a0d5..86e119c 100644
      extern ContextManager<rnllama::llama_rn_context> g_llamaContexts;
  }
 diff --git a/node_modules/llama.rn/cpp/jsi/JSIParams.cpp b/node_modules/llama.rn/cpp/jsi/JSIParams.cpp
-index 7a71100..f7d201f 100644
+index 231584f..0e51811 100644
 --- a/node_modules/llama.rn/cpp/jsi/JSIParams.cpp
 +++ b/node_modules/llama.rn/cpp/jsi/JSIParams.cpp
-@@ -368,6 +368,12 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
-         } else {
-             cparams.load_mode = LLAMA_LOAD_MODE_NONE;
+@@ -387,6 +387,12 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
+                                 lazyMode == "off" ? LLAMA_LAZY_MODE_OFF :
+                                                     LLAMA_LAZY_MODE_AUTO;
          }
 +        if (hasProperty(params, "lazy_mode")) {
 +            std::string lazyMode = getPropertyAsString(params, "lazy_mode");
@@ -1717,7 +1717,7 @@ index 7a71100..f7d201f 100644
          cparams.no_extra_bufts = getPropertyAsBool(params, "no_extra_bufts", cparams.no_extra_bufts);
  
          if (hasProperty(params, "flash_attn")) {
-@@ -531,6 +537,16 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
+@@ -558,6 +564,16 @@ static common_grammar makeGrammar(common_grammar_type type, std::string grammar)
                  if (!reasoningBudgetEnd.empty()) {
                      sparams.reasoning_budget_end.push_back(std::move(reasoningBudgetEnd));
                  }
@@ -1871,7 +1871,7 @@ index eb52272..9ff97ad 100644
      void invokeAsyncTracked(
          std::shared_ptr<react::CallInvoker> callInvoker,
 diff --git a/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp b/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
-index 4699569..a1d384c 100644
+index 4e9a7ae..c36c362 100644
 --- a/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
 +++ b/node_modules/llama.rn/cpp/jsi/RNLlamaJSI.cpp
 @@ -13,17 +13,21 @@
@@ -1915,7 +1915,7 @@ index 4699569..a1d384c 100644
          explicit ContextClaim(rnllama::llama_rn_context* ctx) : ctx_(ctx) {
              bool expected = false;
              if (!ctx_->is_claimed.compare_exchange_strong(expected, true)) {
-@@ -534,27 +543,97 @@ namespace rnllama_jsi {
+@@ -541,27 +550,97 @@ namespace rnllama_jsi {
          }
      }
  
@@ -2022,7 +2022,7 @@ index 4699569..a1d384c 100644
          TaskManager::getInstance().reset();
          auto initContext = jsi::Function::createFromHostFunction(runtime,
              jsi::PropNameID::forAscii(runtime, "llamaInitContext"),
-@@ -740,7 +819,8 @@ namespace rnllama_jsi {
+@@ -747,7 +826,8 @@ namespace rnllama_jsi {
                               }
                           }
  
@@ -2032,7 +2032,7 @@ index 4699569..a1d384c 100644
  
                           std::string androidLibName = "";
                           #if defined(__ANDROID__)
-@@ -751,7 +831,7 @@ namespace rnllama_jsi {
+@@ -758,7 +838,7 @@ namespace rnllama_jsi {
                               {"reasonNoGPU", reasonNoGPU},
                               {"systemInfo", common_params_get_system_info(ctx->params)},
                               // Model metadata and chat template capabilities
@@ -2041,7 +2041,7 @@ index 4699569..a1d384c 100644
                               {"devices", usedDevices},
                               {"androidLib", androidLibName},
                           });
-@@ -819,7 +899,7 @@ namespace rnllama_jsi {
+@@ -826,7 +906,7 @@ namespace rnllama_jsi {
                  return createPromiseTask(runtime, callInvoker, [contextId, path]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
                      ContextClaim claim(ctx);
@@ -2050,7 +2050,7 @@ index 4699569..a1d384c 100644
                      return [result](jsi::Runtime& rt) {
                          return fromJson(rt, result);
                      };
-@@ -839,7 +919,7 @@ namespace rnllama_jsi {
+@@ -846,7 +926,7 @@ namespace rnllama_jsi {
                  return createPromiseTask(runtime, callInvoker, [contextId, path, size]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
                      ContextClaim claim(ctx);
@@ -2059,7 +2059,7 @@ index 4699569..a1d384c 100644
                      return [tokens_saved](jsi::Runtime& rt) {
                          return jsi::Value(tokens_saved);
                      };
-@@ -1134,7 +1214,7 @@ namespace rnllama_jsi {
+@@ -1192,7 +1272,7 @@ namespace rnllama_jsi {
                  ContextClaim claim(ctx);
                  ctx->completion->rewind();
  
@@ -2068,7 +2068,7 @@ index 4699569..a1d384c 100644
  
                  std::vector<std::string> mediaPaths;
                  // media_paths: string | string[]
-@@ -1159,7 +1239,7 @@ namespace rnllama_jsi {
+@@ -1217,7 +1297,7 @@ namespace rnllama_jsi {
  
                  jsi::Value promise = createPromiseTask(runtime, callInvoker, [runtimePtr = std::shared_ptr<jsi::Runtime>(&runtime, [](jsi::Runtime*){}), contextId, onToken, emitPartial, mediaPaths, chat_format, reasoning_format, generation_prompt, chat_parser, prefill_text, callInvoker]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
@@ -2077,7 +2077,7 @@ index 4699569..a1d384c 100644
  
                      if (ctx->completion == nullptr) {
                          throw std::runtime_error("Completion not initialized");
-@@ -1235,7 +1315,7 @@ namespace rnllama_jsi {
+@@ -1293,7 +1373,7 @@ namespace rnllama_jsi {
  
                                      auto runtime = runtimePtr;
                                      if (runtime) {
@@ -2086,7 +2086,7 @@ index 4699569..a1d384c 100644
                                          if (has_partial_output) {
                                              addChatOutputFields(tokenResult, partial_output);
                                          }
-@@ -1263,7 +1343,7 @@ namespace rnllama_jsi {
+@@ -1321,7 +1401,7 @@ namespace rnllama_jsi {
                      ctx->completion->endCompletion();
  
                      // Snapshot the result here, before another task can touch the context
@@ -2095,7 +2095,7 @@ index 4699569..a1d384c 100644
  
                      return [contextId, result](jsi::Runtime& rt) -> jsi::Value {
                          if (!g_llamaContexts.get(contextId)) {
-@@ -1381,7 +1461,7 @@ namespace rnllama_jsi {
+@@ -1439,7 +1519,7 @@ namespace rnllama_jsi {
                      throw jsi::JSError(runtime, "This model only answers decisions, see decide()");
                  }
                  auto originalParams = ctxPtr->params;
@@ -2104,8 +2104,8 @@ index 4699569..a1d384c 100644
                  common_params cparams = ctxPtr->params;
                  ctxPtr->params = originalParams;
  
-@@ -1420,7 +1500,14 @@ namespace rnllama_jsi {
-                     auto tokenizeResult = ctx->tokenize(cparams.prompt, mediaPaths);
+@@ -1479,7 +1559,14 @@ namespace rnllama_jsi {
+                     auto tokenizeResult = ctx->tokenize(cparams.prompt, mediaPaths, /* add_special= */ true);
                      std::vector<llama_token> tokens = tokenizeResult.tokens;
  
 -                    auto tokenCallback = [contextId, callInvoker, ctx, runtimePtr](const rnllama::completion_token_output& token) {
@@ -2120,7 +2120,7 @@ index 4699569..a1d384c 100644
                          int requestId = token.request_id;
                          rnllama::completion_chat_output parsed_output;
                          bool has_parsed_output = false;
-@@ -1438,7 +1525,7 @@ namespace rnllama_jsi {
+@@ -1497,7 +1584,7 @@ namespace rnllama_jsi {
  
                          auto callbacks = RequestManager::getInstance().getRequest(contextId, requestId);
                          if (callbacks.onToken) {
@@ -2129,7 +2129,7 @@ index 4699569..a1d384c 100644
                              if (has_parsed_output) {
                                  addChatOutputFields(tokenResult, parsed_output);
                              }
-@@ -1514,7 +1601,7 @@ namespace rnllama_jsi {
+@@ -1573,7 +1660,7 @@ namespace rnllama_jsi {
                      if (result == rnllama::llama_rn_cancel_result::QUEUED) {
                          auto callbacks = RequestManager::getInstance().takeRequest(contextId, requestId);
                          if (callbacks.onComplete) {
@@ -2138,7 +2138,7 @@ index 4699569..a1d384c 100644
                              callbacks.onComplete->call(runtime, fromJson(runtime, response));
                          }
                      }
-@@ -1774,12 +1861,9 @@ namespace rnllama_jsi {
+@@ -1833,12 +1920,9 @@ namespace rnllama_jsi {
                  int contextId = (int)arguments[0].asNumber();
                  int subscriberId = (int)arguments[1].asNumber();
  
@@ -2154,7 +2154,7 @@ index 4699569..a1d384c 100644
                  }
  
                  return jsi::Value::undefined();
-@@ -1794,33 +1878,17 @@ namespace rnllama_jsi {
+@@ -1853,33 +1937,17 @@ namespace rnllama_jsi {
                   int contextId = (int)arguments[0].asNumber();
                   return createPromiseTask(runtime, callInvoker, [contextId]() -> PromiseResultGenerator {
                       RequestManager::getInstance().clearContext(contextId);
@@ -2193,7 +2193,7 @@ index 4699569..a1d384c 100644
                       }
                       return [](jsi::Runtime& rt) { return jsi::Value::undefined(); };
                   }, contextId, false);  // trackTask=false - release should not count itself
-@@ -1835,33 +1903,18 @@ namespace rnllama_jsi {
+@@ -1894,33 +1962,18 @@ namespace rnllama_jsi {
                   return createPromiseTask(runtime, callInvoker, []() -> PromiseResultGenerator {
                       RequestManager::getInstance().clearAll();
  
@@ -2233,7 +2233,7 @@ index 4699569..a1d384c 100644
                       return [](jsi::Runtime& rt) { return jsi::Value::undefined(); };
                   }, -1, false);  // contextId=-1 (not tracked), trackTask=false
              }
-@@ -2062,7 +2115,7 @@ namespace rnllama_jsi {
+@@ -2121,7 +2174,7 @@ namespace rnllama_jsi {
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
                      try {
@@ -2242,7 +2242,7 @@ index 4699569..a1d384c 100644
                          json res = json::object({{"prompt", audio_result.prompt}});
                          if (!audio_result.grammar.empty()) {
                              res["grammar"] = audio_result.grammar;
-@@ -2095,7 +2148,7 @@ namespace rnllama_jsi {
+@@ -2154,7 +2207,7 @@ namespace rnllama_jsi {
                  return createPromiseTask(runtime, callInvoker, [contextId]() -> PromiseResultGenerator {
                      auto ctx = getContextOrThrow(contextId);
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
@@ -2251,7 +2251,7 @@ index 4699569..a1d384c 100644
                      json res = json::object({
                          {"type", cap.type},
                          {"promptKind", cap.prompt_kind},
-@@ -2129,7 +2182,7 @@ namespace rnllama_jsi {
+@@ -2188,7 +2241,7 @@ namespace rnllama_jsi {
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
                      try {
@@ -2260,7 +2260,7 @@ index 4699569..a1d384c 100644
                          return [audio_data](jsi::Runtime& rt) {
                              return makeFloat32Array(rt, audio_data);
                          };
-@@ -2158,14 +2211,14 @@ namespace rnllama_jsi {
+@@ -2217,14 +2270,14 @@ namespace rnllama_jsi {
                      auto ctx = getContextOrThrow(contextId);
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
@@ -2277,7 +2277,7 @@ index 4699569..a1d384c 100644
                          has_emotion ? opts.emotion : 0.5f, has_emotion);
  
                      json res = json::object({{"id", speakerId}, {"family", family}});
-@@ -2216,7 +2269,7 @@ namespace rnllama_jsi {
+@@ -2275,7 +2328,7 @@ namespace rnllama_jsi {
                      const int speakerId = ctx->tts_wrapper->loadSpeaker(path, name);
                      json res = json::object({
                          {"id", speakerId},
@@ -2286,7 +2286,7 @@ index 4699569..a1d384c 100644
                      });
                      return [res](jsi::Runtime& rt) {
                          return fromJson(rt, res);
-@@ -2283,7 +2336,7 @@ namespace rnllama_jsi {
+@@ -2342,7 +2395,7 @@ namespace rnllama_jsi {
                      if (!ctx->isVocoderEnabled()) throw std::runtime_error("Vocoder is not enabled");
  
                      try {
@@ -2295,7 +2295,7 @@ index 4699569..a1d384c 100644
                          return [audio_data](jsi::Runtime& rt) {
                              return makeFloat32Array(rt, audio_data);
                          };
-@@ -2358,19 +2411,9 @@ namespace rnllama_jsi {
+@@ -2417,19 +2470,9 @@ namespace rnllama_jsi {
          llama_log_set(llama_log_callback_default, nullptr);
  
          RequestManager::getInstance().clearAll();
@@ -2318,7 +2318,7 @@ index 4699569..a1d384c 100644
          }
  
          if (contexts.empty()) {
-@@ -2379,12 +2422,9 @@ namespace rnllama_jsi {
+@@ -2438,12 +2481,9 @@ namespace rnllama_jsi {
          }
          ThreadPool::getInstance().shutdown();
  
@@ -2348,10 +2348,10 @@ index 7a065cb..5012051 100644
  #if defined(__ANDROID__)
      void setAndroidLoadedLibrary(const std::string& name);
 diff --git a/node_modules/llama.rn/cpp/rn-completion.cpp b/node_modules/llama.rn/cpp/rn-completion.cpp
-index ae9eed9..b0ece06 100644
+index 63bf5d6..190d6a2 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.cpp
 +++ b/node_modules/llama.rn/cpp/rn-completion.cpp
-@@ -631,7 +631,17 @@ void llama_rn_context_completion::loadPrompt(const std::vector<std::string> &med
+@@ -633,7 +633,17 @@ void llama_rn_context_completion::loadPrompt(const std::vector<std::string> &med
          );
      } else {
          // Multimodal path - process all media paths
@@ -2370,7 +2370,7 @@ index ae9eed9..b0ece06 100644
          num_prompt_tokens = embd.size();
          // Placeholder tokens are not vocab ids; no delimiter scan on media prompts.
          boundary_ckpts.clear();
-@@ -698,6 +708,8 @@ void llama_rn_context_completion::beginCompletion(int chat_format, common_reason
+@@ -700,6 +710,8 @@ void llama_rn_context_completion::beginCompletion(int chat_format, common_reason
      llama_perf_context_reset(parent_ctx->ctx);
      resetGenerationTimings();
      is_predicting = true;
@@ -2379,7 +2379,7 @@ index ae9eed9..b0ece06 100644
  
      current_chat_format = chat_format;
      current_reasoning_format = reasoning_format;
-@@ -708,12 +720,62 @@ void llama_rn_context_completion::beginCompletion(int chat_format, common_reason
+@@ -710,12 +722,62 @@ void llama_rn_context_completion::beginCompletion(int chat_format, common_reason
  void llama_rn_context_completion::endCompletion() {
      generated_text += utf8_gate.finish();
      incomplete = false;
@@ -2445,7 +2445,7 @@ index ae9eed9..b0ece06 100644
  }
  
  void llama_rn_context_completion::resetGenerationTimings() {
-@@ -1316,12 +1378,14 @@ completion_token_output llama_rn_context_completion::nextToken()
+@@ -1319,12 +1381,14 @@ completion_token_output llama_rn_context_completion::nextToken()
          } else {
              if (llama_decode(parent_ctx->ctx, llama_batch_get_one(&embd[n_past], n_eval)))
              {
@@ -2466,7 +2466,7 @@ index ae9eed9..b0ece06 100644
                  // Trim embd to what the memory actually contains so a later prefix
                  // match can't claim never-written cells.
                  embd.resize(n_past);
-@@ -1360,7 +1424,20 @@ completion_token_output llama_rn_context_completion::nextToken()
+@@ -1363,7 +1427,20 @@ completion_token_output llama_rn_context_completion::nextToken()
          }
      }
  
@@ -2488,7 +2488,7 @@ index ae9eed9..b0ece06 100644
      if (prompt_checkpoint_pending && n_past >= (llama_pos) num_prompt_tokens) {
          prompt_checkpoint_pending = false;
      }
-@@ -1490,7 +1567,18 @@ size_t llama_rn_context_completion::findStoppingStrings(const std::string &text,
+@@ -1493,7 +1570,18 @@ size_t llama_rn_context_completion::findStoppingStrings(const std::string &text,
  
  completion_token_output llama_rn_context_completion::doCompletion()
  {
@@ -2507,9 +2507,9 @@ index ae9eed9..b0ece06 100644
 +    }
  
      const std::string token_text = token_with_probs.tok == -1 ? "" : common_token_to_piece(parent_ctx->ctx, token_with_probs.tok);
-     generated_text += utf8_gate.feed(token_text);
+     token_index.append(generated_text, utf8_gate, token_text, token_with_probs.tok);
 diff --git a/node_modules/llama.rn/cpp/rn-completion.h b/node_modules/llama.rn/cpp/rn-completion.h
-index 2234853..f3205fe 100644
+index ba87331..c194d10 100644
 --- a/node_modules/llama.rn/cpp/rn-completion.h
 +++ b/node_modules/llama.rn/cpp/rn-completion.h
 @@ -79,7 +79,7 @@ struct llama_rn_context_completion {
@@ -2521,7 +2521,7 @@ index 2234853..f3205fe 100644
      bool has_next_token = false;
      std::string prefill_text;
      std::string generated_text;
-@@ -198,6 +198,7 @@ struct llama_rn_context_completion {
+@@ -202,6 +202,7 @@ struct llama_rn_context_completion {
      void beginCompletion();
      void beginCompletion(int chat_format, common_reasoning_format reasoning_format, const std::string &generation_prompt = "", const std::string &chat_parser = "");
      void endCompletion();
@@ -2530,10 +2530,10 @@ index 2234853..f3205fe 100644
      void startGenerationTiming();
      void updateGenerationTiming();
 diff --git a/node_modules/llama.rn/cpp/rn-llama.cpp b/node_modules/llama.rn/cpp/rn-llama.cpp
-index 24b402e..a3da715 100644
+index 3b6b166..d533d87 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.cpp
 +++ b/node_modules/llama.rn/cpp/rn-llama.cpp
-@@ -15,6 +15,7 @@
+@@ -16,6 +16,7 @@
  #include <cstdarg>
  #include <cstdio>
  #include <cstdlib>
@@ -2541,7 +2541,7 @@ index 24b402e..a3da715 100644
  #if !defined(_MSC_VER)
  #include <cxxabi.h>
  #endif
-@@ -79,6 +80,487 @@ bool has_speculative_type(const common_params_speculative &speculative, common_s
+@@ -81,6 +82,487 @@ bool has_speculative_type(const common_params_speculative &speculative, common_s
      return std::find(speculative.types.begin(), speculative.types.end(), type) != speculative.types.end();
  }
  
@@ -3029,7 +3029,7 @@ index 24b402e..a3da715 100644
  } // namespace
  
  size_t backend_dev_count() {
-@@ -170,6 +652,28 @@ void install_ggml_abort_handler() {
+@@ -172,6 +654,28 @@ void install_ggml_abort_handler() {
      ggml_set_abort_callback(ggml_abort_log_callback);
  }
  
@@ -3058,7 +3058,7 @@ index 24b402e..a3da715 100644
  static const std::vector<ggml_type> kv_cache_types = {
      GGML_TYPE_F32,
      GGML_TYPE_F16,
-@@ -561,6 +1065,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
+@@ -605,6 +1109,13 @@ bool llama_rn_context::attachThreadpoolsIfAvailable() {
  }
  
  llama_rn_context::~llama_rn_context() {
@@ -3072,7 +3072,7 @@ index 24b402e..a3da715 100644
      // Disable parallel mode first (cleans up slot_manager)
      disableParallelMode();
  
-@@ -582,6 +1093,15 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -626,6 +1137,15 @@ bool llama_rn_context::loadModel(common_params &params_)
      draft_model.reset();
      params = params_;
  
@@ -3088,7 +3088,7 @@ index 24b402e..a3da715 100644
      // common_init_from_params() now creates its threadpools directly, so CPU
      // defaults must be resolved just as the upstream CLI parser resolves them.
      // In particular, n_threads_batch=-1 means "inherit n_threads"; passing -1
-@@ -598,6 +1118,13 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -642,6 +1162,13 @@ bool llama_rn_context::loadModel(common_params &params_)
          LOG_INFO("Using n_parallel: %d (enables up to %d parallel slots)", params.n_parallel, params.n_parallel);
      }
  
@@ -3102,7 +3102,7 @@ index 24b402e..a3da715 100644
      llama_init = common_init_from_params(params);
      model = llama_init != nullptr ? llama_init->model() : nullptr;
      ctx = llama_init != nullptr ? llama_init->context() : nullptr;
-@@ -620,6 +1147,7 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -664,6 +1191,7 @@ bool llama_rn_context::loadModel(common_params &params_)
              if (llama_vocab_is_eog(vocab, t)) eog_tokens.push_back(t);
          }
      }
@@ -3110,7 +3110,7 @@ index 24b402e..a3da715 100644
  
      // Load the draft model for embedded MTP drafts and for classic standalone draft models
      // (draft-simple) alike. Gating this on MTP alone silently disabled speculation for
-@@ -772,7 +1300,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
+@@ -816,7 +1344,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
          cparams.ctx_other = ctx;
      }
  
@@ -3126,10 +3126,10 @@ index 24b402e..a3da715 100644
  
  
 diff --git a/node_modules/llama.rn/cpp/rn-llama.h b/node_modules/llama.rn/cpp/rn-llama.h
-index a3bea02..669b6f7 100644
+index 1862971..b283098 100644
 --- a/node_modules/llama.rn/cpp/rn-llama.h
 +++ b/node_modules/llama.rn/cpp/rn-llama.h
-@@ -247,6 +247,13 @@ struct llama_rn_context {
+@@ -292,6 +292,13 @@ struct llama_rn_context {
  
      // Cache management
      void clearCache(bool clear_data = false);
@@ -3144,10 +3144,10 @@ index a3bea02..669b6f7 100644
  
  // Utility functions
 diff --git a/node_modules/llama.rn/cpp/rn-mtmd.hpp b/node_modules/llama.rn/cpp/rn-mtmd.hpp
-index 3dce7ad..74f3163 100644
+index 04d1cb4..6188170 100644
 --- a/node_modules/llama.rn/cpp/rn-mtmd.hpp
 +++ b/node_modules/llama.rn/cpp/rn-mtmd.hpp
-@@ -658,6 +658,10 @@ inline void llama_rn_context_mtmd::processMedia(
+@@ -744,6 +744,10 @@ inline void llama_rn_context_mtmd::processMedia(
              );
              if (res != 0) {
                  mtmd_input_chunks_free(chunks);
@@ -3158,54 +3158,8 @@ index 3dce7ad..74f3163 100644
                  throw std::runtime_error("Failed to evaluate chunks");
              }
              n_past = new_n_past;
-diff --git a/node_modules/llama.rn/lib/commonjs/index.js b/node_modules/llama.rn/lib/commonjs/index.js
-index d5f93b6..d0b5ca6 100644
---- a/node_modules/llama.rn/lib/commonjs/index.js
-+++ b/node_modules/llama.rn/lib/commonjs/index.js
-@@ -1092,6 +1092,10 @@ async function initLlama({
-     console.warn(`[RNLlama] initLlama: Invalid cache V type: ${nativeRest.cache_type_v}, falling back to f16`);
-     delete nativeRest.cache_type_v;
-   }
-+  if (nativeRest.lazy_mode !== undefined && !['on', 'auto', 'off'].includes(nativeRest.lazy_mode)) {
-+    console.warn(`[RNLlama] initLlama: Invalid lazy_mode: ${nativeRest.lazy_mode}, falling back to auto`);
-+    delete nativeRest.lazy_mode;
-+  }
-   let filteredDevs = [];
-   if (Array.isArray(devices)) {
-     filteredDevs = [...devices];
-diff --git a/node_modules/llama.rn/lib/module/index.js b/node_modules/llama.rn/lib/module/index.js
-index c4aaa5e..3b93840 100644
---- a/node_modules/llama.rn/lib/module/index.js
-+++ b/node_modules/llama.rn/lib/module/index.js
-@@ -1076,6 +1076,10 @@ export async function initLlama({
-     console.warn(`[RNLlama] initLlama: Invalid cache V type: ${nativeRest.cache_type_v}, falling back to f16`);
-     delete nativeRest.cache_type_v;
-   }
-+  if (nativeRest.lazy_mode !== undefined && !['on', 'auto', 'off'].includes(nativeRest.lazy_mode)) {
-+    console.warn(`[RNLlama] initLlama: Invalid lazy_mode: ${nativeRest.lazy_mode}, falling back to auto`);
-+    delete nativeRest.lazy_mode;
-+  }
-   let filteredDevs = [];
-   if (Array.isArray(devices)) {
-     filteredDevs = [...devices];
-diff --git a/node_modules/llama.rn/lib/typescript/types.d.ts b/node_modules/llama.rn/lib/typescript/types.d.ts
-index 4d6d98a..c862151 100644
---- a/node_modules/llama.rn/lib/typescript/types.d.ts
-+++ b/node_modules/llama.rn/lib/typescript/types.d.ts
-@@ -111,6 +111,11 @@ export type NativeContextParams = {
-     cache_type_v?: string;
-     use_mlock?: boolean;
-     use_mmap?: boolean;
-+    /**
-+     * Read tensors llama.cpp marks lazy (e.g. Gemma 4 per-layer embeddings) from the file on demand.
-+     * 'auto' (llama.cpp default) does it only for tensors over 4 GiB. Default: 'auto'
-+     */
-+    lazy_mode?: 'on' | 'auto' | 'off';
-     vocab_only?: boolean;
-     /**
-      * Disable extra buffer types for weight repacking.
 diff --git a/node_modules/llama.rn/llama-rn.podspec b/node_modules/llama.rn/llama-rn.podspec
-index e63f5a9..9c29110 100644
+index cf5d868..435438c 100644
 --- a/node_modules/llama.rn/llama-rn.podspec
 +++ b/node_modules/llama.rn/llama-rn.podspec
 @@ -7,12 +7,12 @@ base_compiler_flags = "-fno-objc-arc -fvisibility-inlines-hidden -DGGML_USE_CPU
@@ -3233,10 +3187,10 @@ index e63f5a9..9c29110 100644
        "#{llama_cpp}/common/**/*.{h,cpp}",
        "#{llama_cpp}/tools/mtmd/**/*.{h,cpp}",
 diff --git a/node_modules/llama.rn/src/index.ts b/node_modules/llama.rn/src/index.ts
-index c49adbc..d13eee0 100644
+index f4296a2..8ce9548 100644
 --- a/node_modules/llama.rn/src/index.ts
 +++ b/node_modules/llama.rn/src/index.ts
-@@ -421,6 +421,10 @@ export class LlamaSpeaker {
+@@ -467,6 +467,10 @@ export class LlamaSpeaker {
  export class LlamaContext {
    id: number
  
@@ -3247,7 +3201,7 @@ index c49adbc..d13eee0 100644
    gpu: boolean = false
  
    reasonNoGPU: string = ''
-@@ -912,6 +916,7 @@ export class LlamaContext {
+@@ -1001,6 +1005,7 @@ export class LlamaContext {
      params: CompletionParams & { speaker?: string | LlamaSpeaker },
      callback?: (data: TokenData) => void,
    ): Promise<NativeCompletionResult> {
@@ -3255,7 +3209,7 @@ index c49adbc..d13eee0 100644
      const { speaker, ...rest } = params
      const nativeParams: NativeCompletionRequestParams & {
        speakerId?: number
-@@ -1000,11 +1005,16 @@ export class LlamaContext {
+@@ -1053,11 +1058,16 @@ export class LlamaContext {
      if (!nativeParams.prompt && !params.embedding && !nativeParams.media_paths)
        throw new Error('Prompt is required')
  
@@ -3274,40 +3228,6 @@ index c49adbc..d13eee0 100644
      const { llamaStopCompletion } = getJsi()
      return llamaStopCompletion(this.id)
    }
-@@ -1644,6 +1654,16 @@ export async function initLlama(
-     delete nativeRest.cache_type_v
-   }
- 
-+  if (
-+    nativeRest.lazy_mode !== undefined &&
-+    !['on', 'auto', 'off'].includes(nativeRest.lazy_mode)
-+  ) {
-+    console.warn(
-+      `[RNLlama] initLlama: Invalid lazy_mode: ${nativeRest.lazy_mode}, falling back to auto`,
-+    )
-+    delete nativeRest.lazy_mode
-+  }
-+
-   let filteredDevs: Array<string> = []
-   if (Array.isArray(devices)) {
-     filteredDevs = [...devices]
-diff --git a/node_modules/llama.rn/src/types.ts b/node_modules/llama.rn/src/types.ts
-index a88afac..c034d99 100644
---- a/node_modules/llama.rn/src/types.ts
-+++ b/node_modules/llama.rn/src/types.ts
-@@ -132,6 +132,12 @@ export type NativeContextParams = {
- 
-   use_mlock?: boolean
-   use_mmap?: boolean
-+
-+  /**
-+   * Read tensors llama.cpp marks lazy (e.g. Gemma 4 per-layer embeddings) from the file on demand.
-+   * 'auto' (llama.cpp default) does it only for tensors over 4 GiB. Default: 'auto'
-+   */
-+  lazy_mode?: 'on' | 'auto' | 'off'
-   vocab_only?: boolean
- 
-   /**
 diff --git a/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/LICENSE b/node_modules/llama.rn/third_party/OpenCL-ICD-Loader/LICENSE
 new file mode 100644
 index 0000000..261eeb9
@@ -18701,10 +18621,10 @@ index 0000000..067537f
 +}
 \ No newline at end of file
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
-index fea5770..ea11eb3 100644
+index a38bde5..900fa93 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/CMakeLists.txt
-@@ -97,15 +97,37 @@ function(build_htp_skel V)
+@@ -127,15 +127,37 @@ function(build_htp_skel V)
      set(HTP_PROJECTS ${HTP_PROJECTS} PARENT_SCOPE)
  endfunction()
  
@@ -18743,23 +18663,24 @@ index fea5770..ea11eb3 100644
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/arm64"      WINSDK_BIN0_ARM64)
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/x86"        WINSDK_BIN0_X86)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index 7f90c0d..f65e83d 100644
+index 269ddf0..cdde016 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-@@ -132,6 +132,7 @@ size_t opt_mbuf_dyn    = 512ul * 1024 * 1024;      // max dynamic (compute) buff
+@@ -134,6 +134,7 @@ size_t opt_mbuf_dyn    = 512ul * 1024 * 1024;      // max dynamic (compute) buff
  size_t opt_mbuf_static = 1ul * 1024 * 1024 * 1024; // max static (weight/KV) buffer size
  size_t opt_mbuf_total  = 0;                        // total buffer space limit (0 = unconstrained)
  
-+int    opt_mm_x4         = 1; // 1 = HVX tiled q4_0 4-column kernel on v68/v69 (default), 0 = 2-column kernel
- int    opt_mm_select     = 2; // 2 = HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU (unsupported)
- int    opt_fa_select     = 2; // 2 = HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU (unsupported)
- int    opt_fa_split      = 1; // 1 = head-split + team-split when n_kv_heads < N_cores (default), 0 = off
-@@ -150,13 +151,19 @@ int    opt_opbatch   = 2048; // max number of ops in a batch
++int    opt_mm_x4         = 1; // 1 = HVX tiled q4_0/q4_1 4-column kernel on v68/v69 (default), 0 = 2-column kernel
+ int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU (default), 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
+ int    opt_mm_fwht       = 1; // 0 = off, 1 = auto (default, Q6_K/Q8_0/F8_E4M3), 2 = always enable online block-32 FWHT in W8A8 HMX matmul
+ int    opt_fa_select     = 3; // 3 = INT HMX W8A8 (default) -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
+@@ -153,14 +154,20 @@ int    opt_opbatch   = 2048; // max number of ops in a batch
  int    opt_opqueue   = 8;    // max number of pending batches
  int    opt_optrace   = 0;    // trace buffer size per thread (0 means default)
  int    opt_oppoll    = 0;    // polling for batch completions
 +int    opt_timeout   = 120;  // seconds without any answer from the DSP before the session is declared lost (0 = wait forever)
  int    opt_opfusion  = 1;    // enable/disable op fusion
+ int    opt_oplower   = 1;    // lower internal F32 ops to F16 (0: off, 1: on)
  int    opt_rt_repack = 1;    // runtime repacking: 0 = disabled, 1 = all tileable weights (default)
  
  static std::regex* opt_opfilter = NULL; // regex of ops to not claim
@@ -18774,7 +18695,7 @@ index 7f90c0d..f65e83d 100644
          case HTP_STATUS_OK:
              return "OK";
          case HTP_STATUS_NO_SUPPORT:
-@@ -332,6 +339,7 @@ struct ggml_hexagon_session {
+@@ -336,6 +343,7 @@ struct ggml_hexagon_session {
      std::atomic<uint64_t> batch_req_seq{0};
      std::atomic<uint64_t> batch_rsp_seq{0};
      std::atomic<uint32_t> last_error{HTP_STATUS_OK};
@@ -18782,7 +18703,7 @@ index 7f90c0d..f65e83d 100644
  
      uint64_t                cached_uid = 0;
      std::vector<htp_opnode> cached_nodes;
-@@ -375,6 +383,7 @@ struct ggml_hexagon_session {
+@@ -379,6 +387,7 @@ struct ggml_hexagon_session {
      void flush_batch(size_t min_ops = 1);
      void flush_peers();
      void flush_pending(bool all = true);
@@ -18790,7 +18711,7 @@ index 7f90c0d..f65e83d 100644
  
      void mmap_buffers();
      void clone_buffer(const ggml_hexagon_shared_buffer*);
-@@ -507,8 +516,8 @@ struct ggml_hexagon_shared_buffer {
+@@ -511,8 +520,8 @@ struct ggml_hexagon_shared_buffer {
      void unmap() {
          if (!this->mapped) return;
  
@@ -18801,7 +18722,7 @@ index 7f90c0d..f65e83d 100644
              htp_iface_munmap(sess->handle, fd());
          }
  
-@@ -1768,7 +1777,26 @@ void ggml_hexagon_session::flush_async() {
+@@ -1917,7 +1926,26 @@ void ggml_hexagon_session::flush_async() {
      flush_batch();
  }
  
@@ -18828,7 +18749,7 @@ index 7f90c0d..f65e83d 100644
      for (auto & sub : this->mdev.sessions) {
          sub->flush_pending(all);
          if (sub->last_error > HTP_STATUS_OK) {
-@@ -1776,6 +1804,8 @@ void ggml_hexagon_session::flush_pending(bool all) {
+@@ -1925,6 +1953,8 @@ void ggml_hexagon_session::flush_pending(bool all) {
          }
      }
  
@@ -18837,17 +18758,20 @@ index 7f90c0d..f65e83d 100644
      while (this->batch_rsp_seq < this->batch_req_seq) {
          struct htp_opbatch_rsp rsp;
          uint32_t               rsp_size;
-@@ -1789,13 +1819,24 @@ void ggml_hexagon_session::flush_pending(bool all) {
- 
-         int err = dspqueue_read(this->queue, &flags, 1, &n_dbufs, &dbuf, sizeof(rsp), &rsp_size, (uint8_t *) &rsp, timeo);
-         if (err == AEE_EEXPIRED || err == AEE_EWOULDBLOCK) {
+@@ -1947,12 +1977,27 @@ void ggml_hexagon_session::flush_pending(bool all) {
+             if (err != AEE_EEXPIRED && err != AEE_EWOULDBLOCK) {
+                 break;
+             }
 +            if (opt_timeout > 0 &&
 +                std::chrono::steady_clock::now() - last_progress > std::chrono::seconds(opt_timeout)) {
 +                // Nothing came back for a long time: most likely the DSP process crashed. Do not wait forever.
 +                mark_lost("no answer from the DSP");
 +                break;
 +            }
-             continue;
++        }
++
++        if (this->dsp_lost) {
++            break;
          }
  
          if (err != 0) {
@@ -18863,7 +18787,7 @@ index 7f90c0d..f65e83d 100644
          // Basic sanity checks
          if (rsp_size != sizeof(rsp) || n_dbufs != 1) {
              GGML_ABORT("ggml-hex: %s dspcall : bad response : size %u dspbufs %u\n", this->c_name(), rsp_size, n_dbufs);
-@@ -1832,6 +1873,11 @@ void ggml_hexagon_session::start_batch() {
+@@ -1989,6 +2034,11 @@ void ggml_hexagon_session::start_batch() {
  void ggml_hexagon_session::flush_batch(size_t min_ops) {
      if (op_batch->n_ops < min_ops) { return; }
  
@@ -18875,7 +18799,7 @@ index 7f90c0d..f65e83d 100644
      op_batch->sort_buffers();
      this->mmap_buffers();
  
-@@ -1863,7 +1909,11 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
+@@ -2020,7 +2070,11 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
  
          int err = dspqueue_write(sub->queue, 0, 1, &sub_dbuf, sizeof(sub_req), (const uint8_t*) &sub_req, DSPQUEUE_TIMEOUT);
          if (err != 0) {
@@ -18888,7 +18812,7 @@ index 7f90c0d..f65e83d 100644
          }
      }
  
-@@ -1871,13 +1921,19 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
+@@ -2028,13 +2082,19 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
  
      int err = dspqueue_write(this->queue, 0, 1, &dbuf, sizeof(req), (const uint8_t*) &req, DSPQUEUE_TIMEOUT);
      if (err != 0) {
@@ -18903,13 +18827,13 @@ index 7f90c0d..f65e83d 100644
      op_batch->reset();
  }
  
- void ggml_hexagon_session::enqueue_op(const htp_opnode & node) {
+ void ggml_hexagon_session::enqueue_op(const htp_opnode & node, bool fusable) {
 +    if (this->dsp_lost) { return; }
 +
      auto register_tensor = [&](const ggml_tensor * t) {
          if (!t) return;
          auto * sbuf = static_cast<ggml_hexagon_shared_buffer *>(t->buffer->context);
-@@ -2288,7 +2344,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+@@ -2449,7 +2509,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
              this->n_threads          = (std::min)((uint32_t) HTP_OP_MAX_NTHREADS, (uint32_t) hw_n_threads);
              const uint32_t max_n_hvx = (std::min)({this->n_threads - 1, (uint32_t) hw_n_hvx, (uint32_t) HTP_OP_MAX_NHVX});
              this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : max_n_hvx;
@@ -18918,7 +18842,7 @@ index 7f90c0d..f65e83d 100644
              this->vtcm_size          = (uint64_t)hw_vtcm_size;
              if (opt_vtcm_size > 0) {
                  if (opt_vtcm_size > hw_vtcm_size) {
-@@ -2304,7 +2360,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+@@ -2465,7 +2525,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
              this->n_threads          = (std::min)(8u, (uint32_t) HTP_OP_MAX_NTHREADS);
              const uint32_t max_n_hvx = (std::min)(this->n_threads - 1, (uint32_t) HTP_OP_MAX_NHVX);
              this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : (std::min)(4u, max_n_hvx);
@@ -18926,8 +18850,8 @@ index 7f90c0d..f65e83d 100644
 +            this->n_hmx              = (opt_nhmx != 0 && opt_arch >= 73) ? 1 : 0; // no HMX on v68/v69
              this->vtcm_size          = opt_vtcm_size > 0 ? opt_vtcm_size : 8 * 1024 * 1024;
          }
-     }
-@@ -2379,7 +2435,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+         GGML_ASSERT(this->n_hvx > 0 && this->vtcm_size >= 2 * HTP_VTCM_GUARD_SIZE);
+@@ -2541,7 +2601,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
      this->op_batch = new ggml_hexagon_opbatch(this, opt_opbatch, this->max_vmem);
  
      // Start dspqueue/opbatch processing
@@ -18936,7 +18860,7 @@ index 7f90c0d..f65e83d 100644
                            (uint32_t) opt_power_mode);
      if (err != 0) {
          GGML_LOG_ERROR("ggml-hex: %s failed to start session: 0x%08x\n", this->c_name(), (unsigned) err);
-@@ -2410,7 +2466,11 @@ void ggml_hexagon_session::release() noexcept(true) {
+@@ -2572,7 +2632,11 @@ void ggml_hexagon_session::release() noexcept(true) {
          // Stop dspqueue/opbatch processing
          err = htp_iface_stop(this->handle);
          if (err != 0) {
@@ -18949,7 +18873,7 @@ index 7f90c0d..f65e83d 100644
          }
      }
  
-@@ -2598,7 +2658,7 @@ static void ggml_backend_hexagon_synchronize(ggml_backend_t backend) {
+@@ -2783,7 +2847,7 @@ static void ggml_backend_hexagon_synchronize(ggml_backend_t backend) {
  
      // Wait until all pending ops complete
      sess->flush_sync();
@@ -18958,7 +18882,7 @@ index 7f90c0d..f65e83d 100644
          GGML_ABORT("ggml-hex: %s synchronize failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
      }
  }
-@@ -2914,7 +2974,15 @@ static void ggml_hexagon_event_synchronize(ggml_backend_dev_t dev, ggml_hexagon_
+@@ -3099,7 +3163,15 @@ static void ggml_hexagon_event_synchronize(ggml_backend_dev_t dev, ggml_hexagon_
          hex_event->sess->flush_async();
      }
  
@@ -18974,7 +18898,7 @@ index 7f90c0d..f65e83d 100644
          if ((int32_t)(fence[0].load(std::memory_order_acquire) - hex_event->seq) >= 0) {
              uint32_t status = fence[1].load(std::memory_order_acquire);
              if (status > HTP_STATUS_OK) {
-@@ -2989,7 +3057,7 @@ static void ggml_backend_hexagon_get_tensor_async(ggml_backend_t backend, const
+@@ -3174,7 +3246,7 @@ static void ggml_backend_hexagon_get_tensor_async(ggml_backend_t backend, const
      HEX_VERBOSE("ggml-hex: %s get-tensor-async %s : data %p offset %zu size %zu usage %d\n",
                  sess->c_name(), tensor->name, data, offset, size, tensor->buffer ? (int) tensor->buffer->usage : -1);
      sess->flush_sync();
@@ -18983,7 +18907,7 @@ index 7f90c0d..f65e83d 100644
          GGML_ABORT("ggml-hex: %s get-tensor-async failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
      }
      ggml_backend_tensor_get(tensor, data, offset, size);
-@@ -3021,7 +3089,7 @@ static void ggml_backend_hexagon_get_tensor_2d_async(ggml_backend_t backend,
+@@ -3206,7 +3278,7 @@ static void ggml_backend_hexagon_get_tensor_2d_async(ggml_backend_t backend,
      HEX_VERBOSE("ggml-hex: %s get-tensor-2d-async %s : data %p offset %zu size %zu n_copies %zu stride_tensor %zu stride_data %zu usage %d\n",
                  sess->c_name(), tensor->name, data, offset, size, n_copies, stride_tensor, stride_data, tensor->buffer ? (int) tensor->buffer->usage : -1);
      sess->flush_sync();
@@ -18992,26 +18916,26 @@ index 7f90c0d..f65e83d 100644
          GGML_ABORT("ggml-hex: %s get-tensor-2d-async failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
      }
      ggml_backend_tensor_get_2d(tensor, data, offset, size, n_copies, stride_tensor, stride_data);
-@@ -3560,6 +3628,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3754,6 +3826,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      const char * str_opbatch  = getenv("GGML_HEXAGON_OPBATCH");
      const char * str_opqueue  = getenv("GGML_HEXAGON_OPQUEUE");
      const char * str_oppoll   = getenv("GGML_HEXAGON_OPPOLL");
 +    const char * str_timeout  = getenv("GGML_HEXAGON_TIMEOUT");
      const char * str_opfusion = getenv("GGML_HEXAGON_OPFUSION");
+     const char * str_oplower  = getenv("GGML_HEXAGON_OPLOWER");
      const char * str_rt_repack = getenv("GGML_HEXAGON_RT_REPACK");
-     const char * str_opfilter = getenv("GGML_HEXAGON_OPFILTER");
-@@ -3569,6 +3638,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
-     const char * str_nhmx     = getenv("GGML_HEXAGON_NHMX");
+@@ -3765,6 +3838,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      const char * str_vtcm_size = getenv("GGML_HEXAGON_VTCM_SIZE");
      const char * str_mm_select = getenv("GGML_HEXAGON_MM_SELECT");
+     const char * str_mm_fwht   = getenv("GGML_HEXAGON_MM_FWHT");
 +    const char * str_mm_x4     = getenv("GGML_HEXAGON_MM_X4");
      const char * str_fa_select = getenv("GGML_HEXAGON_FA_SELECT");
      const char * str_fa_split  = getenv("GGML_HEXAGON_FA_SPLIT");
      const char * str_li_select = getenv("GGML_HEXAGON_LI_SELECT");
-@@ -3592,7 +3662,12 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
-             GGML_LOG_ERROR("ggml-hex: failed to query HTP version (err %d) defaulting to v73\n", err);
+@@ -3790,7 +3864,12 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
              opt_arch = 73;
          } else {
+             opt_arch = hw_arch;
 -            if (opt_arch < 73) {
 +            if (opt_arch >= 68 && opt_arch < 73) {
 +                // v68/v69 (Snapdragon 888 / 8 Gen 1 class): HVX-only skel, no HMX. The v69 DSP runs
@@ -19022,39 +18946,39 @@ index 7f90c0d..f65e83d 100644
                  GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is under supported range, capping at v73\n", opt_arch);
                  opt_arch = 73;
              } else if (opt_arch > 85) {
-@@ -3621,6 +3696,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3822,6 +3901,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      opt_opqueue   = str_opqueue  ? strtoul(str_opqueue, NULL, 0)          : opt_opqueue;
      opt_optrace   = str_optrace  ? strtoul(str_optrace, NULL, 0)          : (opt_opbatch * HTP_TRACE_MAX_EVENTS + 131072);
-     opt_oppoll    = str_oppoll   ? strtoul(str_oppoll,  NULL, 0)          : opt_oppoll;
+     opt_oppoll    = str_oppoll   ? strtoul(str_oppoll,  NULL, 0)          : (htpdrv_has_read_noblock() ? 50 : 0);
 +    opt_timeout   = str_timeout  ? strtoul(str_timeout, NULL, 0)          : opt_timeout;
      opt_opfusion  = str_opfusion ? atoi(str_opfusion)                     : opt_opfusion;
+     opt_oplower   = str_oplower  ? (atoi(str_oplower) != 0 ? 1 : 0)       : opt_oplower;
      opt_rt_repack = str_rt_repack ? atoi(str_rt_repack)                   : opt_rt_repack;
-     opt_profile   = str_profile  ? atoi(str_profile)                      : 0;
-@@ -3637,6 +3713,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
-     opt_nhmx      = str_nhmx     ? atoi(str_nhmx)                         : opt_nhmx;
+@@ -3840,6 +3920,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      opt_vtcm_size = str_vtcm_size ? parse_size(str_vtcm_size)                 : opt_vtcm_size;
      opt_mm_select = str_mm_select ? atoi(str_mm_select)                   : opt_mm_select;
+     opt_mm_fwht   = str_mm_fwht   ? atoi(str_mm_fwht)                     : opt_mm_fwht;
 +    opt_mm_x4     = str_mm_x4     ? atoi(str_mm_x4)                       : opt_mm_x4;
      opt_fa_select = str_fa_select ? atoi(str_fa_select)                   : opt_fa_select;
      opt_fa_split  = str_fa_split  ? atoi(str_fa_split)                   : opt_fa_split;
      opt_li_select = str_li_select ? atoi(str_li_select)                   : opt_li_select;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h
-index 235b99c..5b66303 100644
+index 7c48233..d7fb1c6 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h
-@@ -21,6 +21,7 @@ extern size_t opt_mbuf_static;
- extern size_t opt_mbuf_total;
+@@ -24,6 +24,7 @@ extern size_t opt_mbuf_total;
  
  extern int    opt_mm_select;
+ extern int    opt_mm_fwht;
 +extern int    opt_mm_x4;
  extern int    opt_fa_select;
  extern int    opt_fa_split;
  extern int    opt_li_select;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-fusion.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-fusion.cpp
-index eb08626..d017459 100644
+index fdf1453..f4695fc 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-fusion.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-fusion.cpp
-@@ -440,10 +440,22 @@ static bool fuse_unary_mul_glu(const ggml_hexagon_session * sess, htp_opnode & p
+@@ -734,6 +734,13 @@ static bool fuse_unary_mul_glu(const ggml_hexagon_session * sess, htp_opnode & p
      const ggml_tensor * dst  = cur.dst();
      if (htp_inputs_overlap_unsafe(prev, dst, up)) return false;
  
@@ -19063,46 +18987,40 @@ index eb08626..d017459 100644
 +    // separate unary + mul.
 +    if (!ggml_are_same_shape(gate, up)) return false;
 +
-+    // htp_kparams_solve() works on prev itself: if it fails, put prev back as it was (otherwise the unary op
-+    // would be left rewritten as a GLU with no kernel parameters and the mul would read its unwritten output).
-+    const htp_opnode backup = prev;
-+
-     prev.opcode  = glu_op;
-     prev.inputs  = { gate, up };
-     prev.outputs = { dst };
--    if (!htp_kparams_solve(sess, prev)) return false;
-+    if (!htp_kparams_solve(sess, prev)) {
-+        prev = backup;
-+        return false;
-+    }
- 
-     prev.fused.push_back(cur.node);
-     memset(prev.params, 0, sizeof(prev.params));
++    // Solve on a candidate copy: if it fails, prev is left as the original unary op (otherwise it would be
++    // rewritten as a GLU with no kernel parameters and the mul would read its unwritten output).
+     htp_opnode cand = prev;
+     cand.opcode  = glu_op;
+     cand.inputs  = { gate, up };
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
-index 6d365b8..46bd9c6 100644
+index 752e30d..6796937 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
-@@ -836,6 +836,7 @@ static void htp_kparams_solve_hvx_mm(
-                         dst->nb[1], src0->nb[1], src1->nb[1], src2_row_size, best_n_prefetch, vtcm_budget,
+@@ -1085,6 +1085,9 @@ static void htp_kparams_solve_hvx_mm(
+                         dst_row_size, src0->nb[1], act_elem_size, bias_row_size, scale_size, norm_size, gate_elem_size, best_n_prefetch, vtcm_budget,
                          &L, &m_chunk)) {
-                     kparams->n_prefetch     = best_n_prefetch;
-+                    kparams->flags          = opt_mm_x4 ? HTP_MM_FLAG_X4 : 0;
-                     kparams->m_chunk        = (m_chunk < (uint32_t) src1_nrows) ? m_chunk : 0;
-                     kparams->vtcm_size      = L.total_bytes;
-                     kparams->vtcm_bias_size = L.bias_bytes;
-@@ -1177,6 +1178,7 @@ bool htp_kparams_solve_mmnx(
-             kparams->vtcm_bias_size    = 0;
+                     kparams->n_prefetch      = best_n_prefetch;
++                    if (opt_mm_x4) {
++                        kparams->flags |= HTP_MM_FLAG_X4;
++                    }
+                     kparams->m_chunk         = (m_chunk < (uint32_t) src1_nrows) ? m_chunk : 0;
+                     kparams->vtcm_size       = L.total_bytes;
+                     kparams->vtcm_bias_size  = L.bias_bytes;
+@@ -1533,6 +1536,9 @@ static bool htp_kparams_solve_mmnx(
+             kparams->vtcm_scale_size   = (uint32_t) L.scale_bytes;
              kparams->vtcm_size         = L.total_bytes;
              kparams->n_prefetch        = best_n_prefetch;
-+            kparams->flags             = opt_mm_x4 ? HTP_MM_FLAG_X4 : 0;
++            if (opt_mm_x4) {
++                kparams->flags |= HTP_MM_FLAG_X4;
++            }
              kparams->n_weights         = n_weights;
+             kparams->vtcm_wtype        = (uint8_t) wtype;
          } else {
-             kparams->kernel_type = HTP_MM_KERNEL_UNSUPPORTED;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt
-index 029f9df..9fbc470 100644
+index 4bbf00d..3a12c55 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt
-@@ -60,6 +60,13 @@ target_compile_definitions(${HTP_LIB} PRIVATE
+@@ -65,6 +65,13 @@ target_compile_definitions(${HTP_LIB} PRIVATE
      $<IF:$<BOOL:${HEXAGON_HTP_DEBUG}>,HTP_DEBUG=1,NDEBUG=1>
      $<IF:$<BOOL:${HEXAGON_HTP_DEBUG}>,FARF_HIGH=1,>)
  
@@ -19137,10 +19055,10 @@ index 3eff2a3..b412242 100644
  set(PIC_SHARED_LD_FLAGS
      ${ARCH_FLAGS}
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/conv2d-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/conv2d-ops.c
-index 67e8ec6..8f0eef0 100644
+index a8cd4dd..b97f530 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/conv2d-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/conv2d-ops.c
-@@ -1141,7 +1141,7 @@ static void conv2d_hmx_win_worker(const htp_thread_t * th, void * data) {
+@@ -1352,7 +1352,7 @@ static void conv2d_hmx_win_worker(const htp_thread_t * th, void * data) {
              asm volatile(HMX_CLRACC_F16());
              if (n_cc == 1) {
                  for (uint32_t t = 0; t < T; t++) {
@@ -19149,7 +19067,7 @@ index 67e8ec6..8f0eef0 100644
                                   :: "r"(base + taps[t]), "r"(rt_last), "r"(w), "r"(wr_last));
                      w += HMX_FP16_TILE_N_ELMS;
                  }
-@@ -1149,12 +1149,12 @@ static void conv2d_hmx_win_worker(const htp_thread_t * th, void * data) {
+@@ -1360,12 +1360,12 @@ static void conv2d_hmx_win_worker(const htp_thread_t * th, void * data) {
                  for (uint32_t t = 0; t < T; t++) {
                      uint32_t rs = base + taps[t];
                      for (uint32_t cc = 1; cc < n_cc; cc++) {
@@ -19165,12 +19083,12 @@ index 67e8ec6..8f0eef0 100644
                      w += HMX_FP16_TILE_N_ELMS;
                  }
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-index 11d52a9..f9b6193 100644
+index f8bd1ec..65e9f7a 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/dma-queue.c
-@@ -6,6 +6,13 @@
- 
- #pragma clang diagnostic ignored "-Wunused-function"
+@@ -4,6 +4,13 @@
+ #include <stdlib.h>
+ #include <string.h>
  
 +#if defined(__HVX_ARCH__) && __HVX_ARCH__ < 73
 +// Bring-up on a Snapdragon 888 (v68) showed both flags must be 0: with src bypass on, the first
@@ -19231,10 +19149,10 @@ index 28d0611..6834c93 100644
      desc->dst_comp       = 0;
      desc->order          = 0;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-utils.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-utils.h
-index 1952aaa..e54eeb1 100644
+index 2a64bd4..140060a 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-utils.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-utils.h
-@@ -206,6 +206,22 @@ static inline void hmx_interleave_cols_to_tiles(__fp16 * restrict tiles_out,
+@@ -339,6 +339,22 @@ static inline void hmx_interleave_cols_to_tiles(__fp16 * restrict tiles_out,
  }
  
  // --- HMX inline asm macros for load-store packetization ---
@@ -19257,15 +19175,16 @@ index 1952aaa..e54eeb1 100644
  #define HMX_LOAD_MPY_F16(act, wt, range)              \
      "{\n"                                             \
      "    activation.hf = mxmem(" act ", " range ")\n" \
-@@ -226,5 +242,6 @@ static inline void hmx_interleave_cols_to_tiles(__fp16 * restrict tiles_out,
+@@ -359,6 +375,7 @@ static inline void hmx_interleave_cols_to_tiles(__fp16 * restrict tiles_out,
  
  #define HMX_CLRACC_F16() \
      "mxclracc.hf\n"
 +#endif // HTP_HAS_HMX
  
- #endif // HMX_UTILS_H
+ // --- Fixed-point INT HMX inline asm macros and helpers (v73+) ---
+ 
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
-index e87a30d..e07a01f 100644
+index cf77413..82fdf08 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-base.h
 @@ -9,6 +9,45 @@
@@ -19314,8 +19233,8 @@ index e87a30d..e07a01f 100644
  #define hvx_vmem(A)   *((HVX_Vector *)(A))
  #define hvx_vmemu(A)  *((HVX_UVector *)(A))
  
-@@ -210,6 +249,53 @@ static inline HVX_Vector hvx_vec_i16_from_hf_rnd_sat(HVX_Vector vin) {
-     return Q6_Vh_vround_VwVw_sat(vsf_1, vsf_0);
+@@ -294,6 +333,53 @@ static inline HVX_Vector hvx_vec_i32_from_qf32_rnd(HVX_Vector v_qf) {
+ #endif
  }
  
 +#if defined(__HVX_ARCH__) && __HVX_ARCH__ < 73
@@ -19367,12 +19286,12 @@ index e87a30d..e07a01f 100644
 +
  #if __HVX_ARCH__ < 79
  
- static inline HVX_VectorPair hvx_vec_mpyacc_f32_f16(HVX_VectorPair acc, HVX_Vector x, HVX_Vector y)
+ static inline HVX_VectorPair hvx_vec_mpy_f32_f16(HVX_Vector x, HVX_Vector y)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-inverse.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-inverse.h
-index 256a884..982247c 100644
+index 312881b..1b4e278 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-inverse.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-inverse.h
-@@ -207,4 +207,15 @@ DEFINE_HVX_INV_OP_VARIANTS(hvx_inverse_f16, hvx_inverse_f16_loop_body)
+@@ -219,4 +219,15 @@ DEFINE_HVX_INV_OP_VARIANTS(hvx_inverse_f16, hvx_inverse_f16_loop_body)
  HVX_INV_DISPATCHER(hvx_inverse_f32)
  HVX_INV_DISPATCHER(hvx_inverse_f16)
  
@@ -19389,7 +19308,7 @@ index 256a884..982247c 100644
 +
  #endif // HVX_INVERSE_H
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
-index e39ca33..3619534 100644
+index 4535b79..f0f2166 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-mm-kernels-tiled.h
 @@ -26,6 +26,10 @@ static inline void quantize_block_f32_q8_1_tiled_impl(float * restrict x, uint8_
@@ -19403,7 +19322,7 @@ index e39ca33..3619534 100644
  
      HVX_Vector vx0_qf = Q6_Vqf32_vsub_VsfVsf(vx[0], zero);
      HVX_Vector vx1_qf = Q6_Vqf32_vsub_VsfVsf(vx[1], zero);
-@@ -149,6 +153,10 @@ static inline void quantize_block_f32_q8_0_tiled(float * restrict x, uint8_t * r
+@@ -150,6 +154,10 @@ static inline void quantize_block_f32_q8_0_tiled(float * restrict x, uint8_t * r
      HVX_Vector vmax1_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[1]));
      HVX_Vector vmax2_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[2]));
      HVX_Vector vmax3_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[3]));
@@ -19414,8 +19333,8 @@ index e39ca33..3619534 100644
  
      HVX_Vector vx0_qf = Q6_Vqf32_vsub_VsfVsf(vx[0], zero);
      HVX_Vector vx1_qf = Q6_Vqf32_vsub_VsfVsf(vx[1], zero);
-@@ -1147,6 +1155,183 @@ static void tiled_vec_dot_q4_0_32x2(const uint32_t n, float * restrict s0, float
-     }
+@@ -1380,6 +1388,183 @@ static void tiled_vec_dot_q4_0_32x2_packed(const uint32_t n, void * restrict s0,
+     store_row(s1, valid_rows, v_sum_float_c1, sz1);
  }
  
 +#if defined(__HVX_ARCH__) && __HVX_ARCH__ < 73
@@ -19471,9 +19390,10 @@ index e39ca33..3619534 100644
 +
 +        #pragma unroll
 +        for (int i = 0; i < 4; i++) {
-+            HVX_VectorPair v_W_pair = unpack_and_interleave_4bit_x2(vptr[i], mask_h4);
-+            HVX_Vector v_W0 = Q6_Vb_vsub_VbVb(Q6_V_lo_W(v_W_pair), i8);
-+            HVX_Vector v_W1 = Q6_Vb_vsub_VbVb(Q6_V_hi_W(v_W_pair), i8);
++            // 0.13.1 tile layout (accum_4bit_32x2): low nibbles pair with act[2i], high with act[2i+1];
++            // the rc12 unpack_and_interleave_4bit_x2 interleave no longer exists upstream.
++            HVX_Vector v_W0 = Q6_Vb_vsub_VbVb(Q6_V_vand_VV(vptr[i], mask_h4), i8);
++            HVX_Vector v_W1 = Q6_Vb_vsub_VbVb(Q6_Vub_vlsr_VubR(vptr[i], 4), i8);
 +
 +            s0a = Q6_Vw_vrmpyacc_VwVbVb(s0a, v_W0, a0[i * 2 + 0]);
 +            s0b = Q6_Vw_vrmpyacc_VwVbVb(s0b, v_W1, a0[i * 2 + 1]);
@@ -19547,9 +19467,8 @@ index e39ca33..3619534 100644
 +
 +        #pragma unroll
 +        for (int i = 0; i < 4; i++) {
-+            HVX_VectorPair v_W_pair = unpack_and_interleave_4bit_x2(vptr[i], mask_h4);
-+            HVX_Vector v_W0 = Q6_V_lo_W(v_W_pair);
-+            HVX_Vector v_W1 = Q6_V_hi_W(v_W_pair);
++            HVX_Vector v_W0 = Q6_V_vand_VV(vptr[i], mask_h4);
++            HVX_Vector v_W1 = Q6_Vub_vlsr_VubR(vptr[i], 4);
 +
 +            s0a = Q6_Vw_vrmpyacc_VwVbVb(s0a, v_W0, a0[i * 2 + 0]);
 +            s0b = Q6_Vw_vrmpyacc_VwVbVb(s0b, v_W1, a0[i * 2 + 1]);
@@ -19595,14 +19514,14 @@ index e39ca33..3619534 100644
 +}
 +#endif // __HVX_ARCH__ < 73
 +
- static void tiled_vec_dot_q4_1_32x1(const uint32_t n, float * restrict s, const void * restrict vx, const void * restrict vy, uint32_t valid_rows, const float * restrict sz) {
+ static void tiled_vec_dot_q4_1_32x1(const uint32_t n, void * restrict s, const void * restrict vx, const void * restrict vy, uint32_t valid_rows, const void * restrict sz, hvx_tiled_store_row_fn_t store_row) {
      const uint8_t * restrict tile_ptr = vx;
      const uint8_t * restrict y_q = vy;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-quant.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-quant.h
-index b0ca6ec..3439cea 100644
+index 4a4930a..9e90df0 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-quant.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-quant.h
-@@ -31,6 +31,10 @@ static inline void hvx_quantize_row_q8_0_f32(void * restrict dst_ptr, const floa
+@@ -41,6 +41,10 @@ static inline void hvx_quantize_row_q8_0_f32(void * restrict dst_ptr, const floa
          HVX_Vector vmax1_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[1]));
          HVX_Vector vmax2_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[2]));
          HVX_Vector vmax3_sf = hvx_vec_reduce_max_f32(hvx_vec_abs_f32(vx[3]));
@@ -19611,10 +19530,10 @@ index b0ca6ec..3439cea 100644
 +        vmax2_sf = hvx_vec_clamp_amax_f32(vmax2_sf);
 +        vmax3_sf = hvx_vec_clamp_amax_f32(vmax3_sf);
  
-         HVX_Vector vx0_qf = Q6_Vqf32_vsub_VsfVsf(vx[0], zero);
-         HVX_Vector vx1_qf = Q6_Vqf32_vsub_VsfVsf(vx[1], zero);
+         HVX_Vector vmax01_hf = hvx_vec_f32_to_f16(vmax0_sf, vmax1_sf);
+         HVX_Vector vmax23_hf = hvx_vec_f32_to_f16(vmax2_sf, vmax3_sf);
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-sigmoid.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-sigmoid.h
-index 3f253a0..62af1e3 100644
+index c34583d..11a599a 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-sigmoid.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hvx-sigmoid.h
 @@ -14,8 +14,12 @@ static inline HVX_Vector hvx_vec_fast_sigmoid_f32(HVX_Vector v) {
@@ -19632,7 +19551,7 @@ index 3f253a0..62af1e3 100644
      HVX_Vector xx     = Q6_Vqf32_vmpy_Vqf32Vqf32(x, x);
  
      HVX_Vector v1 = Q6_Vqf32_vmpy_VsfVsf(Q6_Vsf_equals_Vqf32(xx), Q6_V_vsplat_R(FAST_SIGMOID_C2));
-@@ -56,8 +60,12 @@ static inline HVX_Vector hvx_vec_fast_sigmoid_f32_2it(HVX_Vector v) {
+@@ -135,8 +139,12 @@ static inline HVX_Vector hvx_vec_fast_sigmoid_f32_2it(HVX_Vector v) {
      v = Q6_Vqf32_vmpy_VsfVsf(v, Q6_V_vsplat_R(FAST_SIGMOID_LOG2F));
      v = Q6_Vqf32_vmpy_VsfVsf(Q6_Vsf_equals_Vqf32(v), Q6_V_vsplat_R(FAST_SIGMOID_C3));
  
@@ -19648,10 +19567,10 @@ index 3f253a0..62af1e3 100644
  
      HVX_Vector v1 = Q6_Vqf32_vmpy_VsfVsf(Q6_Vsf_equals_Vqf32(xx), Q6_V_vsplat_R(FAST_SIGMOID_C2));
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/lightning-indexer-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/lightning-indexer-ops.c
-index 5d60c50..ad4e202 100644
+index 13cb862..9e689eb 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/lightning-indexer-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/lightning-indexer-ops.c
-@@ -821,7 +821,7 @@ static void lid_hmx_worker(const htp_thread_t * th, void * data) {
+@@ -891,7 +891,7 @@ static void lid_hmx_worker(const htp_thread_t * th, void * data) {
                  for (uint32_t rt = 0; rt < n_rt; ++rt) {
                      asm volatile(HMX_CLRACC_F16());
                      lid_hmx_dot(kt + rt * dot_stride, qw, job->n_dot);
@@ -19661,10 +19580,10 @@ index 5d60c50..ad4e202 100644
              }
  
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 712e898..a165bd6 100644
+index 2f5de99..e763ffb 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -452,6 +452,12 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -449,6 +449,12 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
          FARF(ERROR, "invalid power-mode %u, falling back to burst", (unsigned) power_mode);
          power_mode = HTP_POWER_MODE_BURST;
      }
@@ -19677,7 +19596,7 @@ index 712e898..a165bd6 100644
      const struct htp_power_profile * pwr = &htp_power_profiles[power_mode];
      FARF(ALWAYS, "power-mode %u : dcvs-enable %d bus[%u,%u,%u] core[%u,%u,%u] sleep-disable %d hmx[%u,%u,%u]",
           (unsigned) power_mode, (int) pwr->dcvs_enable,
-@@ -568,6 +574,11 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -571,6 +577,11 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      ctx->dsp_queue   = dsp_queue;
  
      err = vtcm_alloc(ctx, vtcm_size);
@@ -19689,7 +19608,7 @@ index 712e898..a165bd6 100644
      if (err != AEE_SUCCESS) {
          FARF(ERROR, "Unable to allocate VTCM");
          htp_iface_stop(handle);
-@@ -647,8 +658,8 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -653,8 +664,8 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
          }
      }
  #else
@@ -19700,7 +19619,7 @@ index 712e898..a165bd6 100644
          HAP_power_request_t request;
          memset(&request, 0, sizeof(HAP_power_request_t));
          request.type         = HAP_power_set_HMX;
-@@ -793,7 +804,11 @@ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_
+@@ -821,7 +832,11 @@ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_
  
      *n_threads = n_threads_val;
      *n_hvx     = n_hvx_val;
@@ -19712,7 +19631,7 @@ index 712e898..a165bd6 100644
  
      *vtcm_size = vtcm_query_size();
  
-@@ -1448,6 +1463,24 @@ static void process_ops(struct htp_context * ctx) {
+@@ -1473,6 +1488,24 @@ static void process_ops(struct htp_context * ctx) {
  
      vtcm_acquire(ctx);
  
@@ -19737,76 +19656,89 @@ index 712e898..a165bd6 100644
      while (!atomic_load(&ctx->vtcm_needs_release) && !atomic_load(&ctx->killed)) {
          struct htp_opbatch_req req;
          uint32_t r_size = sizeof(req);
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-index ea05937..f6c9885 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.c
-@@ -99,6 +99,11 @@ struct htp_mm_context {
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hvx.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hvx.c
+index 34ef0ad..84bb6ad 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hvx.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hvx.c
+@@ -41,6 +41,14 @@ struct htp_mm_context {
           const void * restrict vy0, const void * restrict vy1, uint32_t valid_rows,
-          const float * restrict sz0, const float * restrict sz1);
+          const void * restrict sz0, const void * restrict sz1, hvx_tiled_store_row_fn_t store_row);
  
-+    // optional (NULL if unavailable): four consecutive output rows / activation columns, no bias
++    // v68/v69 x4 (HTP_MM_FLAG_X4): 4 activation columns per weight tile, raw f32
++    // store only. NULL unless hvx_mm_matmul sets it for q4_0/q4_1/q4_k. The nx
++    // path deliberately does not use it: per-weight kernels would need an nx
++    // array, as its init loop would overwrite a single pointer (last weight wins).
 +    void (*vec_dot_32x4)(const uint32_t n, float * restrict s, const size_t s_stride,
-+         const void * restrict vx,
-+         const void * restrict vy, const size_t y_stride, uint32_t valid_rows);
++         const void * restrict vx, const void * restrict vy, const size_t y_stride,
++         uint32_t valid_rows);
 +
-     // Precomputed values
-     uint32_t src0_nrows_per_hvx;
-     uint32_t src0_row_start;
-@@ -324,6 +329,13 @@ static void hvx_mm_2d_tiled(const htp_thread_t * th, unsigned int nth, unsigned
+     void (*vec_dot_32x1_nx[HTP_OP_MAX_OUTPUTS])(const uint32_t n, void * restrict s,
+          const void * restrict vx,
+          const void * restrict vy, uint32_t valid_rows,
+@@ -156,6 +164,13 @@ static void hvx_mm_2d_tiled(const htp_thread_t * th, unsigned int nth, unsigned
+         return;
+     }
  
-         htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, ct);
-         uint32_t ir1 = 0;
-+        if (mmctx->vec_dot_32x4 && !src2) {
-+            for (; ir1 + 3 < act_nrows; ir1 += 4) {
-+                const uint8_t * restrict act_col0 = (const uint8_t *) (act_data + ir1 * act_stride);
-+                float * restrict dst_row0 = (float *) (dst->data + ((cur_m_start + ir1) * dst_row_size));
-+                mmctx->vec_dot_32x4(ne10, &dst_row0[ct * 32], dst_row_size, w_tile, act_col0, act_stride, valid_rows);
-+            }
-+        }
-         for (; ir1 + 1 < act_nrows; ir1 += 2) {
-             const uint8_t * restrict act_col0 = (const uint8_t *) (act_data + (ir1+0) * act_stride);
-             const uint8_t * restrict act_col1 = (const uint8_t *) (act_data + (ir1+1) * act_stride);
-@@ -529,6 +541,13 @@ static void hvx_mm_nx_2d_tiled(const htp_thread_t * th, unsigned int nth, unsign
++    // x4 writes raw f32 rows (no bias/scale/f16 epilogue) and assumes the
++    // unpacked 640 B tile stride, so it is only valid for the f32-none store
++    // on non-packed tiles. Packed q4_0 (K % 64 == 0) stays on 32x2/32x1.
++    const bool use_x4 = mmctx->vec_dot_32x4 != NULL &&
++                        mmctx->store_row == hvx_tiled_store_row_f32_none &&
++                        !htp_mm_hvx_use_packed_tiles(src0->type, ne00);
++
+     dma_queue_push(dma_q, dma_make_data(vtcm_src0_ptr, src0_row + (dma_addr_t) ct_start * tile_row_stride),
+                    aligned_tile_size, tile_size, tile_size, n_k_tiles_w);
  
-             htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, ct);
-             uint32_t ir1 = 0;
-+            if (mmctx->vec_dot_32x4) {
-+                for (; ir1 + 3 < act_nrows; ir1 += 4) {
-+                    const uint8_t * restrict act_col0 = (const uint8_t *) (act_data + ir1 * act_stride);
-+                    float * restrict dst_row0 = (float *) (dst->data + (ir1 * dst_row_size));
-+                    mmctx->vec_dot_32x4(ne10, &dst_row0[ct * 32], dst_row_size, w_tile, act_col0, act_stride, valid_rows);
+@@ -172,6 +187,12 @@ static void hvx_mm_2d_tiled(const htp_thread_t * th, unsigned int nth, unsigned
+         for (uint32_t m0 = 0; m0 < act_nrows; m0 += 32) {
+             const uint32_t m_cnt = MIN(32u, act_nrows - m0);
+             uint32_t r = 0;
++            if (use_x4) {
++                for (; r + 3 < m_cnt; r += 4) {
++                    mmctx->vec_dot_32x4(ne10, (float *) (vtcm_dst_ptr + (size_t) r * 128), 128, w_tile,
++                                        act_data + (m0 + r) * act_stride, act_stride, valid_rows);
 +                }
 +            }
-             for (; ir1 + 1 < act_nrows; ir1 += 2) {
-                 const uint8_t * restrict act_col0 = (const uint8_t *) (act_data + (ir1+0) * act_stride);
-                 const uint8_t * restrict act_col1 = (const uint8_t *) (act_data + (ir1+1) * act_stride);
-@@ -923,6 +942,13 @@ static void hvx_mm_4d_tiled(const htp_thread_t * th, unsigned int nth, unsigned
-                 const uint32_t batch_nrows    = m_last - m_first;
+             for (; r + 1 < m_cnt; r += 2) {
+                 const uint8_t * restrict act_col0 = (const uint8_t *) (act_data + (m0 + r + 0) * act_stride);
+                 const uint8_t * restrict act_col1 = (const uint8_t *) (act_data + (m0 + r + 1) * act_stride);
+@@ -875,6 +896,11 @@ static void hvx_mm_4d_tiled(const htp_thread_t * th, unsigned int nth, unsigned
+         return;
+     }
  
-                 uint32_t ir1 = 0;
-+                if (mmctx->vec_dot_32x4) {
-+                    for (; ir1 + 3 < batch_nrows; ir1 += 4) {
-+                        const uint8_t * restrict act_col0 = (const uint8_t *) (act_data + (chunk_m_offset + ir1) * act_stride);
-+                        float * restrict dst_row0 = (float *) (dst_batch_base + (dst_m_offset + ir1) * dst_row_size);
-+                        mmctx->vec_dot_32x4(ne10, &dst_row0[ct * 32], dst_row_size, w_tile, act_col0, act_stride, valid_rows);
++    // Same x4 guards as hvx_mm_2d_tiled: f32-none store, non-packed tiles.
++    const bool use_x4 = mmctx->vec_dot_32x4 != NULL &&
++                        mmctx->store_row == hvx_tiled_store_row_f32_none &&
++                        !htp_mm_hvx_use_packed_tiles(src0->type, ne00);
++
+     const uint32_t total_batches = ne12 * ne13;
+     const uint32_t b_start = fastdiv(cur_m_start, &kparams->div_ne1);
+     uint32_t b_end = fastdiv(cur_m_start + cur_m_rows + ne11 - 1, &kparams->div_ne1);
+@@ -934,6 +960,12 @@ static void hvx_mm_4d_tiled(const htp_thread_t * th, unsigned int nth, unsigned
+                 for (uint32_t m0 = 0; m0 < batch_nrows; m0 += 32) {
+                     const uint32_t m_cnt = MIN(32u, batch_nrows - m0);
+                     uint32_t r = 0;
++                    if (use_x4) {
++                        for (; r + 3 < m_cnt; r += 4) {
++                            mmctx->vec_dot_32x4(ne10, (float *) (vtcm_dst_ptr + (size_t) r * 128), 128, w_tile,
++                                                act_data + (chunk_m_offset + m0 + r) * act_stride, act_stride, valid_rows);
++                        }
 +                    }
-+                }
-                 for (; ir1 + 1 < batch_nrows; ir1 += 2) {
-                     const uint8_t * restrict act_col0 = (const uint8_t *) (act_data + (chunk_m_offset + ir1 + 0) * act_stride);
-                     const uint8_t * restrict act_col1 = (const uint8_t *) (act_data + (chunk_m_offset + ir1 + 1) * act_stride);
-@@ -1666,6 +1692,7 @@ static void hvx_mm_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
- }
+                     for (; r + 1 < m_cnt; r += 2) {
+                         const uint8_t * restrict act_col0 = (const uint8_t *) (act_data + (chunk_m_offset + m0 + r + 0) * act_stride);
+                         const uint8_t * restrict act_col1 = (const uint8_t *) (act_data + (chunk_m_offset + m0 + r + 1) * act_stride);
+@@ -1707,6 +1739,7 @@ static void hvx_mm_id_nx_tiled(const htp_thread_t * th, unsigned int nth, unsign
  
- static int hvx_mm_init_tiled_vec_dot(struct htp_mm_context * mmctx, enum htp_data_type type) {
+ static int hvx_mm_init_tiled_vec_dot(struct htp_mm_context * mmctx, enum htp_data_type type, uint32_t ne00) {
+     const bool packed = htp_mm_hvx_use_packed_tiles(type, ne00);
 +    mmctx->vec_dot_32x4 = NULL;
      switch (type) {
          case HTP_TYPE_Q4_0:
              mmctx->type         = "q4_0_tiled-f32";
-@@ -1851,6 +1878,15 @@ static int hvx_mm_matmul(struct htp_ops_context * octx) {
-             if (hvx_mm_init_tiled_vec_dot(mmctx, src0->type) != 0) {
+@@ -1913,6 +1946,16 @@ int hvx_mm_matmul(struct htp_ops_context * octx) {
                  return HTP_STATUS_NO_SUPPORT;
              }
+ 
 +#ifdef HTP_HAVE_Q4_0_X4
 +            if (kparams->flags & HTP_MM_FLAG_X4) {
 +                if (src0->type == HTP_TYPE_Q4_0) {
@@ -19816,41 +19748,37 @@ index ea05937..f6c9885 100644
 +                }
 +            }
 +#endif
- 
++
              const uint32_t qk = HTP_MM_ACT_BLOCK_K;
              const uint32_t nb = (ne10 + qk - 1) / qk;
+             const uint32_t total_nb = act_nrows * nb;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
-index 94441cf..2762f4d 100644
+index 00a7289..f23afa0 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
-@@ -58,10 +58,13 @@ enum htp_mm_kernel_type {
+@@ -152,6 +152,7 @@ enum htp_mm_flags {
+     HTP_MM_FLAG_GROUPED  = (1u << 2), // Grouped batched HMX-F16 layout
+     HTP_MM_FLAG_SWAP     = (1u << 3), // Swap small-K operands (short = src1)
+     HTP_MM_FLAG_PAD_K    = (1u << 4), // Zero-pad flat weight K to 32 in VTCM
++    HTP_MM_FLAG_X4       = (1u << 5), // HVX tiled q4_0/q4_1: 4 activation columns per weight tile (v68/v69 only)
  };
  
  // Op-specific struct for precomputed matmul params
-+// htp_mm_kernel_params.flags
-+#define HTP_MM_FLAG_X4 0x01  // HVX tiled q4_0: process 4 activation columns per weight tile (v68/v69 only)
-+
- struct htp_mm_kernel_params {
-     uint8_t  kernel_type;        // enum htp_mm_kernel_type
-     uint8_t  pipeline;           // 1 = pipelined execution, 0 = standard
--    uint8_t  unused;             // reserved
-+    uint8_t  flags;              // HTP_MM_FLAG_*
-     uint8_t  n_hmx;              // 1 = use HMX, 0 = use HVX
- 
-     uint8_t  n_hvx;              // Number of threads to spawn
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c
-index 19ade22..28986b3 100644
+index 29309d4..c61082e 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c
-@@ -1275,6 +1275,18 @@ static void unary_thread_row_block(const htp_thread_t * th, unsigned int nth, un
- 
-     dma_queue * dma_q = th->dma_q;
+@@ -3850,6 +3850,20 @@ static void unary_thread_row_block(const htp_thread_t * th, unsigned int nth, un
+     void *    in_buf[2]      = { src0_vtcm_data, src0_vtcm_data + uctx->src0_vtcm_half_size };
+     void *    out_buf[2]     = { dst_vtcm_data,  dst_vtcm_data  + uctx->dst_vtcm_half_size };
  
 +#if defined(HTP_DEBUG)
 +    // v68 bring-up: show where the VTCM buffers are and check that this thread can write to them.
++    // (Before the pipe runs, so the probe writes are overwritten by the DMA/compute like the old loop.)
 +    FARF(HIGH, "unary-rb[%u]: rows %u..%u BLOCK %u vtcm_src0 %p vtcm_dst %p half-src %zu half-dst %zu data_src %llx data_dst %llx",
-+         ith, src0_start_row, src0_end_row, BLOCK, (void *) src0_vtcm_data, (void *) dst_vtcm_data,
-+         src0_vtcm_half_size, dst_vtcm_half_size, (unsigned long long) data_src, (unsigned long long) data_dst);
++         ith, src0_start_row, src0_end_row, uctx->block, (void *) src0_vtcm_data, (void *) dst_vtcm_data,
++         uctx->src0_vtcm_half_size, uctx->dst_vtcm_half_size,
++         (unsigned long long) uctx->data_src0, (unsigned long long) uctx->data_dst);
 +    FARF(HIGH, "unary-rb[%u]: probe write src0_vtcm", ith);
 +    *(volatile uint32_t *) src0_vtcm_data = 0;
 +    FARF(HIGH, "unary-rb[%u]: probe write dst_vtcm", ith);
@@ -19858,30 +19786,14 @@ index 19ade22..28986b3 100644
 +    FARF(HIGH, "unary-rb[%u]: probes ok", ith);
 +#endif
 +
-     for (uint32_t ir = src0_start_row, vtcm_idx = 0; ir < src0_end_row && vtcm_idx < 2; vtcm_idx++) {
-         const uint32_t block_size = unary_block_size(ir, src0_end_row, BLOCK, src0_contig, ne01, div_ne01);
- 
-@@ -1298,9 +1310,15 @@ static void unary_thread_row_block(const htp_thread_t * th, unsigned int nth, un
- 
-         void * dst_vtcm  = (void *) (uintptr_t) dma_queue_pop(dma_q).src;
-         void * src0_vtcm = (void *) (uintptr_t) dma_queue_pop(dma_q).dst;
-+#if defined(HTP_DEBUG)
-+        FARF(HIGH, "unary-rb[%u]: popped dst_vtcm %p src0_vtcm %p block %u : computing", ith, dst_vtcm, src0_vtcm, block_size);
-+#endif
- 
-         htp_trace_event_start(tr, HTP_TRACE_EVT_HVX_COMP, ir);
-         compute(src0_vtcm, dst_vtcm, block_size, uctx);
-+#if defined(HTP_DEBUG)
-+        FARF(HIGH, "unary-rb[%u]: compute done", ith);
-+#endif
-         htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, ir);
- 
-         const size_t dst_off = (size_t) ir * nb1;
+     struct unary_row_pipe_state s = {
+         .uctx           = uctx,
+         .data_src0      = uctx->data_src0,
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
-index 0ea4a82..4610ace 100644
+index b2fc841..48fad56 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -508,10 +508,10 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -514,10 +514,10 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
      const int64_t t_start = ggml_time_us();
  
      NSError * error = nil;
@@ -19894,7 +19806,7 @@ index 0ea4a82..4610ace 100644
          NSURL * libURL = [NSURL fileURLWithPath:path_lib];
          GGML_LOG_INFO("%s: loading '%s'\n", __func__, [path_lib UTF8String]);
  
-@@ -552,7 +552,7 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -558,7 +558,7 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
      }
  
      // no pre-compiled metallib: fall back to compiling each kernel source separately
@@ -19903,22 +19815,259 @@ index 0ea4a82..4610ace 100644
  
      NSString * path_resource = [[NSProcessInfo processInfo].environment objectForKey:@"GGML_METAL_PATH_RESOURCES"];
      if (path_resource) {
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
-index 6dd93a1..f361f6a 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
-@@ -47,6 +47,7 @@ typedef const void * (*get_adreno_bin_kernel_func_t)(
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.cpp
+index 879cfe4..ba4a827 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.cpp
+@@ -5,6 +5,10 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <fstream>
++#include <stdexcept>
++
++std::recursive_mutex g_cl_init_mutex;
++std::recursive_mutex g_cl_kernels_mutex;
+ 
+ std::string read_file(const std::string &path) {
+     std::ifstream ifs(path);
+@@ -19,6 +23,20 @@ std::string read_file(const std::string &path) {
+     return text;
+ }
+ 
++// Name of the first kernel in an OpenCL C source, for diagnostics only.
++static std::string cl_first_kernel_name(const char * src) {
++    const char * p = strstr(src, "kernel void ");
++    if (!p) {
++        return "?";
++    }
++    p += strlen("kernel void ");
++    std::string name;
++    while (*p && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) {
++        name.push_back(*p++);
++    }
++    return name.empty() ? std::string("?") : name;
++}
++
+ // fatal=false returns NULL on compile failure instead of aborting; used for
+ // optional FA variants that may exhaust the Adreno compiler at large DK.
+ // when the compiler returns CL_OUT_OF_HOST_MEMORY/CL_OUT_OF_RESOURCES (seen with DK>=256/512)
+@@ -57,11 +75,31 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
+             continue;
+         }
+ 
++        // Transient compiler failures (host memory / resources) on older Adreno drivers:
++        // retry once without optimizations, which needs far less compiler memory.
++        if (transient && compile_opts.find("-cl-opt-disable") == std::string::npos) {
++            GGML_LOG_WARN("ggml_opencl: compile failed (err=%d) for program starting with kernel %s, retrying once with -cl-opt-disable\n",
++                err, cl_first_kernel_name(program_buffer).c_str());
++            const std::string fallback_opts = compile_opts + " -cl-opt-disable";
++            cl_int err2 = CL_SUCCESS;
++            cl_program p2 = clCreateProgramWithSource(ctx, 1, (const char**)&program_buffer, &program_size, &err2);
++            if (err2 >= 0 && p2 != nullptr) {
++                err2 = clBuildProgram(p2, 0, NULL, fallback_opts.c_str(), NULL, NULL);
++                if (err2 == CL_SUCCESS) {
++                    GGML_LOG_WARN("ggml_opencl: program starting with kernel %s built without optimizations\n",
++                        cl_first_kernel_name(program_buffer).c_str());
++                    clReleaseProgram(p);
++                    return p2;
++                }
++                clReleaseProgram(p2);
++            }
++        }
++
+         clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_size);
+         program_log = (char*) malloc(log_size + 1);
+         program_log[log_size] = '\0';
+         clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, log_size + 1, program_log, NULL);
+-        GGML_LOG_ERROR("ggml_opencl: kernel compile error (err=%d)%s%s:\n\n%s\n", err, tag ? " building " : "", tag ? tag : "", program_log);
++        GGML_LOG_ERROR("ggml_opencl: kernel compile error (err=%d)%s%s, program starting with kernel %s:\n\n%s\n", err, tag ? " building " : "", tag ? tag : "", cl_first_kernel_name(program_buffer).c_str(), program_log);
+         free(program_log);
+         clReleaseProgram(p);
+         if (fatal) {
+@@ -72,6 +110,85 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
+     return NULL;
+ }
+ 
++// Init-time kernel build failures are collected here so one run reports every program the
++// driver cannot compile, instead of dying on the first one (see
++// build_program_from_source_cached). Only touched under g_cl_kernels_mutex.
++static std::vector<std::string> g_cl_failed_programs;
++static bool g_cl_collect_failures = false;
++
++// Builds a program of empty stand-in kernels with the same names as the kernels in `src`, so
++// the init code can keep creating kernels. The stand-ins must never run or be cached:
++// load_cl_kernels() throws after loading if any program was replaced by one.
++// Kernel names may be macro-generated in 0.13.1 sources (SSM_KNAME, KNAME,
++// Q6K_O4_NAME, ... via a #define in the source or -DNAME=<kernel> in the
++// compile options, or a DECLARE_...(kernel_...) macro invocation), so those
++// spellings are collected too; a stub missing a requested name would abort
++// in CL_CHECK at clCreateKernel and defeat the collect-all-failures point.
++static cl_program cl_make_stub_program(cl_context ctx, const char * src, const std::string & compile_opts) {
++    std::vector<std::string> names;
++    const auto add_name = [&names](const std::string & n) {
++        if (!n.empty() && std::find(names.begin(), names.end(), n) == names.end()) {
++            names.push_back(n);
++        }
++    };
++    const auto ident_at = [](const char * p) {
++        std::string n;
++        while (*p && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) {
++            n.push_back(*p++);
++        }
++        return n;
++    };
++    std::vector<std::string> macro_names;
++    for (const char * q = src; (q = strstr(q, "kernel void ")) != nullptr; ) {
++        q += strlen("kernel void ");
++        const std::string n = ident_at(q);
++        add_name(n);
++        macro_names.push_back(n);
++    }
++    for (const std::string & macro : macro_names) {
++        // #define MACRO <kernel> in the source (possibly several, #ifdef'd)
++        const std::string define = "#define " + macro + " ";
++        for (const char * q = src; (q = strstr(q, define.c_str())) != nullptr; ) {
++            q += define.size();
++            while (*q == ' ' || *q == '\t') { q++; }
++            add_name(ident_at(q));
++        }
++        // -DMACRO=<kernel> in the compile options
++        const std::string opt = "-D" + macro + "=";
++        const size_t pos = compile_opts.find(opt);
++        if (pos != std::string::npos) {
++            add_name(ident_at(compile_opts.c_str() + pos + opt.size()));
++        }
++    }
++    // Macro invocations naming the kernel: DECLARE_...(kernel_..., ...)
++    for (const char * prefix : {"(kernel_", "(flash_"}) {
++        for (const char * q = src; (q = strstr(q, prefix)) != nullptr; ) {
++            q += 1;
++            add_name(ident_at(q));
++        }
++    }
++    if (names.empty()) {
++        return nullptr;
++    }
++    std::string stub;
++    for (const auto & n : names) {
++        stub += "__kernel void " + n + "(void) {}\n";
++    }
++    const char * stub_c = stub.c_str();
++    size_t stub_len = stub.size();
++    cl_int err = CL_SUCCESS;
++    cl_program prog = clCreateProgramWithSource(ctx, 1, &stub_c, &stub_len, &err);
++    if (err < 0 || prog == nullptr) {
++        return nullptr;
++    }
++    err = clBuildProgram(prog, 0, NULL, "", NULL, NULL);
++    if (err != CL_SUCCESS) {
++        clReleaseProgram(prog);
++        return nullptr;
++    }
++    return prog;
++}
++
+ static cl_program build_program_from_source_cached(ggml_backend_opencl_context * backend_ctx, const char * program_buffer, const std::string & compile_opts, bool fatal, const char * tag, cl_command_queue retry_queue, bool * cache_hit) {
+     cl_context   ctx = backend_ctx->context;
+     cl_device_id dev = backend_ctx->device;
+@@ -82,7 +199,26 @@ static cl_program build_program_from_source_cached(ggml_backend_opencl_context *
+         backend_ctx->program_cache, ctx, dev, program_buffer, compile_opts);
+     const bool hit = p != nullptr;
+     if (!hit) {
+-        p = build_program_from_source_ex(ctx, dev, program_buffer, compile_opts, fatal, tag, retry_queue);
++        // Never exit(1) the whole app on a compile failure: the error is already logged by the
++        // helper. A caller that asked for fatal=false (optional kernels) gets nullptr and
++        // decides itself. Otherwise, while load_cl_kernels() runs, record the failure and
++        // stand in empty kernels so every failing program is reported in one go (it throws
++        // afterwards). Anywhere else, throw right away so a stand-in kernel can never run.
++        p = build_program_from_source_ex(ctx, dev, program_buffer, compile_opts, /*fatal=*/false, tag, retry_queue);
++        if (p == nullptr && fatal) {
++            const std::string first_kernel = cl_first_kernel_name(program_buffer);
++            if (g_cl_collect_failures) {
++                g_cl_failed_programs.push_back(first_kernel);
++                cl_program stub = cl_make_stub_program(ctx, program_buffer, compile_opts);
++                if (stub != nullptr) {
++                    if (cache_hit != nullptr) {
++                        *cache_hit = false;
++                    }
++                    return stub;  // deliberately not cached
++                }
++            }
++            throw std::runtime_error("ggml_opencl: kernel compile failed (program starting with kernel " + first_kernel + ")");
++        }
+ 
+         // Best-effort save of the freshly-built binary (no-op if cache disabled).
+         if (p != nullptr) {
+@@ -879,6 +1015,11 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
+         return;
+     }
+ 
++    struct collect_failures_guard {
++        collect_failures_guard()  { g_cl_failed_programs.clear(); g_cl_collect_failures = true; }
++        ~collect_failures_guard() { g_cl_collect_failures = false; }
++    } collect_guard;
++
+     GGML_LOG_INFO("ggml_opencl: loading OpenCL kernels");
+     ggml_cl_load_kernels_add(backend_ctx);
+     ggml_cl_load_kernels_add_id(backend_ctx);
+@@ -943,5 +1084,19 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
+     ggml_cl_load_kernels_unary_ext(backend_ctx);
+     ggml_cl_load_kernels_flash_attn(backend_ctx);
+     GGML_LOG_CONT("\n");
++
++    if (!g_cl_failed_programs.empty()) {
++        std::string list;
++        for (const auto & k : g_cl_failed_programs) {
++            list += (list.empty() ? "" : ", ") + k;
++        }
++        const std::string msg = "ggml_opencl: " + std::to_string(g_cl_failed_programs.size()) +
++            " kernel program(s) failed to compile on this driver (first kernel of each): " + list +
++            "; the OpenCL backend cannot be used";
++        g_cl_failed_programs.clear();
++        GGML_LOG_ERROR("%s\n", msg.c_str());
++        throw std::runtime_error(msg);
++    }
++
+     backend_ctx->kernels_loaded = true;
+ }
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.h
+index 97e2744..8cd3bcb 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.h
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.h
+@@ -34,6 +34,7 @@ typedef const void * (*get_adreno_bin_kernel_func_t)(
+ #include <inttypes.h>
+ #include <string.h>
+ 
++#include <algorithm>
+ #include <cstddef>
+ #include <cstdint>
+ #include <limits>
+@@ -42,6 +43,7 @@ typedef const void * (*get_adreno_bin_kernel_func_t)(
+ #include <cmath>
+ #include <map>
  #include <memory>
- #include <charconv>
- #include <mutex>
-+#include <thread>
++#include <mutex>
  #include <regex>
  #include <set>
  #include <tuple>
-@@ -451,6 +452,82 @@ static void populateProfilingInfo(
+@@ -204,8 +206,9 @@ struct ggml_cl_image2d {
+     }
+ };
+ 
+-#ifdef GGML_OPENCL_PROFILING
+-// Profiling
++// Profiling. Always compiled in: GGML_OPENCL_PROFILE=1 turns it on at runtime
++// (summary logged on release); GGML_OPENCL_PROFILING additionally keeps every
++// launch for the csv/json dump.
+ struct ProfilingInfo {
+     std::string op_name;
+     std::string kernel_name;
+@@ -269,7 +272,82 @@ static inline void populateProfilingInfo(
+     info.output_size[2] = tensor->ne[2];
      info.output_size[3] = tensor->ne[3];
  }
- 
+-#endif // GGML_OPENCL_PROFILING
++
 +// Runtime profiling summary (GGML_OPENCL_PROFILE=1). Unlike the compile-time GGML_OPENCL_PROFILING
 +// mode, which dumps every launch into csv/json files in the working directory (unusable on
 +// Android), this aggregates launches by op, kernel and output shape and logs a table when the
@@ -19994,24 +20143,24 @@ index 6dd93a1..f361f6a 100644
 +        launches = busy_ns = gap_small_ns = gap_large_ns = prev_end = 0;
 +    }
 +};
-+
- struct ggml_backend_opencl_context;
  
+ struct ggml_backend_opencl_context;
  #ifdef GGML_OPENCL_USE_ADRENO_KERNELS
-@@ -675,6 +752,9 @@ struct ggml_backend_opencl_context {
-     bool has_khr_subgroup_shuffle = false;
+@@ -556,6 +634,9 @@ struct ggml_backend_opencl_context {
+     bool split_kernel_programs = false;
      bool has_subgroup_shuffle = false;       // cl_khr_subgroup_shuffle or cl_qcom_subgroup_shuffle
      bool has_integer_dot      = false;       // cl_khr_integer_dot_product or cl_qcom_dot_product8
 +    // Experiment switch (GGML_OPENCL_FORCE_Q4_0_DP4A=1): try the dense Q4_0 dp4a prefill GEMM on a
 +    // device whose only int8 dot support is cl_qcom_dot_product8, i.e. has_integer_dot is false.
 +    bool force_q4_0_dp4a      = false;
-     bool has_qcom_subgroup_shuffle = false;  // specifically cl_qcom_subgroup_shuffle
-     bool disable_fusion;
-     bool fuse_mm_glu = true;                     // opt-out GGML_OPENCL_FUSE_MM_GLU=0 (byte-identical gate+up GEMV + GLU, q4_K FFN)
-@@ -1231,6 +1311,11 @@ struct ggml_backend_opencl_context {
-     cl_kernel kernel_mul_mm_q6_k_f32_l4_lm;
-     cl_kernel kernel_mul_mm_iq4_nl_f32_l4_lm;
- 
+     // The dp4a MoE GEMM paths (and the load-time layouts they read) gate on the
+     // capability, not the chip: any Adreno advertising integer dot product.
+     bool adreno_dp4a_moe() const {
+@@ -801,7 +882,11 @@ struct ggml_backend_opencl_context {
+     ggml_cl_buffer prealloc_gdn_state; // state hand-over from the chunk scan to the recurrent tail
+     ggml_opencl_ssm_scan_kernels ssm_scan = {};
+     ggml_opencl_timestep_embedding_kernels timestep_embedding = {};
+-#ifdef GGML_OPENCL_PROFILING
 +    // Per-launch profiling: on for GGML_OPENCL_PROFILE=1 (summary logged on release) and always on
 +    // for builds with the compile-time GGML_OPENCL_PROFILING (which also keeps every launch).
 +    bool profiling_enabled = false;
@@ -20020,7 +20169,7 @@ index 6dd93a1..f361f6a 100644
      std::vector<ProfilingInfo> profiling_info;
      std::vector<ProfilingInfo> profiling_results;
  
-@@ -1276,10 +1361,14 @@ struct ggml_backend_opencl_context {
+@@ -847,10 +932,14 @@ struct ggml_backend_opencl_context {
              info.cmd_duration_ns            = cmd_end       - cmd_start;
              info.cmd_complete_duration_ns   = cmd_complete  - cmd_end;
              info.cmd_total_duration_ns      = cmd_complete  - cmd_queued;
@@ -20035,7 +20184,15 @@ index 6dd93a1..f361f6a 100644
          profiling_info.clear();
      }
  
-@@ -1352,19 +1441,18 @@ struct ggml_backend_opencl_context {
+@@ -899,7 +988,6 @@ struct ggml_backend_opencl_context {
+         fprintf(ftrace, "]\n");
+         fclose(ftrace);
+     }
+-#endif // GGML_OPENCL_PROFILING
+ 
+     size_t get_kernel_workgroup_size(cl_kernel kernel) const {
+         size_t workgroup_size = 0;
+@@ -924,19 +1012,19 @@ struct ggml_backend_opencl_context {
                  return;
              }
          }
@@ -20056,6 +20213,7 @@ index 6dd93a1..f361f6a 100644
 +                flush_profiling_batch();
 +            }
 +        } else {
++            GGML_UNUSED(tensor);
 +            CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, NULL));
          }
 -#else
@@ -20065,9 +20223,9 @@ index 6dd93a1..f361f6a 100644
      }
  
      const void * get_adreno_bin_kernel(const std::string &kernel_name, size_t *bin_size) const {
-@@ -1542,11 +1630,14 @@ struct ggml_backend_opencl_context {
-                 fa.fd_partial.buffer = nullptr;
-                 fa.fd_partial.size = 0;
+@@ -1053,11 +1141,14 @@ struct ggml_backend_opencl_context {
+                 CL_CHECK(clReleaseMemObject(fa.gmem_counters));
+                 fa.gmem_counters = nullptr;
              }
 +            if (profiling_enabled) {
 +                flush_profiling_batch();
@@ -20083,171 +20241,54 @@ index 6dd93a1..f361f6a 100644
              // release pooled image1d_buffer views over KV cache layers.
              for (auto & kv : kq_img_pool) {
                  if (kv.second.image)      { CL_CHECK(clReleaseMemObject(kv.second.image)); }
-@@ -1588,6 +1679,20 @@ inline std::string read_file(const std::string &path) {
-     return text;
- }
+@@ -2568,6 +2659,18 @@ struct ggml_backend_opencl_buffer_context {
+ };
  
-+// Name of the first kernel in an OpenCL C source, for diagnostics only.
-+static std::string cl_first_kernel_name(const char * src) {
-+    const char * p = strstr(src, "kernel void ");
-+    if (!p) {
-+        return "?";
-+    }
-+    p += strlen("kernel void ");
-+    std::string name;
-+    while (*p && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) {
-+        name.push_back(*p++);
-+    }
-+    return name.empty() ? std::string("?") : name;
-+}
-+
- // fatal=false returns NULL on compile failure instead of aborting; used for
- // optional FA variants that may exhaust the Adreno compiler at large DK.
- // when the compiler returns CL_OUT_OF_HOST_MEMORY/CL_OUT_OF_RESOURCES (seen with DK>=256/512)
-@@ -1626,11 +1731,31 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
-             continue;
-         }
- 
-+        // Transient compiler failures (host memory / resources) on older Adreno drivers:
-+        // retry once without optimizations, which needs far less compiler memory.
-+        if (transient && compile_opts.find("-cl-opt-disable") == std::string::npos) {
-+            GGML_LOG_WARN("ggml_opencl: compile failed (err=%d) for program starting with kernel %s, retrying once with -cl-opt-disable\n",
-+                err, cl_first_kernel_name(program_buffer).c_str());
-+            const std::string fallback_opts = compile_opts + " -cl-opt-disable";
-+            cl_int err2 = CL_SUCCESS;
-+            cl_program p2 = clCreateProgramWithSource(ctx, 1, (const char**)&program_buffer, &program_size, &err2);
-+            if (err2 >= 0 && p2 != nullptr) {
-+                err2 = clBuildProgram(p2, 0, NULL, fallback_opts.c_str(), NULL, NULL);
-+                if (err2 == CL_SUCCESS) {
-+                    GGML_LOG_WARN("ggml_opencl: program starting with kernel %s built without optimizations\n",
-+                        cl_first_kernel_name(program_buffer).c_str());
-+                    clReleaseProgram(p);
-+                    return p2;
-+                }
-+                clReleaseProgram(p2);
-+            }
-+        }
-+
-         clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_size);
-         program_log = (char*) malloc(log_size + 1);
-         program_log[log_size] = '\0';
-         clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, log_size + 1, program_log, NULL);
--        GGML_LOG_ERROR("ggml_opencl: kernel compile error (err=%d)%s%s:\n\n%s\n", err, tag ? " building " : "", tag ? tag : "", program_log);
-+        GGML_LOG_ERROR("ggml_opencl: kernel compile error (err=%d)%s%s, program starting with kernel %s:\n\n%s\n", err, tag ? " building " : "", tag ? tag : "", cl_first_kernel_name(program_buffer).c_str(), program_log);
-         free(program_log);
-         clReleaseProgram(p);
-         if (fatal) {
-@@ -1641,6 +1766,62 @@ static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev,
-     return NULL;
- }
- 
-+#include <algorithm>
-+#include <stdexcept>
-+#include <vector>
-+
-+// Init-time kernel build failures are collected here so one run reports every program the
-+// driver cannot compile, instead of dying on the first one (see build_program_from_source).
-+static std::vector<std::string> g_cl_failed_programs;
-+static bool g_cl_collect_failures = false;
+ std::string read_file(const std::string & path);
 +
 +// First-time set-up of a device's OpenCL context (ggml_cl_init) and kernels (the one-time compile,
 +// ~30 s on a cold cache with the Adreno driver) can run on two threads: the model-load path and the
 +// background warm-up started by ggml_backend_opencl_reg(). Both go through these locks, so a model
 +// loaded while the warm-up is still compiling just waits for the same work instead of duplicating
 +// or racing it. They are separate so that code that only needs the context is not held up behind a
-+// long kernel compile. g_cl_kernels_mutex also covers the lazy argmax/argsort loaders (run from
-+// supports_op), which share the program cache and the failure-collection globals above.
-+static std::recursive_mutex g_cl_init_mutex;
-+static std::mutex           g_cl_kernels_mutex;
++// long kernel compile. g_cl_kernels_mutex also covers the lazy argmax/argsort/pad loaders (run from
++// supports_op), which share the program cache and the failure-collection state in cl-common.cpp;
++// it is recursive because load_cl_kernels() itself calls the pad loader.
++extern std::recursive_mutex g_cl_init_mutex;
++extern std::recursive_mutex g_cl_kernels_mutex;
 +
-+// Builds a program of empty stand-in kernels with the same names as the kernels in `src`, so
-+// the init code can keep creating kernels. The stand-ins must never run or be cached:
-+// load_cl_kernels() throws after loading if any program was replaced by one.
-+static cl_program cl_make_stub_program(cl_context ctx, const char * src) {
-+    std::vector<std::string> names;
-+    for (const char * q = src; (q = strstr(q, "kernel void ")) != nullptr; ) {
-+        q += strlen("kernel void ");
-+        std::string n;
-+        while (*q && ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') || *q == '_')) {
-+            n.push_back(*q++);
-+        }
-+        if (!n.empty() && std::find(names.begin(), names.end(), n) == names.end()) {
-+            names.push_back(n);
-+        }
-+    }
-+    if (names.empty()) {
-+        return nullptr;
-+    }
-+    std::string stub;
-+    for (const auto & n : names) {
-+        stub += "__kernel void " + n + "(void) {}\n";
-+    }
-+    const char * stub_c = stub.c_str();
-+    size_t stub_len = stub.size();
-+    cl_int err = CL_SUCCESS;
-+    cl_program prog = clCreateProgramWithSource(ctx, 1, &stub_c, &stub_len, &err);
-+    if (err < 0 || prog == nullptr) {
-+        return nullptr;
-+    }
-+    err = clBuildProgram(prog, 0, NULL, "", NULL, NULL);
-+    if (err != CL_SUCCESS) {
-+        clReleaseProgram(prog);
-+        return nullptr;
-+    }
-+    return prog;
-+}
-+
- static cl_program build_program_from_source(ggml_backend_opencl_context * backend_ctx, const char* program_buffer, const std::string &compile_opts) {
-     cl_context   ctx = backend_ctx->context;
-     cl_device_id dev = backend_ctx->device;
-@@ -1653,12 +1834,25 @@ static cl_program build_program_from_source(ggml_backend_opencl_context * backen
-         return p_cached;
+ cl_program build_program_from_source(
+         ggml_backend_opencl_context * backend_ctx, const char * program_buffer,
+         const std::string & compile_opts, bool fatal = true,
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
+index 5bb0d89..bcc4b86 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp
+@@ -5,6 +5,8 @@
+ #include <climits>
+ #include <fstream>
+ #include <mutex>
++#include <stdexcept>
++#include <thread>
+ 
+ #if GGML_OPENCL_TARGET_VERSION >= 210 && !defined(_WIN32) && !defined(GGML_OPENCL_STATIC)
+ #include "libdl.h"
+@@ -644,12 +646,7 @@ static void ggml_opencl_print_backend_info(ggml_backend_opencl_device_context *
+ #endif // GGML_OPENCL_USE_ADRENO_KERNELS
+ 
+     if (backend_ctx->adreno_use_large_buffer) {
+-        if (!backend_ctx->adreno_has_large_buffer) {
+-            GGML_LOG_INFO("ggml_opencl: Adreno large buffer requested but not supported by driver, will use regular buffer\n");
+-            backend_ctx->adreno_use_large_buffer = false;
+-        } else {
+-            GGML_LOG_INFO("ggml_opencl: Adreno large buffer enabled\n");
+-        }
++        GGML_LOG_INFO("ggml_opencl: Adreno large buffer enabled\n");
      }
  
--    cl_program p = build_program_from_source_ex(ctx, dev, program_buffer, compile_opts, /*fatal=*/true);
-+    // Never exit(1) the whole app on a compile failure: the error is already logged by the
-+    // helper. While load_cl_kernels() runs, record the failure and stand in empty kernels so
-+    // every failing program is reported in one go (it throws afterwards). Anywhere else, throw
-+    // right away so a stand-in kernel can never run.
-+    cl_program p = build_program_from_source_ex(ctx, dev, program_buffer, compile_opts, /*fatal=*/false);
-+    if (p == nullptr) {
-+        const std::string first_kernel = cl_first_kernel_name(program_buffer);
-+        if (g_cl_collect_failures) {
-+            g_cl_failed_programs.push_back(first_kernel);
-+            cl_program stub = cl_make_stub_program(ctx, program_buffer);
-+            if (stub != nullptr) {
-+                return stub;  // deliberately not cached
-+            }
-+        }
-+        throw std::runtime_error("ggml_opencl: kernel compile failed (program starting with kernel " + first_kernel + ")");
-+    }
- 
-     // Best-effort save of the freshly-built binary (no-op if cache disabled).
--    if (p != nullptr) {
--        cl_program_cache_try_save(backend_ctx->program_cache, p, dev, program_buffer, compile_opts);
--    }
-+    cl_program_cache_try_save(backend_ctx->program_cache, p, dev, program_buffer, compile_opts);
-     return p;
- }
- 
-@@ -1689,6 +1883,7 @@ static cl_program build_program_from_binary(cl_context ctx, cl_device_id dev, co
- }
- 
- static void load_cl_kernels_argmax(ggml_backend_opencl_context *backend_ctx) {
-+    std::lock_guard<std::mutex> kernels_lock(g_cl_kernels_mutex);
-     auto opencl_c_std =
-         std::string("CL") + std::to_string(backend_ctx->opencl_c_version.major) + "." + std::to_string(backend_ctx->opencl_c_version.minor);
-     std::string compile_opts = std::string("-cl-std=") + opencl_c_std;
-@@ -1744,6 +1939,7 @@ static std::string ggml_cl_q3_k_mm_options(const ggml_backend_opencl_context * b
- }
- 
- static void load_cl_kernels_argsort(ggml_backend_opencl_context *backend_ctx) {
-+    std::lock_guard<std::mutex> kernels_lock(g_cl_kernels_mutex);
-     // compiler options for general kernels
-     auto opencl_c_std =
-         std::string("CL") + std::to_string(backend_ctx->opencl_c_version.major) + "." + std::to_string(backend_ctx->opencl_c_version.minor);
-@@ -1969,11 +2165,28 @@ static std::string ggml_opencl_make_compile_opts(const ggml_backend_opencl_conte
-     return compile_opts;
+     if (dev_ctx->opfilter) {
+@@ -758,6 +755,18 @@ static bool ggml_opencl_is_device_supported(ggml_backend_dev_t dev) {
+     return true;
  }
  
 +static bool ggml_opencl_compiler_accepts(cl_context ctx, cl_device_id dev, const std::string & compile_opts) {
@@ -20262,189 +20303,10 @@ index 6dd93a1..f361f6a 100644
 +    return err == CL_SUCCESS;
 +}
 +
- static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     if (backend_ctx->kernels_loaded) {
-         return;
-     }
- 
-+    struct collect_failures_guard {
-+        collect_failures_guard()  { g_cl_failed_programs.clear(); g_cl_collect_failures = true; }
-+        ~collect_failures_guard() { g_cl_collect_failures = false; }
-+    } collect_guard;
-+
-     cl_int err;
-     const std::string & compile_opts = backend_ctx->kernel_compile_opts;
-     const std::string opencl_c_std = "CL" + std::to_string(backend_ctx->opencl_c_version.major) +
-@@ -5151,7 +5364,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_q3_k_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_q3_k_q8_1_dp4a.cl.h"
-@@ -5169,7 +5382,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_q2_0_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_q2_0_q8_1_dp4a.cl.h"
-@@ -5187,7 +5400,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq4_xs_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq4_xs_q8_1_dp4a.cl.h"
-@@ -5309,7 +5522,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq1_s_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq1_s_q8_1_dp4a.cl.h"
-@@ -5396,7 +5609,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq1_m_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq1_m_q8_1_dp4a.cl.h"
-@@ -5464,7 +5677,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq3_s_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq3_s_q8_1_dp4a.cl.h"
-@@ -5551,7 +5764,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq3_xxs_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq3_xxs_q8_1_dp4a.cl.h"
-@@ -5638,7 +5851,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq2_s_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq2_s_q8_1_dp4a.cl.h"
-@@ -5656,7 +5869,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq2_xs_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq2_xs_q8_1_dp4a.cl.h"
-@@ -5674,7 +5887,7 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     }
- 
-     // gemm_noshuffle_iq2_xxs_q8_1_dp4a
--    {
-+    if (backend_ctx->has_integer_dot) {
- #ifdef GGML_OPENCL_EMBED_KERNELS
-         const std::string kernel_src {
-             #include "gemm_noshuffle_iq2_xxs_q8_1_dp4a.cl.h"
-@@ -6380,6 +6593,43 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-         CL_CHECK((backend_ctx->kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4 = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4", &err), err));
-         CL_CHECK(clReleaseProgram(prog));
-         GGML_LOG_CONT(".");
-+    } else if (backend_ctx->force_q4_0_dp4a) {
-+        // Experiment: devices that only expose cl_qcom_dot_product8 (e.g. Adreno 660 with the 819
-+        // driver) have has_integer_dot == false, so this kernel is normally never built. Try anyway,
-+        // with and without the macro that the kernel's #pragma is guarded by. A compiler or device
-+        // that cannot do it just leaves the kernel unset, and the dense Q4_0 GEMM stays on its
-+        // normal path.
-+#ifdef GGML_OPENCL_EMBED_KERNELS
-+        const std::string kernel_src {
-+            #include "gemm_noshuffle_q4_0_q8_1_dp4a.cl.h"
-+        };
-+#else
-+        const std::string kernel_src = read_file("gemm_noshuffle_q4_0_q8_1_dp4a.cl");
-+#endif
-+        for (const char * extra : {"", " -Dcl_khr_integer_dot_product=1"}) {
-+            const char * how = extra[0] ? "with the extension macro defined" : "as is";
-+            cl_program prog = build_program_from_source_ex(backend_ctx->context, backend_ctx->device,
-+                kernel_src.c_str(), compile_opts + extra, /*fatal=*/false);
-+            if (!prog) {
-+                GGML_LOG_WARN("ggml_opencl: forced Q4_0 dp4a prefill kernel does not build %s\n", how);
-+                continue;
-+            }
-+            cl_int err_a = CL_SUCCESS, err_b = CL_SUCCESS;
-+            cl_kernel kernel_a = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_q8_1_dp4a", &err_a);
-+            cl_kernel kernel_b = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4", &err_b);
-+            clReleaseProgram(prog);
-+            if (err_a == CL_SUCCESS && err_b == CL_SUCCESS) {
-+                backend_ctx->kernel_gemm_noshuffle_q4_0_q8_1_dp4a = kernel_a;
-+                backend_ctx->kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4 = kernel_b;
-+                GGML_LOG_INFO("ggml_opencl: forced Q4_0 dp4a prefill kernel built %s\n", how);
-+                break;
-+            }
-+            if (kernel_a) { clReleaseKernel(kernel_a); }
-+            if (kernel_b) { clReleaseKernel(kernel_b); }
-+        }
-+        if (!backend_ctx->kernel_gemm_noshuffle_q4_0_q8_1_dp4a) {
-+            GGML_LOG_WARN("ggml_opencl: forced Q4_0 dp4a prefill kernel unavailable, staying on the normal Q4_0 path\n");
-+        }
-     }
- 
-     // gemv_noshuffle_iq4_nl_f32
-@@ -7703,6 +7953,20 @@ static void load_cl_kernels(ggml_backend_opencl_context *backend_ctx) {
-     load_cl_kernels_gemm_coopk(backend_ctx);
- #endif // GGML_OPENCL_USE_ADRENO_KERNELS
-     GGML_LOG_CONT("\n");
-+
-+    if (!g_cl_failed_programs.empty()) {
-+        std::string list;
-+        for (const auto & k : g_cl_failed_programs) {
-+            list += (list.empty() ? "" : ", ") + k;
-+        }
-+        const std::string msg = "ggml_opencl: " + std::to_string(g_cl_failed_programs.size()) +
-+            " kernel program(s) failed to compile on this driver (first kernel of each): " + list +
-+            "; the OpenCL backend cannot be used";
-+        g_cl_failed_programs.clear();
-+        GGML_LOG_ERROR("%s\n", msg.c_str());
-+        throw std::runtime_error(msg);
-+    }
-+
-     backend_ctx->kernels_loaded = true;
- }
- 
-@@ -9059,12 +9323,7 @@ static void ggml_opencl_print_backend_info(ggml_backend_opencl_device_context *
- #endif // GGML_OPENCL_USE_ADRENO_KERNELS
- 
-     if (backend_ctx->adreno_use_large_buffer) {
--        if (!backend_ctx->adreno_has_large_buffer) {
--            GGML_LOG_INFO("ggml_opencl: Adreno large buffer requested but not supported by driver, will use regular buffer\n");
--            backend_ctx->adreno_use_large_buffer = false;
--        } else {
--            GGML_LOG_INFO("ggml_opencl: Adreno large buffer enabled\n");
--        }
-+        GGML_LOG_INFO("ggml_opencl: Adreno large buffer enabled\n");
-     }
- 
-     if (dev_ctx->opfilter) {
-@@ -9160,6 +9419,8 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+ // Initialize device if it is supported (returns nullptr if it is not).
+ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+     GGML_ASSERT(dev);
+@@ -767,6 +776,8 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
      GGML_ASSERT(dev_ctx->platform);
      GGML_ASSERT(dev_ctx->device);
  
@@ -20453,7 +20315,7 @@ index 6dd93a1..f361f6a 100644
      if (dev_ctx->backend_ctx) {
          return dev_ctx->backend_ctx;
      }
-@@ -9247,6 +9508,14 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -898,6 +909,14 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
      backend_ctx->has_integer_dot =
          strstr(ext_buffer.data(), "cl_khr_integer_dot_product") != NULL;
  
@@ -20465,10 +20327,10 @@ index 6dd93a1..f361f6a 100644
 +        }
 +    }
 +
-     cl_uint base_align_in_bits;
-     CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_MEM_BASE_ADDR_ALIGN, sizeof(cl_uint), &base_align_in_bits, NULL));
-     GGML_ASSERT(base_align_in_bits % 8u == 0);
-@@ -9287,8 +9556,21 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+     backend_ctx->alignment       = dev_ctx->alignment;
+     backend_ctx->global_mem_size = dev_ctx->global_mem_size;
+     backend_ctx->max_alloc_size  = dev_ctx->max_alloc_size;
+@@ -936,8 +955,21 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
  #endif
  
      // determine whether to use large buffer for Adreno
@@ -20476,7 +20338,7 @@ index 6dd93a1..f361f6a 100644
 -                                           backend_ctx->gpu_family == GPU_FAMILY::ADRENO;
 +    // The extension must be checked here, before the compile options below are built:
 +    // they add -qcom-enable-large-buffer, which drivers without cl_qcom_large_buffer
-+    // (e.g. Adreno 660) reject, and a failed kernel build is fatal (exit(1)).
++    // (e.g. Adreno 660) reject, and then every kernel build would fail.
 +    const bool adreno_large_buffer_requested =
 +        getenv("GGML_OPENCL_ADRENO_USE_LARGE_BUFFER") != nullptr &&
 +        backend_ctx->gpu_family == GPU_FAMILY::ADRENO;
@@ -20490,9 +20352,9 @@ index 6dd93a1..f361f6a 100644
 +        backend_ctx->adreno_use_large_buffer = false;
 +    }
  
-     backend_ctx->kernel_compile_opts = ggml_opencl_make_compile_opts(backend_ctx.get());
-     CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_MAX_COMPUTE_UNITS,
-@@ -9349,8 +9631,15 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+ #if GGML_OPENCL_TARGET_VERSION >= 210
+ #if defined(_WIN32) || defined(GGML_OPENCL_STATIC)
+@@ -1023,8 +1055,15 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
      //)));
      cl_command_queue_properties command_queue_props = 0;
  #ifdef GGML_OPENCL_PROFILING
@@ -20509,19 +20371,31 @@ index 6dd93a1..f361f6a 100644
      CL_CHECK((backend_ctx->queue = clCreateCommandQueue(context, device, command_queue_props, &err), err));
  
      // delay kernel loading until the first buffer is created
-@@ -9399,6 +9688,11 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -1065,6 +1104,11 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
          backend_ctx->f16_mrow_rpt = (v == 2 || v == 4 || v == 8 || v == 16) ? v : 1;
      }
  
 +    // Initialise the program cache here, under the init lock, so every user sees it ready: the
-+    // model-load path, the lazy argmax/argsort loaders run from supports_op, and the warm-up thread.
++    // model-load path, the lazy argmax/argsort/pad loaders run from supports_op, and the warm-up thread.
 +    backend_ctx->program_cache = cl_program_cache_init(backend_ctx->device);
 +    backend_ctx->program_cache_initialized = true;
 +
      dev_ctx->backend_ctx = backend_ctx.release();
      return dev_ctx->backend_ctx;
  }
-@@ -17644,14 +17938,23 @@ static const char * ggml_backend_opencl_buffer_type_get_name(ggml_backend_buffer
+@@ -2010,7 +2054,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
+                    op->src[1]->nb[0] == sizeof(float) && op->nb[0] == sizeof(float) &&
+                    (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16);
+         case GGML_OP_CONV_3D:
+-            return (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16) &&
++            // conv3d programs build non-fatally (ops/conv_3d.cpp); if one failed, do not
++            // claim the op so it falls back to CPU. Before kernels load, claim as before.
++            return ((op->src[0]->type == GGML_TYPE_F32 && (!backend_ctx->kernels_loaded || backend_ctx->conv_3d.kernel_conv_3d_f32 != nullptr)) ||
++                    (op->src[0]->type == GGML_TYPE_F16 && (!backend_ctx->kernels_loaded || backend_ctx->conv_3d.kernel_conv_3d_f16_f32 != nullptr))) &&
+                    op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+         case GGML_OP_SSM_CONV:
+             return (op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32);
+@@ -2589,14 +2636,23 @@ static const char * ggml_backend_opencl_buffer_type_get_name(ggml_backend_buffer
      GGML_UNUSED(buffer_type);
  }
  
@@ -20533,7 +20407,7 @@ index 6dd93a1..f361f6a 100644
 +static ggml_backend_opencl_context * ggml_cl_init_with_kernels(ggml_backend_dev_t dev) {
 +    ggml_backend_opencl_context * backend_ctx = ggml_cl_init(dev);
  
-+    std::lock_guard<std::mutex> lock(g_cl_kernels_mutex);
++    std::lock_guard<std::recursive_mutex> lock(g_cl_kernels_mutex);
      if (!backend_ctx->program_cache_initialized) {
          backend_ctx->program_cache = cl_program_cache_init(backend_ctx->device);
          backend_ctx->program_cache_initialized = true;
@@ -20547,7 +20421,7 @@ index 6dd93a1..f361f6a 100644
  
      // clCreateBuffer returns -61 for size 0
      size = std::max(size, (size_t)1);
-@@ -17908,6 +18211,26 @@ static struct ggml_backend_reg_i ggml_backend_opencl_reg_i = {
+@@ -2845,6 +2901,26 @@ static struct ggml_backend_reg_i ggml_backend_opencl_reg_i = {
      /* .get_proc_address = */ NULL,
  };
  
@@ -20574,7 +20448,7 @@ index 6dd93a1..f361f6a 100644
  ggml_backend_reg_t ggml_backend_opencl_reg(void) {
      static std::mutex mutex;
      static ggml_backend_reg reg;
-@@ -17927,6 +18250,14 @@ ggml_backend_reg_t ggml_backend_opencl_reg(void) {
+@@ -2864,6 +2940,14 @@ ggml_backend_reg_t ggml_backend_opencl_reg(void) {
          /* .context     = */ NULL,
      };
  
@@ -20589,18 +20463,223 @@ index 6dd93a1..f361f6a 100644
      return &reg;
  }
  
-@@ -25793,9 +26124,11 @@ static void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_t
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argmax.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argmax.cpp
+index 348677d..fbe0de2 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argmax.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argmax.cpp
+@@ -2,6 +2,7 @@
+ #include "../ops.h"
+ 
+ void ggml_cl_load_kernels_argmax(ggml_backend_opencl_context * backend_ctx) {
++    std::lock_guard<std::recursive_mutex> kernels_lock(g_cl_kernels_mutex);
+     auto opencl_c_std =
+         std::string("CL") + std::to_string(backend_ctx->opencl_c_version.major) + "." + std::to_string(backend_ctx->opencl_c_version.minor);
+     std::string compile_opts = std::string("-cl-std=") + opencl_c_std;
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argsort.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argsort.cpp
+index ee48055..ff7af86 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argsort.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argsort.cpp
+@@ -2,6 +2,7 @@
+ #include "../ops.h"
+ 
+ void ggml_cl_load_kernels_argsort(ggml_backend_opencl_context *backend_ctx) {
++    std::lock_guard<std::recursive_mutex> kernels_lock(g_cl_kernels_mutex);
+     // compiler options for general kernels
+     auto opencl_c_std =
+         std::string("CL") + std::to_string(backend_ctx->opencl_c_version.major) + "." + std::to_string(backend_ctx->opencl_c_version.minor);
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/conv_3d.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/conv_3d.cpp
+index aa7809f..d46b383 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/conv_3d.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/conv_3d.cpp
+@@ -14,13 +14,20 @@ void ggml_cl_load_kernels_conv_3d(ggml_backend_opencl_context * backend_ctx) {
+     const std::string kernel_src_f32 = read_file("conv3d.cl");
+     const std::string kernel_src_f16_f32 = read_file("conv3d_f16_f32.cl");
+ #endif
+-    cl_program prog_f32 = build_program_from_source(backend_ctx, kernel_src_f32.c_str(), compile_opts);
+-    cl_program prog_f16_f32 = build_program_from_source(backend_ctx, kernel_src_f16_f32.c_str(), compile_opts);
++    // Non-fatal: some drivers cannot compile conv3d; a missing kernel leaves the
++    // pointer nullptr and supports_op then declines CONV_3D, so it runs on CPU
++    // instead of taking the whole OpenCL backend down at load time.
++    cl_program prog_f32 = build_program_from_source(backend_ctx, kernel_src_f32.c_str(), compile_opts, /*fatal=*/false, "conv3d");
++    cl_program prog_f16_f32 = build_program_from_source(backend_ctx, kernel_src_f16_f32.c_str(), compile_opts, /*fatal=*/false, "conv3d_f16_f32");
+ 
+-    CL_CHECK((backend_ctx->conv_3d.kernel_conv_3d_f32 = clCreateKernel(prog_f32, "kernel_conv_3d", &err), err));
+-    CL_CHECK((backend_ctx->conv_3d.kernel_conv_3d_f16_f32 = clCreateKernel(prog_f16_f32, "kernel_conv_3d", &err), err));
+-    CL_CHECK(clReleaseProgram(prog_f32));
+-    CL_CHECK(clReleaseProgram(prog_f16_f32));
++    if (prog_f32 != nullptr) {
++        CL_CHECK((backend_ctx->conv_3d.kernel_conv_3d_f32 = clCreateKernel(prog_f32, "kernel_conv_3d", &err), err));
++        CL_CHECK(clReleaseProgram(prog_f32));
++    }
++    if (prog_f16_f32 != nullptr) {
++        CL_CHECK((backend_ctx->conv_3d.kernel_conv_3d_f16_f32 = clCreateKernel(prog_f16_f32, "kernel_conv_3d", &err), err));
++        CL_CHECK(clReleaseProgram(prog_f16_f32));
++    }
+     GGML_LOG_CONT(".");
+ }
+ 
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
+index c09b10e..668a096 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
+@@ -1105,7 +1105,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_q3_k_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_q3_k_q8_1_dp4a.cl.h"
+@@ -1155,7 +1155,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+ #endif
+ 
+     // gemm_noshuffle_q2_0_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_q2_0_q8_1_dp4a.cl.h"
+@@ -1227,7 +1227,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq2_s_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq2_s_q8_1_dp4a.cl.h"
+@@ -1245,7 +1245,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq2_xs_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq2_xs_q8_1_dp4a.cl.h"
+@@ -1263,7 +1263,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq2_xxs_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq2_xxs_q8_1_dp4a.cl.h"
+@@ -1488,7 +1488,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq1_s_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq1_s_q8_1_dp4a.cl.h"
+@@ -1575,7 +1575,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq1_m_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq1_m_q8_1_dp4a.cl.h"
+@@ -1643,7 +1643,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq3_s_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq3_s_q8_1_dp4a.cl.h"
+@@ -1730,7 +1730,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq3_xxs_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq3_xxs_q8_1_dp4a.cl.h"
+@@ -1817,7 +1817,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+     }
+ 
+     // gemm_noshuffle_iq4_xs_q8_1_dp4a
+-    {
++    if (backend_ctx->has_integer_dot) {
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+         const std::string kernel_src {
+             #include "gemm_noshuffle_iq4_xs_q8_1_dp4a.cl.h"
+@@ -2336,6 +2336,43 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+         CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4 = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4", &err), err));
+         CL_CHECK(clReleaseProgram(prog));
+         GGML_LOG_CONT(".");
++    } else if (backend_ctx->force_q4_0_dp4a) {
++        // Experiment: devices that only expose cl_qcom_dot_product8 (e.g. Adreno 660 with the 819
++        // driver) have has_integer_dot == false, so this kernel is normally never built. Try anyway,
++        // with and without the macro that the kernel's #pragma is guarded by. A compiler or device
++        // that cannot do it just leaves the kernel unset, and the dense Q4_0 GEMM stays on its
++        // normal path. fatal=false: a failure here is not collected/thrown by load_cl_kernels.
++#ifdef GGML_OPENCL_EMBED_KERNELS
++        const std::string kernel_src {
++            #include "gemm_noshuffle_q4_0_q8_1_dp4a.cl.h"
++        };
++#else
++        const std::string kernel_src = read_file("gemm_noshuffle_q4_0_q8_1_dp4a.cl");
++#endif
++        for (const char * extra : {"", " -Dcl_khr_integer_dot_product=1"}) {
++            const char * how = extra[0] ? "with the extension macro defined" : "as is";
++            cl_program prog = build_program_from_source(backend_ctx, kernel_src.c_str(),
++                compile_opts + extra, /*fatal=*/false);
++            if (!prog) {
++                GGML_LOG_WARN("ggml_opencl: forced Q4_0 dp4a prefill kernel does not build %s\n", how);
++                continue;
++            }
++            cl_int err_a = CL_SUCCESS, err_b = CL_SUCCESS;
++            cl_kernel kernel_a = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_q8_1_dp4a", &err_a);
++            cl_kernel kernel_b = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4", &err_b);
++            clReleaseProgram(prog);
++            if (err_a == CL_SUCCESS && err_b == CL_SUCCESS) {
++                backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_q8_1_dp4a = kernel_a;
++                backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4 = kernel_b;
++                GGML_LOG_INFO("ggml_opencl: forced Q4_0 dp4a prefill kernel built %s\n", how);
++                break;
++            }
++            if (kernel_a) { clReleaseKernel(kernel_a); }
++            if (kernel_b) { clReleaseKernel(kernel_b); }
++        }
++        if (!backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_q8_1_dp4a) {
++            GGML_LOG_WARN("ggml_opencl: forced Q4_0 dp4a prefill kernel unavailable, staying on the normal Q4_0 path\n");
++        }
+     }
+ 
+     // gemv_noshuffle_iq4_nl_f32
+@@ -5945,9 +5982,11 @@ void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_tensor *
          static const char * q4_0_dense_dp4a_env = getenv("GGML_OPENCL_Q4_0_DENSE_DP4A");
          bool q4_0_dense_dp4a_on = q4_0_dense_dp4a_env
              ? (atoi(q4_0_dense_dp4a_env) != 0)
--            : (backend_ctx->adreno_gen == ADRENO_GPU_GEN::X2E && q4_0_act_vload4_on);
+-            : (ggml_cl_dense_dp4a_default_on(backend_ctx) && q4_0_act_vload4_on);
 -        // dot prod has to be available
 -        q4_0_dense_dp4a_on = backend_ctx->has_integer_dot && q4_0_dense_dp4a_on;
-+            : ((backend_ctx->adreno_gen == ADRENO_GPU_GEN::X2E && q4_0_act_vload4_on) ||
++            : ((ggml_cl_dense_dp4a_default_on(backend_ctx) && q4_0_act_vload4_on) ||
 +               backend_ctx->force_q4_0_dp4a);
 +        // dot prod has to be available (or forced, in which case the kernel pointer below is only
 +        // set if the kernel actually built)
 +        q4_0_dense_dp4a_on = (backend_ctx->has_integer_dot || backend_ctx->force_q4_0_dp4a) && q4_0_dense_dp4a_on;
  
-         if (q4_0_dense_dp4a_on && backend_ctx->kernel_gemm_noshuffle_q4_0_q8_1_dp4a
+         if (q4_0_dense_dp4a_on && backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_q8_1_dp4a
                  && N > 8 && (K % 32 == 0) && (M % 64 == 0)) {
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/pad.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/pad.cpp
+index 0c1bc56..03a02af 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/pad.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/pad.cpp
+@@ -2,6 +2,7 @@
+ #include "../ops.h"
+ 
+ void ggml_cl_load_kernels_pad(ggml_backend_opencl_context * backend_ctx) {
++    std::lock_guard<std::recursive_mutex> kernels_lock(g_cl_kernels_mutex);
+     if (backend_ctx->kernels_loaded_pad) {
+         return;
+     }
