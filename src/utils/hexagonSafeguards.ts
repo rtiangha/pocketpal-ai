@@ -89,10 +89,10 @@ export function estimateAttnScoresBytes(
   metadata?: GGUFMetadata,
 ): number {
   const nHead = positiveNumber(metadata?.n_head) ?? ASSUMED_N_HEAD;
-  const slidingWindow = positiveNumber(metadata?.sliding_window);
-  // A sliding-window model only attends to its window.
-  const span = slidingWindow ? Math.min(nCtx, slidingWindow) : nCtx;
-  return span * nUBatch * nHead * 4;
+  // Do not cap by sliding_window: hybrid models (LFM3: window 256 on some
+  // layers only) still allocate full-context scores on their non-SWA layers,
+  // and the metadata does not say whether every layer is sliding-window.
+  return nCtx * nUBatch * nHead * 4;
 }
 
 /** Bytes of logits (f32) reserved for a micro-batch, or undefined when the vocabulary size is unknown. */

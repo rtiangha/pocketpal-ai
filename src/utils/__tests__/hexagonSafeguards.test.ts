@@ -84,9 +84,9 @@ describe('hexagonSafeguards', () => {
     expect(r.n_ubatch).toBe(128);
   });
 
-  it('does not count a sliding-window model beyond its window', () => {
+  it('does not cap by sliding_window (hybrid models have full-attention layers)', () => {
     const r = applyHexagonSafeguards(base, meta({sliding_window: 256}));
-    expect(r.notes).toEqual([]);
+    expect(r.n_ubatch).toBe(128);
   });
 
   it('never goes below the micro-batch floor', () => {
@@ -226,5 +226,17 @@ describe('hexagonSafeguards', () => {
         hexagonLoadFailureHint({devices: ['HTP0']}, 'file not found'),
       ).toBeUndefined();
     });
+  });
+
+  it('does not cap scores by sliding_window (LFM3 hybrid regression)', () => {
+    // LFM3-1.7B: 16 heads, sliding_window 256 on some layers only.
+    // ctx 32768 FA-off ubatch 512 allocated a 1.21 GiB compute buffer and
+    // failed to map on device because the estimate used the window.
+    const r = applyHexagonSafeguards(
+      {...base, n_ctx: 32768},
+      meta({n_head: 16, sliding_window: 256, architecture: 'lfm3'}),
+    );
+    expect(r.n_ubatch).toBe(128);
+    expect(r.notes.length).toBeGreaterThan(0);
   });
 });
