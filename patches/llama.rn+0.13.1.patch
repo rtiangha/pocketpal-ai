@@ -222,7 +222,7 @@ new file mode 100644
 index 0000000..6315268
 --- /dev/null
 +++ b/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,181 @@
 +# Vulkan (+ libadrenotools / Turnip) support for the rnllama Android variants whose
 +# name ends in `_vulkan`.  Included from android/src/main/rnllama/CMakeLists.txt.
 +#
@@ -232,8 +232,9 @@ index 0000000..6315268
 +#   1. fetches the header-only dependencies (Vulkan-Headers, SPIRV-Headers).  Needs network
 +#      access at configure time unless FETCHCONTENT_SOURCE_DIR_<NAME> points at a local copy.
 +#      libadrenotools and liblinkernsbypass are vendored in third_party/.
-+#   2. builds vulkan-shaders-gen for the HOST and runs it with the NDK's glslc to turn
-+#      vulkan-shaders/*.comp into C++ sources (same procedure as upstream ggml-vulkan).
++#   2. builds vulkan-shaders-gen for the HOST (variant definitions) and embeds the
++#      vulkan-shaders/*.comp sources; Shaderc compiles variants at runtime, as in
++#      upstream ggml-vulkan since llama.cpp b13679 (no glslc precompilation).
 +#   3. adds the ggml-vulkan sources + generated shader sources to the variant.
 +#   4. builds libadrenotools (static) and its hook libraries (hook_impl, main_hook,
 +#      file_redirect_hook, gsl_alloc_hook).  The hook libraries must end up in the app's
@@ -249,7 +250,6 @@ index 0000000..6315268
 +
 +set(RNLLAMA_VULKAN_HEADERS_TAG "vulkan-sdk-1.4.363.0" CACHE STRING "Vulkan-Headers git tag/branch (needs vulkan.hpp)")
 +set(RNLLAMA_SPIRV_HEADERS_TAG  "vulkan-sdk-1.4.363.0" CACHE STRING "SPIRV-Headers git tag/branch")
-+set(RNLLAMA_GLSLC "" CACHE FILEPATH "glslc executable (defaults to the one shipped in the NDK)")
 +
 +set(FETCHCONTENT_QUIET OFF)
 +set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
@@ -309,29 +309,7 @@ index 0000000..6315268
 +    get_property(vulkan_headers_dir GLOBAL PROPERTY RNLLAMA_VULKAN_HEADERS_DIR)
 +    get_property(spirv_headers_dir  GLOBAL PROPERTY RNLLAMA_SPIRV_HEADERS_DIR)
 +
-+    # ---- 2. glslc + host shader generator ---------------------------------------------
-+    if (NOT RNLLAMA_GLSLC)
-+        set(ndk_root "")
-+        if (ANDROID_NDK)
-+            set(ndk_root "${ANDROID_NDK}")
-+        elseif (CMAKE_ANDROID_NDK)
-+            set(ndk_root "${CMAKE_ANDROID_NDK}")
-+        endif ()
-+        file(GLOB glslc_candidates "${ndk_root}/shader-tools/*/glslc")
-+        set(glslc_hint_dirs "")
-+        foreach (candidate ${glslc_candidates})
-+            get_filename_component(candidate_dir ${candidate} DIRECTORY)
-+            list(APPEND glslc_hint_dirs ${candidate_dir})
-+        endforeach ()
-+        find_program(RNLLAMA_GLSLC_FOUND NAMES glslc HINTS ${glslc_hint_dirs} NO_CMAKE_FIND_ROOT_PATH)
-+        set(RNLLAMA_GLSLC "${RNLLAMA_GLSLC_FOUND}")
-+    endif ()
-+    if (NOT RNLLAMA_GLSLC)
-+        message(FATAL_ERROR "rnllama Vulkan: glslc not found. Install the NDK shader-tools "
-+                            "or pass -DRNLLAMA_GLSLC=/path/to/glslc")
-+    endif ()
-+    message(STATUS "rnllama Vulkan: glslc = ${RNLLAMA_GLSLC}")
-+
++    # ---- 2. host shader generator + Shaderc -------------------------------------------
 +    if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
 +        find_program(HOST_C_COMPILER   NAMES cl gcc clang   NO_CMAKE_FIND_ROOT_PATH)
 +        find_program(HOST_CXX_COMPILER NAMES cl g++ clang++ NO_CMAKE_FIND_ROOT_PATH)
@@ -366,45 +344,47 @@ index 0000000..6315268
 +    # ---- 3. generated shaders + backend sources ---------------------------------------
 +    set(genshaders_cmd ${genshaders_dir}/vulkan-shaders-gen)
 +    set(shader_header  ${CMAKE_CURRENT_BINARY_DIR}/ggml-vulkan-shaders.hpp)
++    set(shader_variants ${CMAKE_CURRENT_BINARY_DIR}/ggml-vulkan-shader-variants.cpp)
++    set(shader_sources  ${CMAKE_CURRENT_BINARY_DIR}/ggml-vulkan-shader-sources.cpp)
 +    set(shader_input   ${vk_dir}/vulkan-shaders)
-+    set(shader_spv_out ${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders.spv)
 +
 +    file(GLOB shader_files CONFIGURE_DEPENDS "${shader_input}/*.comp")
++    file(GLOB shader_includes CONFIGURE_DEPENDS "${shader_input}/*.glsl")
 +    file(GLOB shader_gen_sources CONFIGURE_DEPENDS "${shader_input}/*.cpp" "${shader_input}/*.h")
 +
 +    add_custom_command(
-+        OUTPUT ${shader_header}
-+        COMMAND ${genshaders_cmd} --output-dir ${shader_spv_out} --target-hpp ${shader_header}
++        OUTPUT ${shader_header} ${shader_variants}
++        COMMAND ${genshaders_cmd} ${shader_header} ${shader_variants}
 +        DEPENDS ${shader_gen_sources} vulkan-shaders-gen
-+        COMMENT "Generate vulkan shaders header"
-+    )
-+    set(generated_sources ${shader_header})
++        COMMENT "Generate Vulkan shader variant definitions"
++        VERBATIM)
++    add_custom_command(
++        OUTPUT ${shader_sources}
++        COMMAND ${CMAKE_COMMAND} -DINPUT_DIR=${shader_input} -DOUTPUT=${shader_sources}
++                -P ${vk_dir}/cmake/embed-shader-sources.cmake
++        DEPENDS ${shader_files} ${shader_includes} ${vk_dir}/cmake/embed-shader-sources.cmake
++        COMMENT "Embed Vulkan shader sources"
++        VERBATIM)
 +
-+    foreach (shader_full ${shader_files})
-+        get_filename_component(shader_name ${shader_full} NAME)
-+        set(shader_cpp ${CMAKE_CURRENT_BINARY_DIR}/${shader_name}.cpp)
-+        add_custom_command(
-+            OUTPUT  ${shader_cpp}
-+            DEPFILE ${shader_cpp}.d
-+            COMMAND ${genshaders_cmd}
-+                    --glslc      ${RNLLAMA_GLSLC}
-+                    --source     ${shader_full}
-+                    --output-dir ${shader_spv_out}
-+                    --target-hpp ${shader_header}
-+                    --target-cpp ${shader_cpp}
-+            DEPENDS ${shader_full} ${shader_gen_sources} vulkan-shaders-gen
-+            COMMENT "Generate vulkan shaders for ${shader_name}"
-+        )
-+        list(APPEND generated_sources ${shader_cpp})
-+    endforeach ()
++    # Shaderc (runtime shader compilation), built as an external project for the
++    # target toolchain, mirroring upstream ggml-vulkan/cmake/shaderc.cmake.
++    if (NOT TARGET ggml-vulkan::shaderc)
++        find_package(Threads REQUIRED)
++        include(${vk_dir}/cmake/shaderc.cmake)
++        ggml_vk_add_shaderc()
++    endif ()
 +
 +    target_sources(${variant_objects} PRIVATE
 +        ${vk_dir}/ggml-vulkan.cpp
 +        ${vk_dir}/ggml-vulkan-buffers.cpp
++        ${vk_dir}/ggml-vulkan-codegen.cpp
 +        ${vk_dir}/ggml-vulkan-comm.cpp
 +        ${vk_dir}/ggml-vulkan-debug.cpp
++        ${vk_dir}/ggml-vulkan-shaderc.cpp
 +        ${CMAKE_CURRENT_SOURCE_DIR}/vk-selftest.cpp
-+        ${generated_sources}
++        ${shader_header}
++        ${shader_variants}
++        ${shader_sources}
 +    )
 +    target_include_directories(${variant_objects} BEFORE PRIVATE
 +        ${vulkan_headers_dir}
@@ -413,6 +393,7 @@ index 0000000..6315268
 +    target_include_directories(${variant_objects} PRIVATE
 +        ${CMAKE_CURRENT_BINARY_DIR}
 +        ${adreno_dir}/include
++        ${vk_dir}
 +    )
 +    target_compile_options(${variant_objects} PRIVATE
 +        -DGGML_USE_VULKAN
@@ -420,7 +401,7 @@ index 0000000..6315268
 +    )
 +
 +    # ---- 4. link ----------------------------------------------------------------------
-+    target_link_libraries(${target_name} PRIVATE vulkan adrenotools)
++    target_link_libraries(${target_name} PRIVATE vulkan adrenotools ggml-vulkan::shaderc)
 +    message(STATUS "rnllama Vulkan backend enabled for ${target_name}")
 +endfunction()
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
