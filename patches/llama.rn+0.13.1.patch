@@ -222,7 +222,7 @@ new file mode 100644
 index 0000000..6315268
 --- /dev/null
 +++ b/node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,196 @@
 +# Vulkan (+ libadrenotools / Turnip) support for the rnllama Android variants whose
 +# name ends in `_vulkan`.  Included from android/src/main/rnllama/CMakeLists.txt.
 +#
@@ -404,6 +404,16 @@ index 0000000..6315268
 +        -DGGML_USE_VULKAN
 +        -DRNLLAMA_ADRENOTOOLS
 +    )
++
++    # ggml-vulkan-shaderc.cpp includes <shaderc/shaderc.hpp>; the imported
++    # ggml-vulkan::shaderc target carries that include directory, so the
++    # OBJECT target compiling the sources must link it too, not only the
++    # final library, or the compile fails 'shaderc/shaderc.hpp' not found.
++    # Upstream links it to the target compiling ggml-vulkan-shaderc.cpp.
++    # The explicit dependency orders the external project (which populates
++    # the include directory) before the object compile.
++    target_link_libraries(${variant_objects} PRIVATE ggml-vulkan::shaderc)
++    add_dependencies(${variant_objects} ggml-vulkan-shaderc-build)
 +
 +    # ---- 4. link ----------------------------------------------------------------------
 +    target_link_libraries(${target_name} PRIVATE vulkan adrenotools ggml-vulkan::shaderc)
