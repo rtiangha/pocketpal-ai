@@ -202,6 +202,7 @@ describe('ModelStore', () => {
         modelStore.contextInitParams = originalSettings;
         modelStore.context = undefined;
         modelStore.activeModelId = undefined;
+        modelStore.hexagonSafeguardNote = null;
       });
       discover.mockReset().mockResolvedValue([]);
     });
@@ -245,6 +246,81 @@ describe('ModelStore', () => {
         devices: ['HTP2'],
         n_gpu_layers: 0,
       });
+    });
+
+    it('surfaces a visible note when safeguards reduce the micro-batch', async () => {
+      const warning = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      runInAction(() => {
+        modelStore.contextInitParams = {
+          ...modelStore.contextInitParams,
+          n_ctx: 32768,
+          n_batch: 512,
+          n_ubatch: 512,
+          flash_attn_type: 'off',
+        };
+      });
+      const params = await modelStore.getEffectiveContextInitParams(
+        undefined,
+        undefined,
+        {n_head: 16, n_vocab: 128000} as GGUFMetadata,
+        1024 * 1024 * 1024,
+      );
+      expect(params.n_ubatch).toBe(128);
+      expect(modelStore.hexagonSafeguardNote).toContain(
+        'micro-batch 512 -> 128',
+      );
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining('micro-batch 512 -> 128'),
+      );
+      warning.mockRestore();
+    });
+
+    it('surfaces a visible note when safeguards switch flash attention on', async () => {
+      const warning = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      runInAction(() => {
+        modelStore.contextInitParams = {
+          ...modelStore.contextInitParams,
+          n_ctx: 131072,
+          n_batch: 512,
+          n_ubatch: 512,
+          flash_attn_type: 'off',
+        };
+      });
+      const params = await modelStore.getEffectiveContextInitParams(
+        undefined,
+        undefined,
+        {n_head: 32, n_vocab: 32000} as GGUFMetadata,
+        512 * 1024 * 1024,
+      );
+      expect(params.flash_attn_type).toBe('on');
+      expect(modelStore.hexagonSafeguardNote).toContain(
+        'flash attention on',
+      );
+      warning.mockRestore();
+    });
+
+    it('clears a stale safeguard note when nothing is adjusted', async () => {
+      runInAction(() => {
+        modelStore.hexagonSafeguardNote = 'stale note';
+        modelStore.contextInitParams = {
+          ...modelStore.contextInitParams,
+          n_ctx: 4096,
+          n_batch: 512,
+          n_ubatch: 512,
+          flash_attn_type: 'on',
+        };
+      });
+      await modelStore.getEffectiveContextInitParams(
+        undefined,
+        undefined,
+        {n_head: 16, n_vocab: 128000} as GGUFMetadata,
+        1024 * 1024 * 1024,
+      );
+      expect(modelStore.hexagonSafeguardNote).toBeNull();
     });
 
     it.each(['empty', 'missing', 'rejected'])(

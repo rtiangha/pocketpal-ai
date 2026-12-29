@@ -9,6 +9,7 @@ import {
   ChatView,
   ChatSearchBar,
   ErrorSnackbar,
+  HexagonSafeguardNote,
   ModelErrorReportSheet,
   VoiceMemorySheet,
   VoiceModeControlsContext,
@@ -394,6 +395,7 @@ export const ChatScreen: React.FC = observer(() => {
           onDismiss={() => uiStore.clearChatWarning()}
         />
       )}
+      <HexagonSafeguardNote />
       {modelStore.modelLoadError && (
         <ErrorSnackbar
           error={modelStore.modelLoadError}

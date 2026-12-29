@@ -19,6 +19,7 @@ import {ModelAccordion} from './ModelAccordion';
 import {
   DownloadErrorDialog,
   ErrorSnackbar,
+  HexagonSafeguardNote,
   ModelSettingsSheet,
   ModelErrorReportSheet,
   RemoteModelSheet,
@@ -387,6 +388,7 @@ export const ModelsScreen: React.FC = observer(() => {
 
   return (
     <View style={styles.container} testID="models-screen">
+      <HexagonSafeguardNote />
       {/* Show Error Snackbar only if no dialog is visible */}
       {!isShowingErrorDialog && activeError && (
         <ErrorSnackbar

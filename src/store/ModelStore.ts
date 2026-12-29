@@ -341,6 +341,11 @@ class ModelStore {
   downloadError: ErrorState | null = null;
   modelLoadError: ErrorState | null = null;
 
+  // What the Hexagon load safeguards changed for the most recent load
+  // (micro-batch reduced, flash attention switched on), shown briefly so
+  // the adjustment is not silent. Runtime-only; not persisted.
+  hexagonSafeguardNote: string | null = null;
+
   // Memory calibration variables (persisted)
   // Updated at app startup and after model release
   availableMemoryCeiling: number | undefined = undefined;
@@ -774,6 +779,13 @@ class ModelStore {
       params.n_ubatch = hexagon.n_ubatch;
       params.flash_attn_type = hexagon.flash_attn_type;
       hexagon.notes.forEach(note => console.warn(note));
+      runInAction(() => {
+        this.hexagonSafeguardNote = hexagon.notes.join(' ');
+      });
+    } else if (this.hexagonSafeguardNote) {
+      runInAction(() => {
+        this.hexagonSafeguardNote = null;
+      });
     }
 
     // Remove undefined values from the params object
@@ -4320,6 +4332,10 @@ class ModelStore {
 
   clearModelLoadError = () => {
     this.modelLoadError = null;
+  };
+
+  clearHexagonSafeguardNote = () => {
+    this.hexagonSafeguardNote = null;
   };
 
   retryDownload = () => {

@@ -59,6 +59,10 @@ class MockModelStore {
   retryDownload: jest.Mock;
   clearDownloadError: jest.Mock;
   downloadError: ErrorState | null = null;
+  hexagonSafeguardNote: string | null = null;
+  clearHexagonSafeguardNote = () => {
+    this.hexagonSafeguardNote = null;
+  };
   addLocalModel: jest.Mock;
   removeModelByFullPath: jest.Mock;
   setNContext: jest.Mock;

@@ -10,7 +10,7 @@ import {Text, Button, Card, ActivityIndicator, Icon} from 'react-native-paper';
 
 import {submitBenchmark} from '../../api/benchmark';
 
-import {Menu, Dialog, Checkbox} from '../../components';
+import {Menu, Dialog, Checkbox, HexagonSafeguardNote} from '../../components';
 
 import {useTheme} from '../../hooks';
 import {L10nContext} from '../../utils';
@@ -545,6 +545,7 @@ export const BenchmarkScreen: React.FC = observer(() => {
 
   return (
     <SafeAreaView style={styles.container} edges={['bottom']}>
+      <HexagonSafeguardNote />
       <ScrollView style={styles.scrollView}>
         <Card elevation={0} style={styles.card}>
           <Card.Content>
