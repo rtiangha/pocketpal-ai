@@ -249,9 +249,7 @@ describe('ModelStore', () => {
     });
 
     it('surfaces a visible note when safeguards reduce the micro-batch', async () => {
-      const warning = jest
-        .spyOn(console, 'warn')
-        .mockImplementation(() => {});
+      const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
       runInAction(() => {
         modelStore.contextInitParams = {
           ...modelStore.contextInitParams,
@@ -278,9 +276,7 @@ describe('ModelStore', () => {
     });
 
     it('surfaces a visible note when safeguards switch flash attention on', async () => {
-      const warning = jest
-        .spyOn(console, 'warn')
-        .mockImplementation(() => {});
+      const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
       runInAction(() => {
         modelStore.contextInitParams = {
           ...modelStore.contextInitParams,
@@ -297,9 +293,7 @@ describe('ModelStore', () => {
         512 * 1024 * 1024,
       );
       expect(params.flash_attn_type).toBe('on');
-      expect(modelStore.hexagonSafeguardNote).toContain(
-        'flash attention on',
-      );
+      expect(modelStore.hexagonSafeguardNote).toContain('flash attention on');
       warning.mockRestore();
     });
 
