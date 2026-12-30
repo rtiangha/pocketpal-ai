@@ -69,6 +69,7 @@ jobs:
           grep -q "float8 c0" "${OCL}/kernels/gemm_noshuffle_q4_k_f32.cl" || { echo "::error::GEMM f32 accumulation missing; stale patch?"; exit 1; }
           grep -q "dot_acc_sat_4x8packed_su_int" "${OCL}/kernels/gemm_noshuffle_q4_0_q8_1_dp4a.cl" || { echo "::error::qcom-native su dp4a missing; stale patch?"; exit 1; }
           grep -q "scaled x256" "${OCL}/kernels/gemm_noshuffle_q4_0_f32.cl" && { echo "::error::scaled-partials experiment still present; stale patch?"; exit 1; }
+          grep -q "kernel_gemm_noshuffle_q4_0_twopass" "${OCL}/kernels/gemm_noshuffle_q4_0_f32.cl" || { echo "::error::twopass range-split kernel missing; stale patch?"; exit 1; }
           echo "patched OpenCL sources OK"
 
       - name: Fetch upstream llama.cpp and swap in the patched OpenCL backend

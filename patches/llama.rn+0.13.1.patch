@@ -20093,7 +20093,7 @@ index 879cfe4..ba4a827 100644
      backend_ctx->kernels_loaded = true;
  }
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.h
-index 97e2744..fca9879 100644
+index 97e2744..d5921e6 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/cl-common.h
 @@ -34,6 +34,7 @@ typedef const void * (*get_adreno_bin_kernel_func_t)(
@@ -20219,7 +20219,16 @@ index 97e2744..fca9879 100644
      // The dp4a MoE GEMM paths (and the load-time layouts they read) gate on the
      // capability, not the chip: any Adreno advertising integer dot product.
      bool adreno_dp4a_moe() const {
-@@ -801,7 +883,11 @@ struct ggml_backend_opencl_context {
+@@ -626,6 +708,8 @@ struct ggml_backend_opencl_context {
+ 
+     // prealloc buffer for transposing activations
+     ggml_cl_buffer prealloc_act_trans;
++    ggml_cl_buffer prealloc_twopass_flags;    // uchar [k/32][n_padded] tiny-block flags
++    ggml_cl_buffer prealloc_twopass_counters; // int[2] total/tiny block counters
+     // sparse FA: count + idx[cap] + K/V/mask gathered over cap cells
+     ggml_cl_buffer prealloc_flash_attn_sparse;
+     // q8_1-quantized reordered MoE activations for the dp4a prefill GEMM.
+@@ -801,7 +885,11 @@ struct ggml_backend_opencl_context {
      ggml_cl_buffer prealloc_gdn_state; // state hand-over from the chunk scan to the recurrent tail
      ggml_opencl_ssm_scan_kernels ssm_scan = {};
      ggml_opencl_timestep_embedding_kernels timestep_embedding = {};
@@ -20232,7 +20241,7 @@ index 97e2744..fca9879 100644
      std::vector<ProfilingInfo> profiling_info;
      std::vector<ProfilingInfo> profiling_results;
  
-@@ -847,10 +933,14 @@ struct ggml_backend_opencl_context {
+@@ -847,10 +935,14 @@ struct ggml_backend_opencl_context {
              info.cmd_duration_ns            = cmd_end       - cmd_start;
              info.cmd_complete_duration_ns   = cmd_complete  - cmd_end;
              info.cmd_total_duration_ns      = cmd_complete  - cmd_queued;
@@ -20247,7 +20256,7 @@ index 97e2744..fca9879 100644
          profiling_info.clear();
      }
  
-@@ -899,7 +989,6 @@ struct ggml_backend_opencl_context {
+@@ -899,7 +991,6 @@ struct ggml_backend_opencl_context {
          fprintf(ftrace, "]\n");
          fclose(ftrace);
      }
@@ -20255,7 +20264,7 @@ index 97e2744..fca9879 100644
  
      size_t get_kernel_workgroup_size(cl_kernel kernel) const {
          size_t workgroup_size = 0;
-@@ -924,19 +1013,19 @@ struct ggml_backend_opencl_context {
+@@ -924,19 +1015,19 @@ struct ggml_backend_opencl_context {
                  return;
              }
          }
@@ -20286,7 +20295,7 @@ index 97e2744..fca9879 100644
      }
  
      const void * get_adreno_bin_kernel(const std::string &kernel_name, size_t *bin_size) const {
-@@ -1053,11 +1142,14 @@ struct ggml_backend_opencl_context {
+@@ -1053,11 +1144,14 @@ struct ggml_backend_opencl_context {
                  CL_CHECK(clReleaseMemObject(fa.gmem_counters));
                  fa.gmem_counters = nullptr;
              }
@@ -20304,7 +20313,7 @@ index 97e2744..fca9879 100644
              // release pooled image1d_buffer views over KV cache layers.
              for (auto & kv : kq_img_pool) {
                  if (kv.second.image)      { CL_CHECK(clReleaseMemObject(kv.second.image)); }
-@@ -2568,6 +2660,18 @@ struct ggml_backend_opencl_buffer_context {
+@@ -2568,6 +2662,18 @@ struct ggml_backend_opencl_buffer_context {
  };
  
  std::string read_file(const std::string & path);
@@ -20596,7 +20605,7 @@ index fe6f875..3aa8220 100644
      const float d  = amax / 127.0f;
      const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl
-index 1593780..271d81e 100644
+index 1593780..e859a20 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl
 @@ -35,16 +35,16 @@ kernel void kernel_gemm_noshuffle_q4_0_f32(
@@ -20654,6 +20663,153 @@ index 1593780..271d81e 100644
          dequantized_weights.s0 = (((bits4.s0 & (0xF000)) >> 12) - 8) * scale.s0; // dequantize a row of the 16 weights
          dequantized_weights.s1 = (((bits4.s1 & (0xF000)) >> 12) - 8) * scale.s1;
          dequantized_weights.s2 = (((bits4.s2 & (0xF000)) >> 12) - 8) * scale.s2;
+@@ -137,3 +137,146 @@ kernel void kernel_gemm_noshuffle_q4_0_f32(
+         vstore4((float4)(c0.s7, c1.s7, c2.s7, c3.s7), 0, dst + idx);
+     }
+ }
++
++// ---- Two-pass range split (prototype, GGML_OPENCL_TWOPASS_Q4_0) ----
++// Pass 1: classify each (token, 32-wide K block) of the transposed f16
++// activations as tiny when 0 < amax < thresh. Tiny blocks are where half
++// accumulation flushes products to zero (LFM3 gated activations).
++// counters[0] = total blocks, counters[1] = tiny blocks (instrumentation).
++kernel void kernel_twopass_classify_q4_0(
++        global const half * src1_trans, // [k][n_padded]
++        global uchar * flags,           // [k/32][n_padded]
++        global int * counters,
++        int n_padded,
++        int k,
++        float thresh
++) {
++    int token = get_global_id(0);
++    int kb = get_global_id(1);
++    if (token >= n_padded || kb >= k / 32) {
++        return;
++    }
++    float amax = 0.0f;
++    for (int i = 0; i < 32; ++i) {
++        float v = fabs((float)src1_trans[(kb * 32 + i) * n_padded + token]);
++        amax = fmax(amax, v);
++    }
++    uchar tiny = (amax > 0.0f && amax < thresh) ? 1 : 0;
++    flags[kb * n_padded + token] = tiny;
++    atomic_inc(&counters[0]);
++    if (tiny) {
++        atomic_inc(&counters[1]);
++    }
++}
++
++// Pass 2: half8 accumulation for normal blocks; tiny-block lanes are scaled
++// x256 into a separate half8 accumulator (products become normal half, no
++// subnormal flush) and un-scaled in the epilogue merge. The tiny FMA only
++// executes for 32-wide K chunks where at least one of the 8 token lanes is
++// tiny, so cost tracks the tiny-block fraction.
++#ifdef ADRENO_GPU
++REQD_SUBGROUP_SIZE_128
++#endif
++kernel void kernel_gemm_noshuffle_q4_0_twopass(
++        global const ushort * src0_q,
++        global const half  * src0_d,
++        __read_only image1d_buffer_t src1,
++        global float * dst,
++        global const uchar * flags,     // [k/32][n]
++        int m,
++        int n,
++        int k,
++        int n_no_padding
++) {
++    int n_4 = n >> 2;
++    int gy = get_global_id(0);
++    int gx = get_global_id(1);
++    int gx_2 = gx << 2;
++
++    half8 c0 = 0, c1 = 0, c2 = 0, c3 = 0; // normal accumulation
++    half8 t0 = 0, t1 = 0, t2 = 0, t3 = 0; // tiny accumulation, x256
++    half8 B;
++    half4 dequantized_weights;
++    __global const ushort* weight_ptr = src0_q + gx_2;
++    __global const half* scale_ptr = src0_d + gx_2;
++
++    for (int kb = 0; kb < k / 32; ++kb) {
++        global const uchar * f = flags + kb * n + (gy << 3);
++        half8 tiny_mask = (half8)((half)f[0], (half)f[1], (half)f[2], (half)f[3],
++                                  (half)f[4], (half)f[5], (half)f[6], (half)f[7]);
++        int any_tiny = (f[0] | f[1] | f[2] | f[3] | f[4] | f[5] | f[6] | f[7]) != 0;
++        half8 normal_mask = (half8)(1.0h) - tiny_mask;
++
++        for (int ii = 0; ii < 32; ii += 4) {
++            int i = kb * 32 + ii;
++            ushort4 bits4 = vload4(0, weight_ptr + (i/4)*(m));
++            half4 scale = vload4(0, scale_ptr + kb*(m));
++
++            for (int j = 0; j < 4; ++j) {
++                B.s0123 = read_imageh(src1, gy*2 + (i+j)*(n_4));
++                B.s4567 = read_imageh(src1, gy*2 + (i+j)*(n_4)+1);
++                int shift = j * 4;
++                dequantized_weights.s0 = (half)(((bits4.s0 >> shift) & 0x000F) - 8) * scale.s0;
++                dequantized_weights.s1 = (half)(((bits4.s1 >> shift) & 0x000F) - 8) * scale.s1;
++                dequantized_weights.s2 = (half)(((bits4.s2 >> shift) & 0x000F) - 8) * scale.s2;
++                dequantized_weights.s3 = (half)(((bits4.s3 >> shift) & 0x000F) - 8) * scale.s3;
++                if (any_tiny) {
++                    half8 Bn = B * normal_mask;
++                    half8 Bt = B * tiny_mask * (half)256.0h;
++                    c0 += Bn * dequantized_weights.s0;
++                    c1 += Bn * dequantized_weights.s1;
++                    c2 += Bn * dequantized_weights.s2;
++                    c3 += Bn * dequantized_weights.s3;
++                    t0 += Bt * dequantized_weights.s0;
++                    t1 += Bt * dequantized_weights.s1;
++                    t2 += Bt * dequantized_weights.s2;
++                    t3 += Bt * dequantized_weights.s3;
++                } else {
++                    c0 += B * dequantized_weights.s0;
++                    c1 += B * dequantized_weights.s1;
++                    c2 += B * dequantized_weights.s2;
++                    c3 += B * dequantized_weights.s3;
++                }
++            }
++        }
++    }
++
++    // epilogue merge: un-scale tiny accumulator
++    float8 fc0 = convert_float8(c0) + convert_float8(t0) * (1.0f/256.0f);
++    float8 fc1 = convert_float8(c1) + convert_float8(t1) * (1.0f/256.0f);
++    float8 fc2 = convert_float8(c2) + convert_float8(t2) * (1.0f/256.0f);
++    float8 fc3 = convert_float8(c3) + convert_float8(t3) * (1.0f/256.0f);
++
++    int idx = (gy<<3)*m + (gx<<2);
++    if(idx+3 < m*n_no_padding){
++        vstore4((float4)(fc0.s0, fc1.s0, fc2.s0, fc3.s0), 0, dst + idx);
++        idx += m;
++    }
++    if(idx+3 < m*n_no_padding){
++        vstore4((float4)(fc0.s1, fc1.s1, fc2.s1, fc3.s1), 0, dst + idx);
++        idx += m;
++    }
++    if(idx+3 < m*n_no_padding){
++        vstore4((float4)(fc0.s2, fc1.s2, fc2.s2, fc3.s2), 0, dst + idx);
++        idx += m;
++    }
++    if(idx+3 < m*n_no_padding){
++        vstore4((float4)(fc0.s3, fc1.s3, fc2.s3, fc3.s3), 0, dst + idx);
++        idx += m;
++    }
++    if(idx+3 < m*n_no_padding){
++        vstore4((float4)(fc0.s4, fc1.s4, fc2.s4, fc3.s4), 0, dst + idx);
++        idx += m;
++    }
++    if(idx+3 < m*n_no_padding){
++        vstore4((float4)(fc0.s5, fc1.s5, fc2.s5, fc3.s5), 0, dst + idx);
++        idx += m;
++    }
++    if(idx+3 < m*n_no_padding){
++        vstore4((float4)(fc0.s6, fc1.s6, fc2.s6, fc3.s6), 0, dst + idx);
++        idx += m;
++    }
++    if(idx+3 < m*n_no_padding){
++        vstore4((float4)(fc0.s7, fc1.s7, fc2.s7, fc3.s7), 0, dst + idx);
++    }
++}
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_q8_1_dp4a.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_q8_1_dp4a.cl
 index 6418d0f..5a91ab7 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_q8_1_dp4a.cl
@@ -21370,6 +21526,19 @@ index e97be14..efcdd46 100644
      *d = amax / 127.0f;
      const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
      return convert_int4(rint(v * id));
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops.h
+index e7f537e..5eb31f9 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops.h
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops.h
+@@ -697,6 +697,8 @@ struct ggml_opencl_mul_mat_kernels {
+     cl_kernel kernel_transpose_32_buf;
+     cl_kernel kernel_transpose_16_4x1;
+     cl_kernel kernel_gemm_noshuffle_q4_0_f32;
++    cl_kernel kernel_gemm_noshuffle_q4_0_twopass = nullptr;
++    cl_kernel kernel_twopass_classify_q4_0 = nullptr;
+     cl_kernel kernel_gemv_noshuffle_q4_0_f32;
+     cl_kernel kernel_gemv_noshuffle_q4_0_f32_mc3;
+     cl_kernel kernel_gemm_noshuffle_q4_0_f32_32b_trans_ila_a8_bin;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argmax.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argmax.cpp
 index 348677d..fbe0de2 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argmax.cpp
@@ -21426,7 +21595,7 @@ index aa7809f..d46b383 100644
  }
  
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
-index c09b10e..b271fca 100644
+index c09b10e..71f397b 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
 @@ -1105,7 +1105,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
@@ -21519,7 +21688,16 @@ index c09b10e..b271fca 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq4_xs_q8_1_dp4a.cl.h"
-@@ -2336,6 +2336,43 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -2097,6 +2097,8 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+ #endif
+         cl_program prog = build_program_from_source(backend_ctx, kernel_src_CL_gemm.c_str(), compile_opts);
+         CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_f32 = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_f32", &err), err));
++        CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_twopass = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_twopass", &err), err));
++        CL_CHECK((backend_ctx->mul_mat.kernel_twopass_classify_q4_0 = clCreateKernel(prog, "kernel_twopass_classify_q4_0", &err), err));
+         CL_CHECK(clReleaseProgram(prog));
+         GGML_LOG_CONT(".");
+     }
+@@ -2336,6 +2338,43 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
          CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4 = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4", &err), err));
          CL_CHECK(clReleaseProgram(prog));
          GGML_LOG_CONT(".");
@@ -21563,7 +21741,7 @@ index c09b10e..b271fca 100644
      }
  
      // gemv_noshuffle_iq4_nl_f32
-@@ -2469,7 +2506,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -2469,7 +2508,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_q4_k_q8_1_dp4a (dp4a dense prefill GEMM)
@@ -21572,7 +21750,7 @@ index c09b10e..b271fca 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_q4_k_q8_1_dp4a.cl.h"
-@@ -2482,12 +2519,21 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -2482,12 +2521,21 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
          if (const char * e = getenv("GGML_OPENCL_Q4K_DP4A_TS")) { tile_n = atoi(e); }
          GGML_ASSERT(tile_n >= 4 && tile_n <= 64 && tile_n % 4 == 0);
          backend_ctx->tile_n_dp4a_q4_k = tile_n;
@@ -21600,7 +21778,7 @@ index c09b10e..b271fca 100644
  
          // Compile a smaller N tile to avoid unused columns in small batches.
          int tile_n_narrow = MIN(tile_n, 16);
-@@ -2497,12 +2543,16 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -2497,12 +2545,16 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
              backend_ctx->max_n_dp4a_narrow_q4_k = atoi(e);
          }
          backend_ctx->tile_n_dp4a_narrow_q4_k = tile_n_narrow;
@@ -21623,7 +21801,7 @@ index c09b10e..b271fca 100644
          }
          GGML_LOG_CONT(".");
      }
-@@ -5945,9 +5995,11 @@ void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_tensor *
+@@ -5945,9 +5997,17 @@ void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_tensor *
          static const char * q4_0_dense_dp4a_env = getenv("GGML_OPENCL_Q4_0_DENSE_DP4A");
          bool q4_0_dense_dp4a_on = q4_0_dense_dp4a_env
              ? (atoi(q4_0_dense_dp4a_env) != 0)
@@ -21635,10 +21813,82 @@ index c09b10e..b271fca 100644
 +        // dot prod has to be available (or forced, in which case the kernel pointer below is only
 +        // set if the kernel actually built)
 +        q4_0_dense_dp4a_on = (backend_ctx->has_integer_dot || backend_ctx->force_q4_0_dp4a) && q4_0_dense_dp4a_on;
++        static const char * twopass_env = getenv("GGML_OPENCL_TWOPASS_Q4_0");
++        const bool twopass_on = twopass_env != nullptr && atoi(twopass_env) != 0
++            && backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_twopass != nullptr;
++        if (twopass_on) {
++            q4_0_dense_dp4a_on = false;
++        }
  
          if (q4_0_dense_dp4a_on && backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_q8_1_dp4a
                  && N > 8 && (K % 32 == 0) && (M % 64 == 0)) {
-@@ -8630,14 +8682,16 @@ void ggml_cl_mul_mat_q4_K_f32_adreno(ggml_backend_t backend, const ggml_tensor *
+@@ -6072,17 +6132,60 @@ void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_tensor *
+         backend_ctx->enqueue_ndrange_kernel(kernel, 2, global_work_size_t, local_work_size_t, dst);
+ 
+         // gemm
+-        kernel = backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_f32;
+         int padded_N = N + padding;
++        const bool use_twopass = twopass_on && (ne00 % 32 == 0) && N > 8;
++        if (use_twopass) {
++            // pass 1: classify tiny (token, K-block) pairs + count fraction
++            backend_ctx->prealloc_twopass_flags.allocate(context, (size_t)(ne00 / 32) * padded_N);
++            if (backend_ctx->prealloc_twopass_counters.size == 0) {
++                backend_ctx->prealloc_twopass_counters.allocate(context, 2 * sizeof(cl_int));
++                const cl_int zero = 0;
++                CL_CHECK(clEnqueueFillBuffer(backend_ctx->queue, backend_ctx->prealloc_twopass_counters.buffer,
++                                             &zero, sizeof(zero), 0, 2 * sizeof(cl_int), 0, NULL, NULL));
++            }
++            static const char * thresh_env = getenv("GGML_OPENCL_TWOPASS_THRESH");
++            const cl_float thresh = thresh_env ? (cl_float)atof(thresh_env) : 0.0078125f;
++            cl_kernel ck = backend_ctx->mul_mat.kernel_twopass_classify_q4_0;
++            CL_CHECK(clSetKernelArg(ck, 0, sizeof(cl_mem), &b_sub_buf_trans));
++            CL_CHECK(clSetKernelArg(ck, 1, sizeof(cl_mem), &backend_ctx->prealloc_twopass_flags.buffer));
++            CL_CHECK(clSetKernelArg(ck, 2, sizeof(cl_mem), &backend_ctx->prealloc_twopass_counters.buffer));
++            CL_CHECK(clSetKernelArg(ck, 3, sizeof(cl_int), &padded_N));
++            CL_CHECK(clSetKernelArg(ck, 4, sizeof(cl_int), &ne00));
++            CL_CHECK(clSetKernelArg(ck, 5, sizeof(cl_float), &thresh));
++            size_t c_local[2]  = { 64, 1 };
++            size_t c_global[2] = { (size_t)(((padded_N + 63) / 64) * 64), (size_t)(ne00 / 32) };
++            backend_ctx->enqueue_ndrange_kernel(ck, 2, c_global, c_local, dst);
++
++            // periodic tiny-fraction report (sync amortized over 512 calls)
++            static int twopass_calls = 0;
++            if (++twopass_calls % 512 == 0) {
++                cl_int counters[2] = { 0, 0 };
++                CL_CHECK(clEnqueueReadBuffer(backend_ctx->queue, backend_ctx->prealloc_twopass_counters.buffer,
++                                             CL_TRUE, 0, sizeof(counters), counters, 0, NULL, NULL));
++                GGML_LOG_INFO("ggml_opencl: twopass tiny blocks %d / %d (%.2f%%)\n",
++                              counters[1], counters[0],
++                              counters[0] ? 100.0 * counters[1] / counters[0] : 0.0);
++            }
++        }
++        kernel = use_twopass ? backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_twopass
++                             : backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_f32;
+ 
+         CL_CHECK(clSetKernelArg(kernel, 0, sizeof(cl_mem),   &extra0_q4_0->q));
+         CL_CHECK(clSetKernelArg(kernel, 1, sizeof(cl_mem),   &extra0_q4_0->d));
+         CL_CHECK(clSetKernelArg(kernel, 2, sizeof(cl_mem),   &b_img_trans));
+         CL_CHECK(clSetKernelArg(kernel, 3, sizeof(cl_mem),   &d_sub_buf));
+-        CL_CHECK(clSetKernelArg(kernel, 4, sizeof(cl_int),   &ne01));
+-        CL_CHECK(clSetKernelArg(kernel, 5, sizeof(cl_int),   &padded_N));
+-        CL_CHECK(clSetKernelArg(kernel, 6, sizeof(cl_int),   &ne00));
+-        CL_CHECK(clSetKernelArg(kernel, 7, sizeof(cl_int),   &ne1));
++        if (use_twopass) {
++            CL_CHECK(clSetKernelArg(kernel, 4, sizeof(cl_mem), &backend_ctx->prealloc_twopass_flags.buffer));
++            CL_CHECK(clSetKernelArg(kernel, 5, sizeof(cl_int), &ne01));
++            CL_CHECK(clSetKernelArg(kernel, 6, sizeof(cl_int), &padded_N));
++            CL_CHECK(clSetKernelArg(kernel, 7, sizeof(cl_int), &ne00));
++            CL_CHECK(clSetKernelArg(kernel, 8, sizeof(cl_int), &ne1));
++        } else {
++            CL_CHECK(clSetKernelArg(kernel, 4, sizeof(cl_int),   &ne01));
++            CL_CHECK(clSetKernelArg(kernel, 5, sizeof(cl_int),   &padded_N));
++            CL_CHECK(clSetKernelArg(kernel, 6, sizeof(cl_int),   &ne00));
++            CL_CHECK(clSetKernelArg(kernel, 7, sizeof(cl_int),   &ne1));
++        }
+ 
+         size_t global_work_size[3] = {(size_t)CEIL_DIV(ne1, 8), (size_t)CEIL_DIV(ne01, 4), 1};
+         size_t local_work_size[3] = {1, 128, 1};
+@@ -8630,14 +8733,16 @@ void ggml_cl_mul_mat_q4_K_f32_adreno(ggml_backend_t backend, const ggml_tensor *
              ? (atoi(q4k_dense_dp4a_env) != 0)
              : ggml_cl_dense_dp4a_default_on(backend_ctx);
  
