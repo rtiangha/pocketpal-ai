@@ -1075,16 +1075,20 @@ diff --git a/ggml-vulkan.cpp b/ggml-vulkan.cpp
  
      // dequant K/V once into an f16 scratch, reordered KV layout so FA can read without a stride
      auto is_dense_kv_cache = [](const ggml_tensor * t) {
-@@ -18956,6 +19529,16 @@
+@@ -18956,6 +19529,19 @@
      // small graphs gain nothing from splitting, each submit costs CPU time
      uint64_t flops_per_submit = ctx->last_total_flops < 1'000'000'000ULL ? 0 :
          std::clamp(ctx->last_total_flops / 40u, std::min<uint64_t>(100'000'000ULL, flops_cap), flops_cap);
-+    // rnllama experiment: GGML_VK_SUBMIT_LESS_OFTEN=1 submits a decode-sized
-+    // graph in one go (no flop/node splitting), to test whether the
-+    // submit-more-often splitting costs decode speed on Adreno/Turnip.
-+    // Scoped to small graphs so a long prefill submission cannot trip the
-+    // Adreno ~2s GPU reset the Qualcomm flops_cap guards against.
-+    const bool submit_less_often = getenv("GGML_VK_SUBMIT_LESS_OFTEN") != nullptr &&
++    // rnllama: submit a decode-sized graph in one go (no flop/node
++    // splitting) by default; submit-more-often splitting costs decode
++    // speed on Adreno/Turnip (Q8 TG 5.50 -> 5.68, Dec 30 2026).
++    // GGML_VK_SUBMIT_LESS_OFTEN=0 opts out. Scoped to small graphs so a
++    // long prefill submission cannot trip the Adreno ~2s GPU reset the
++    // Qualcomm flops_cap guards against; prefill keeps the cap.
++    const char * submit_less_often_env = getenv("GGML_VK_SUBMIT_LESS_OFTEN");
++    const bool submit_less_often = !(submit_less_often_env != nullptr &&
++                                     submit_less_often_env[0] == '0' &&
++                                     submit_less_often_env[1] == '\0') &&
 +                                   ctx->last_total_flops < 16'000'000'000ULL;
 +    if (submit_less_often) {
 +        flops_per_submit = 0;
