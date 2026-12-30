@@ -20585,136 +20585,179 @@ index fe6f875..3aa8220 100644
      const float d  = amax / 127.0f;
      const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl
-index 1593780..271d81e 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl
-@@ -35,16 +35,16 @@ kernel void kernel_gemm_noshuffle_q4_0_f32(
+@@ -35,7 +35,8 @@
      int gx = get_global_id(1);
      int gx_2 = gx << 2;
  
 -    half8 c0 = 0, c1 = 0, c2 = 0, c3 = 0; // 8x4 output elements
--    half8 B; // registers for activations
--    half4 dequantized_weights; // registers for dequantized weights
 +    float8 c0 = 0, c1 = 0, c2 = 0, c3 = 0; // 8x4 output elements
-+    float8 B; // registers for activations
-+    float4 dequantized_weights; // registers for dequantized weights
++    half8 p0 = 0, p1 = 0, p2 = 0, p3 = 0; // scaled x256 partials, flushed every 4 K-terms
+     half8 B; // registers for activations
+     half4 dequantized_weights; // registers for dequantized weights
      __global const ushort* weight_ptr = src0_q + gx_2; // pointer for weights
-     __global const half* scale_ptr = src0_d + gx_2; // pointer for scales
+@@ -51,17 +52,17 @@
+         ushort4 bits4 = vload4(0, weight_ptr + (i/4)*(m)); // (i/4) because weights grouped in 4s
  
-     for(int i=0; i<k; i+=4){ //loop through K dimension
+         // load 4 consecutive scales
+-        half4 scale = vload4(0, scale_ptr + (i/32)*(m));// (i/32) because 1 scale per 32 elements
++        half4 scale = vload4(0, scale_ptr + (i/32)*(m)) * (half)256.0f; // scaled x256, flushed /256
  
--        B.s0123 = read_imageh(src1, gy*2 + (i)*(n_4));
--        B.s4567 = read_imageh(src1, gy*2 + (i)*(n_4)+1);
-+        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i)*(n_4)));
-+        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i)*(n_4)+1));
- 
-         // keep (i/4) and (i/32) in parenthesis, rounds down
-         // load 4 consecutive groups of 4 weights
-@@ -64,8 +64,8 @@ kernel void kernel_gemm_noshuffle_q4_0_f32(
-         c3 += B * dequantized_weights.s3;
+         // j=0
+         dequantized_weights.s0 = ((bits4.s0 & (0x000F)) - 8) * scale.s0; // dequantize a row of the 16 weights
+         dequantized_weights.s1 = ((bits4.s1 & (0x000F)) - 8) * scale.s1;
+         dequantized_weights.s2 = ((bits4.s2 & (0x000F)) - 8) * scale.s2;
+         dequantized_weights.s3 = ((bits4.s3 & (0x000F)) - 8) * scale.s3;
+-        c0 += B * dequantized_weights.s0; // vector-scalar multiplication to accumulate
+-        c1 += B * dequantized_weights.s1;
+-        c2 += B * dequantized_weights.s2;
+-        c3 += B * dequantized_weights.s3;
++        p0 += B * dequantized_weights.s0; // vector-scalar multiplication to accumulate
++        p1 += B * dequantized_weights.s1;
++        p2 += B * dequantized_weights.s2;
++        p3 += B * dequantized_weights.s3;
  
          // j=1
--        B.s0123 = read_imageh(src1, gy*2 + (i+1)*(n_4));
--        B.s4567 = read_imageh(src1, gy*2 + (i+1)*(n_4)+1);
-+        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i+1)*(n_4)));
-+        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i+1)*(n_4)+1));
-         dequantized_weights.s0 = (((bits4.s0 & (0x00F0)) >> 4) - 8) * scale.s0; // dequantize a row of the 16 weights
+         B.s0123 = read_imageh(src1, gy*2 + (i+1)*(n_4));
+@@ -70,10 +71,10 @@
          dequantized_weights.s1 = (((bits4.s1 & (0x00F0)) >> 4) - 8) * scale.s1;
          dequantized_weights.s2 = (((bits4.s2 & (0x00F0)) >> 4) - 8) * scale.s2;
-@@ -76,8 +76,8 @@ kernel void kernel_gemm_noshuffle_q4_0_f32(
-         c3 += B * dequantized_weights.s3;
+         dequantized_weights.s3 = (((bits4.s3 & (0x00F0)) >> 4) - 8) * scale.s3;
+-        c0 += B * dequantized_weights.s0; //vector-scalar multiplication to accumulate
+-        c1 += B * dequantized_weights.s1;
+-        c2 += B * dequantized_weights.s2;
+-        c3 += B * dequantized_weights.s3;
++        p0 += B * dequantized_weights.s0; //vector-scalar multiplication to accumulate
++        p1 += B * dequantized_weights.s1;
++        p2 += B * dequantized_weights.s2;
++        p3 += B * dequantized_weights.s3;
  
          // j=2
--        B.s0123 = read_imageh(src1, gy*2 + (i+2)*(n_4));
--        B.s4567 = read_imageh(src1, gy*2 + (i+2)*(n_4)+1);
-+        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i+2)*(n_4)));
-+        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i+2)*(n_4)+1));
-         dequantized_weights.s0 = (((bits4.s0 & (0x0F00)) >> 8) - 8) * scale.s0; // dequantize a row of the 16 weights
+         B.s0123 = read_imageh(src1, gy*2 + (i+2)*(n_4));
+@@ -82,10 +83,10 @@
          dequantized_weights.s1 = (((bits4.s1 & (0x0F00)) >> 8) - 8) * scale.s1;
          dequantized_weights.s2 = (((bits4.s2 & (0x0F00)) >> 8) - 8) * scale.s2;
-@@ -88,8 +88,8 @@ kernel void kernel_gemm_noshuffle_q4_0_f32(
-         c3 += B * dequantized_weights.s3;
+         dequantized_weights.s3 = (((bits4.s3 & (0x0F00)) >> 8) - 8) * scale.s3;
+-        c0 += B * dequantized_weights.s0; // vector-scalar multiplication to accumulate
+-        c1 += B * dequantized_weights.s1;
+-        c2 += B * dequantized_weights.s2;
+-        c3 += B * dequantized_weights.s3;
++        p0 += B * dequantized_weights.s0; // vector-scalar multiplication to accumulate
++        p1 += B * dequantized_weights.s1;
++        p2 += B * dequantized_weights.s2;
++        p3 += B * dequantized_weights.s3;
  
          // j=3
--        B.s0123 = read_imageh(src1, gy*2 + (i+3)*(n_4));
--        B.s4567 = read_imageh(src1, gy*2 + (i+3)*(n_4)+1);
-+        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i+3)*(n_4)));
-+        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i+3)*(n_4)+1));
-         dequantized_weights.s0 = (((bits4.s0 & (0xF000)) >> 12) - 8) * scale.s0; // dequantize a row of the 16 weights
+         B.s0123 = read_imageh(src1, gy*2 + (i+3)*(n_4));
+@@ -94,10 +95,14 @@
          dequantized_weights.s1 = (((bits4.s1 & (0xF000)) >> 12) - 8) * scale.s1;
          dequantized_weights.s2 = (((bits4.s2 & (0xF000)) >> 12) - 8) * scale.s2;
+         dequantized_weights.s3 = (((bits4.s3 & (0xF000)) >> 12) - 8) * scale.s3;
+-        c0 += B * dequantized_weights.s0; // vector-scalar multiplication to accumulate
+-        c1 += B * dequantized_weights.s1;
+-        c2 += B * dequantized_weights.s2;
+-        c3 += B * dequantized_weights.s3;
++        p0 += B * dequantized_weights.s0; // vector-scalar multiplication to accumulate
++        p1 += B * dequantized_weights.s1;
++        p2 += B * dequantized_weights.s2;
++        p3 += B * dequantized_weights.s3;
++        c0 += convert_float8(p0) * 0.00390625f; p0 = 0;
++        c1 += convert_float8(p1) * 0.00390625f; p1 = 0;
++        c2 += convert_float8(p2) * 0.00390625f; p2 = 0;
++        c3 += convert_float8(p3) * 0.00390625f; p3 = 0;
+     }
+ 
+     int idx = (gy<<3)*m + (gx<<2); // vectorized store 16 elements
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_k_f32.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_k_f32.cl
-index c379a9a..8ef2395 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_k_f32.cl
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_k_f32.cl
-@@ -54,9 +54,9 @@ kernel void kernel_gemm_noshuffle_q4_k_f32(
+@@ -54,7 +54,8 @@
      int gx = get_global_id(1);
      int gx_2 = gx << 2;
  
 -    half8 c0 = 0, c1 = 0, c2 = 0, c3 = 0;
--    half8 B;
--    half4 dequantized_weights;
 +    float8 c0 = 0, c1 = 0, c2 = 0, c3 = 0;
-+    float8 B;
-+    float4 dequantized_weights;
++    half8 p0 = 0, p1 = 0, p2 = 0, p3 = 0; // scaled x256 partials, flushed every 4 K-terms
+     half8 B;
+     half4 dequantized_weights;
  
- 
-     global const ushort * weight_ptr = src0_q + gx_2;
-@@ -81,16 +81,16 @@ kernel void kernel_gemm_noshuffle_q4_k_f32(
+@@ -81,8 +82,8 @@
          get_scale_min_k4(sub_idx, sc2, m, &sv2, &mn2, mask_d6, mask_d4, mask_hi2);
          get_scale_min_k4(sub_idx, sc3, m, &sv3, &mn3, mask_d6, mask_d4, mask_hi2);
  
 -        half4 scale = convert_half4(convert_float4(d)  * convert_float4((uchar4)(sv0, sv1, sv2, sv3)));
 -        half4 mval  = convert_half4(convert_float4(dm) * convert_float4((uchar4)(mn0, mn1, mn2, mn3)));
-+        float4 scale = convert_float4(d)  * convert_float4((uchar4)(sv0, sv1, sv2, sv3));
-+        float4 mval  = convert_float4(dm) * convert_float4((uchar4)(mn0, mn1, mn2, mn3));
++        half4 scale = d * convert_half4((uchar4)(sv0, sv1, sv2, sv3)) * (half)256.0f;
++        half4 mval  = dm * convert_half4((uchar4)(mn0, mn1, mn2, mn3)) * (half)256.0f;
  
          for (int l = 0; l < 32; l += 4) {
              int ki = i + l;
-             ushort4 bits4 = vload4(0, weight_ptr + (ki/4) * m);
- 
-             // j=0
--            B.s0123 = read_imageh(src1, gy*2   + (ki+0) * n_4);
--            B.s4567 = read_imageh(src1, gy*2+1 + (ki+0) * n_4);
-+            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+0) * n_4));
-+            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+0) * n_4));
-             dequantized_weights.s0 = (bits4.s0 & 0x000F) * scale.s0 - mval.s0;
+@@ -95,10 +96,10 @@
              dequantized_weights.s1 = (bits4.s1 & 0x000F) * scale.s1 - mval.s1;
              dequantized_weights.s2 = (bits4.s2 & 0x000F) * scale.s2 - mval.s2;
-@@ -101,8 +101,8 @@ kernel void kernel_gemm_noshuffle_q4_k_f32(
-             c3 += B * dequantized_weights.s3;
+             dequantized_weights.s3 = (bits4.s3 & 0x000F) * scale.s3 - mval.s3;
+-            c0 += B * dequantized_weights.s0;
+-            c1 += B * dequantized_weights.s1;
+-            c2 += B * dequantized_weights.s2;
+-            c3 += B * dequantized_weights.s3;
++            p0 += B * dequantized_weights.s0;
++            p1 += B * dequantized_weights.s1;
++            p2 += B * dequantized_weights.s2;
++            p3 += B * dequantized_weights.s3;
  
              // j=1
--            B.s0123 = read_imageh(src1, gy*2   + (ki+1) * n_4);
--            B.s4567 = read_imageh(src1, gy*2+1 + (ki+1) * n_4);
-+            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+1) * n_4));
-+            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+1) * n_4));
-             dequantized_weights.s0 = ((bits4.s0 & 0x00F0) >> 4) * scale.s0 - mval.s0;
+             B.s0123 = read_imageh(src1, gy*2   + (ki+1) * n_4);
+@@ -107,10 +108,10 @@
              dequantized_weights.s1 = ((bits4.s1 & 0x00F0) >> 4) * scale.s1 - mval.s1;
              dequantized_weights.s2 = ((bits4.s2 & 0x00F0) >> 4) * scale.s2 - mval.s2;
-@@ -113,8 +113,8 @@ kernel void kernel_gemm_noshuffle_q4_k_f32(
-             c3 += B * dequantized_weights.s3;
+             dequantized_weights.s3 = ((bits4.s3 & 0x00F0) >> 4) * scale.s3 - mval.s3;
+-            c0 += B * dequantized_weights.s0;
+-            c1 += B * dequantized_weights.s1;
+-            c2 += B * dequantized_weights.s2;
+-            c3 += B * dequantized_weights.s3;
++            p0 += B * dequantized_weights.s0;
++            p1 += B * dequantized_weights.s1;
++            p2 += B * dequantized_weights.s2;
++            p3 += B * dequantized_weights.s3;
  
              // j=2
--            B.s0123 = read_imageh(src1, gy*2   + (ki+2) * n_4);
--            B.s4567 = read_imageh(src1, gy*2+1 + (ki+2) * n_4);
-+            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+2) * n_4));
-+            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+2) * n_4));
-             dequantized_weights.s0 = ((bits4.s0 & 0x0F00) >> 8) * scale.s0 - mval.s0;
+             B.s0123 = read_imageh(src1, gy*2   + (ki+2) * n_4);
+@@ -119,10 +120,10 @@
              dequantized_weights.s1 = ((bits4.s1 & 0x0F00) >> 8) * scale.s1 - mval.s1;
              dequantized_weights.s2 = ((bits4.s2 & 0x0F00) >> 8) * scale.s2 - mval.s2;
-@@ -125,8 +125,8 @@ kernel void kernel_gemm_noshuffle_q4_k_f32(
-             c3 += B * dequantized_weights.s3;
+             dequantized_weights.s3 = ((bits4.s3 & 0x0F00) >> 8) * scale.s3 - mval.s3;
+-            c0 += B * dequantized_weights.s0;
+-            c1 += B * dequantized_weights.s1;
+-            c2 += B * dequantized_weights.s2;
+-            c3 += B * dequantized_weights.s3;
++            p0 += B * dequantized_weights.s0;
++            p1 += B * dequantized_weights.s1;
++            p2 += B * dequantized_weights.s2;
++            p3 += B * dequantized_weights.s3;
  
              // j=3
--            B.s0123 = read_imageh(src1, gy*2   + (ki+3) * n_4);
--            B.s4567 = read_imageh(src1, gy*2+1 + (ki+3) * n_4);
-+            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+3) * n_4));
-+            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+3) * n_4));
-             dequantized_weights.s0 = ((bits4.s0 & 0xF000) >> 12) * scale.s0 - mval.s0;
+             B.s0123 = read_imageh(src1, gy*2   + (ki+3) * n_4);
+@@ -131,10 +132,14 @@
              dequantized_weights.s1 = ((bits4.s1 & 0xF000) >> 12) * scale.s1 - mval.s1;
              dequantized_weights.s2 = ((bits4.s2 & 0xF000) >> 12) * scale.s2 - mval.s2;
-@@ -204,9 +204,9 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_r1(
+             dequantized_weights.s3 = ((bits4.s3 & 0xF000) >> 12) * scale.s3 - mval.s3;
+-            c0 += B * dequantized_weights.s0;
+-            c1 += B * dequantized_weights.s1;
+-            c2 += B * dequantized_weights.s2;
+-            c3 += B * dequantized_weights.s3;
++            p0 += B * dequantized_weights.s0;
++            p1 += B * dequantized_weights.s1;
++            p2 += B * dequantized_weights.s2;
++            p3 += B * dequantized_weights.s3;
++            c0 += convert_float8(p0) * 0.00390625f; p0 = 0;
++            c1 += convert_float8(p1) * 0.00390625f; p1 = 0;
++            c2 += convert_float8(p2) * 0.00390625f; p2 = 0;
++            c3 += convert_float8(p3) * 0.00390625f; p3 = 0;
+         }
+     }
+ 
+@@ -204,9 +209,9 @@
      int gy = get_global_id(0);
      int gx = get_global_id(1);       // 1 row per WI
  
@@ -20727,7 +20770,7 @@ index c379a9a..8ef2395 100644
  
      int num_blocks_K = k / QK_K;
  
-@@ -226,30 +226,30 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_r1(
+@@ -226,30 +231,30 @@
          uchar sv0, mn0;
          get_scale_min_k4(sub_idx, sc0, m, &sv0, &mn0, mask_d6, mask_d4, mask_hi2);
  
@@ -20768,7 +20811,7 @@ index c379a9a..8ef2395 100644
              dq = ((bits & 0xF000) >> 12) * scale - mval;
              c0 += B * dq;
          }
-@@ -302,9 +302,9 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_kimg(
+@@ -302,9 +307,9 @@
      int gx = get_global_id(1);
      int gx_2 = gx << 1;
  
@@ -20781,7 +20824,7 @@ index c379a9a..8ef2395 100644
  
      int num_blocks_K = k / QK_K;
  
-@@ -325,8 +325,8 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_kimg(
+@@ -325,8 +330,8 @@
          get_scale_min_k4(sub_idx, sc0, m, &sv0, &mn0, mask_d6, mask_d4, mask_hi2);
          get_scale_min_k4(sub_idx, sc1, m, &sv1, &mn1, mask_d6, mask_d4, mask_hi2);
  
@@ -20792,7 +20835,7 @@ index c379a9a..8ef2395 100644
  
          for (int l = 0; l < 32; l += 4) {
              int ki = i + l;
-@@ -334,32 +334,32 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_kimg(
+@@ -334,32 +339,32 @@
              ushort2 bits2 = (ushort2)((ushort)(wpacked & 0xFFFFu), (ushort)(wpacked >> 16));
  
              // j=0
@@ -20833,7 +20876,7 @@ index c379a9a..8ef2395 100644
              dequantized_weights.s0 = ((bits2.s0 & 0xF000) >> 12) * scale.s0 - mval.s0;
              dequantized_weights.s1 = ((bits2.s1 & 0xF000) >> 12) * scale.s1 - mval.s1;
              c0 += B * dequantized_weights.s0;
-@@ -421,8 +421,8 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_cok(
+@@ -421,8 +426,8 @@
      global const half   * d_ptr      = src0_d  + gx;
      global const half   * dm_ptr     = src0_dm + gx;
  
@@ -20844,7 +20887,7 @@ index c379a9a..8ef2395 100644
      half  dq;
  
      for (int blk = sg; blk < num_32blk; blk += COK_NSG) {
-@@ -436,30 +436,30 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_cok(
+@@ -436,30 +441,30 @@
          global const uchar * sc0 = src0_s + sb_idx * K_SCALE_SIZE * m + gx;
          uchar sv0, mn0;
          get_scale_min_k4(sub_idx, sc0, m, &sv0, &mn0, mask_d6, mask_d4, mask_hi2);
@@ -20885,7 +20928,7 @@ index c379a9a..8ef2395 100644
              dq = ((bits & 0xF000) >> 12) * scale - mval;
              acc += B * dq;
          }
-@@ -468,12 +468,12 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_cok(
+@@ -468,12 +473,12 @@
      // cross-subgroup reduction over the K-split (float for accuracy)
      local float8 reduceLM[COK_SG * (COK_NSG - 1)];
      if (sg > 0) {
