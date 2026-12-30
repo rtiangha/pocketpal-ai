@@ -66,10 +66,14 @@ jobs:
           test -f node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd.c \
             || { echo "::error::vendored OpenCL ICD loader missing after patch"; exit 1; }
           grep -q 0.0078125 "${OCL}/kernels/quant_a_q8_1.cl" || { echo "::error::q8_1 tiny-amax clamp missing; stale patch?"; exit 1; }
-          grep -q "float8 c0" "${OCL}/kernels/gemm_noshuffle_q4_k_f32.cl" || { echo "::error::GEMM f32 accumulation missing; stale patch?"; exit 1; }
+          grep -q "half8 c0" "${OCL}/kernels/gemm_noshuffle_q4_0_f32.cl" || { echo "::error::q4_0 half8 accumulation missing; stale patch?"; exit 1; }
+          grep -q "half8 c0" "${OCL}/kernels/gemm_noshuffle_q4_k_f32.cl" || { echo "::error::q4_k half8 accumulation missing; stale patch?"; exit 1; }
+          grep -q "float8 c0" "${OCL}/kernels/gemm_noshuffle_q6_k_f32.cl" || { echo "::error::q6_k f32 accumulation missing; stale patch?"; exit 1; }
           grep -q "dot_acc_sat_4x8packed_su_int" "${OCL}/kernels/gemm_noshuffle_q4_0_q8_1_dp4a.cl" || { echo "::error::qcom-native su dp4a missing; stale patch?"; exit 1; }
           grep -q "scaled x256" "${OCL}/kernels/gemm_noshuffle_q4_0_f32.cl" && { echo "::error::scaled-partials experiment still present; stale patch?"; exit 1; }
-          grep -q "kernel_gemm_noshuffle_q4_0_twopass" "${OCL}/kernels/gemm_noshuffle_q4_0_f32.cl" || { echo "::error::twopass range-split kernel missing; stale patch?"; exit 1; }
+          grep -q "twopass" "${OCL}/kernels/gemm_noshuffle_q4_0_f32.cl" && { echo "::error::twopass experiment still present; stale patch?"; exit 1; }
+          grep -q "GGML_OPENCL_MODEL_LFM3" "${OCL}/ops/mul_mat_adreno.cpp" || { echo "::error::LFM3 dp4a model gate missing; stale patch?"; exit 1; }
+          grep -q "GGML_OPENCL_MODEL_LFM3" node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp || { echo "::error::llama-model.cpp LFM3 arch flag missing; stale patch?"; exit 1; }
           echo "patched OpenCL sources OK"
 
       - name: Fetch upstream llama.cpp and swap in the patched OpenCL backend
