@@ -1012,3 +1012,17 @@ index 9d2fd77..5275300 100644
      device.destroyFence(fence);
  
      ggml_vk_destroy_buffer(sync_staging);
+diff --git a/vulkan-shaders/quantize_q8_1.comp b/vulkan-shaders/quantize_q8_1.comp
+--- a/vulkan-shaders/quantize_q8_1.comp
++++ b/vulkan-shaders/quantize_q8_1.comp
+@@ -86,6 +86,9 @@ void quantize(const uint wgid) {
+     const float amax = subgroupClusteredMax(thread_max, 8);
+ #endif
+ 
+-    const float d = amax / 127.0;
++    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
++    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
++    // the block (LFM3 conv/attn output projections). Quantize at the minimum scale instead.
++    const float d = max(amax, 0.0078125) / 127.0;  // 2^-7
+     const float d_inv = d != 0.0 ? 1.0 / d : 0.0;
+     vals = round(vals * d_inv);
