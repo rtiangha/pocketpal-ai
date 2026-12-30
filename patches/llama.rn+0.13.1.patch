@@ -21635,7 +21635,7 @@ index 0c1bc56..03a02af 100644
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp b/node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp
 --- a/node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp
-@@ -433,6 +433,22 @@
+@@ -433,6 +433,23 @@
  
      if (model != nullptr) {
          model->arch = arch;
@@ -21646,14 +21646,15 @@ diff --git a/node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp b/node_m
 +        // and correct on the half8 kernel), so publish the arch here.
 +        // GGML_OPENCL_FORCE_Q4_0_DP4A=1/0 overrides at dispatch. Vulkan
 +        // likewise gates mul_mm/FA f32 accumulation to LFM3
-+        // (GGML_VK_MODEL_LFM3, GGML_VK_FORCE_F32ACC=1/0 override). LFM2 /
-+        // LFM2MOE are not included: untested for the tiny-activation flush.
++        // (GGML_VK_MODEL_LFM3, GGML_VK_FORCE_F32ACC=1/0 override). The
++        // whole LFM family is included: LFM3 GGUFs carry the lfm2 arch
++        // string, so gating on LLM_ARCH_LFM3 alone never fired in-app.
 +#if defined(_WIN32)
-+        _putenv_s("GGML_OPENCL_MODEL_LFM3", arch == LLM_ARCH_LFM3 ? "1" : "0");
-+        _putenv_s("GGML_VK_MODEL_LFM3", arch == LLM_ARCH_LFM3 ? "1" : "0");
++        _putenv_s("GGML_OPENCL_MODEL_LFM3", (arch == LLM_ARCH_LFM3 || arch == LLM_ARCH_LFM2 || arch == LLM_ARCH_LFM2MOE) ? "1" : "0");
++        _putenv_s("GGML_VK_MODEL_LFM3", (arch == LLM_ARCH_LFM3 || arch == LLM_ARCH_LFM2 || arch == LLM_ARCH_LFM2MOE) ? "1" : "0");
 +#else
-+        setenv("GGML_OPENCL_MODEL_LFM3", arch == LLM_ARCH_LFM3 ? "1" : "0", 1);
-+        setenv("GGML_VK_MODEL_LFM3", arch == LLM_ARCH_LFM3 ? "1" : "0", 1);
++        setenv("GGML_OPENCL_MODEL_LFM3", (arch == LLM_ARCH_LFM3 || arch == LLM_ARCH_LFM2 || arch == LLM_ARCH_LFM2MOE) ? "1" : "0", 1);
++        setenv("GGML_VK_MODEL_LFM3", (arch == LLM_ARCH_LFM3 || arch == LLM_ARCH_LFM2 || arch == LLM_ARCH_LFM2MOE) ? "1" : "0", 1);
 +#endif
          if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR && !llm_arch_supports_sm_tensor(arch)) {
              throw std::runtime_error(std::string("LLAMA_SPLIT_MODE_TENSOR not implemented for architecture '") + llm_arch_name(arch) + "'");
