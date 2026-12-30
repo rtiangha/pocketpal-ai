@@ -100,7 +100,7 @@ jobs:
           # Markers for the fork behaviour the op tests are meant to exercise: custom-driver
           # proc-addr hook, Safe-preset env vars, lm-head split (off by default).
           for marker in ggml_vk_get_instance_proc_addr RNLLAMA_VK_NO_WG512 \
-                        GGML_VK_UNSUPPORTED_TYPES GGML_VK_ENABLE_LM_HEAD_SPLIT; do
+                        GGML_VK_UNSUPPORTED_TYPES GGML_VK_ENABLE_LM_HEAD_SPLIT GGML_VK_FORCE_F32ACC; do
             grep -q "${marker}" "${VK}/ggml-vulkan.cpp" \
               || { echo "::error::${marker} missing from patched ggml-vulkan.cpp"; exit 1; }
           done
