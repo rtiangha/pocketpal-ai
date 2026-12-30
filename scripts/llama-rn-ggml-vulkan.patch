@@ -1075,3 +1075,29 @@ diff --git a/ggml-vulkan.cpp b/ggml-vulkan.cpp
  
      // dequant K/V once into an f16 scratch, reordered KV layout so FA can read without a stride
      auto is_dense_kv_cache = [](const ggml_tensor * t) {
+@@ -18956,6 +19529,16 @@
+     // small graphs gain nothing from splitting, each submit costs CPU time
+     uint64_t flops_per_submit = ctx->last_total_flops < 1'000'000'000ULL ? 0 :
+         std::clamp(ctx->last_total_flops / 40u, std::min<uint64_t>(100'000'000ULL, flops_cap), flops_cap);
++    // rnllama experiment: GGML_VK_SUBMIT_LESS_OFTEN=1 submits a decode-sized
++    // graph in one go (no flop/node splitting), to test whether the
++    // submit-more-often splitting costs decode speed on Adreno/Turnip.
++    // Scoped to small graphs so a long prefill submission cannot trip the
++    // Adreno ~2s GPU reset the Qualcomm flops_cap guards against.
++    const bool submit_less_often = getenv("GGML_VK_SUBMIT_LESS_OFTEN") != nullptr &&
++                                   ctx->last_total_flops < 16'000'000'000ULL;
++    if (submit_less_often) {
++        flops_per_submit = 0;
++    }
+ 
+     auto const submit_after = [&](int start, int end) {
+         if (ctx->device->serialize_submissions && !ctx->device->device_lost) {
+@@ -19306,7 +19889,7 @@
+ 
+         // Signal the almost_ready fence when the graph is mostly complete (< 20% remaining)
+         bool almost_ready = (cgraph->n_nodes - i) < cgraph->n_nodes / 5;
+-        bool submit = (submitted_nodes >= ctx->device->max_nodes_per_submit) ||
++        bool submit = (!submit_less_often && submitted_nodes >= ctx->device->max_nodes_per_submit) ||
+                       (flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
+                       (i + ctx->num_additional_fused_ops >= last_node) ||
+                       (almost_ready && !ctx->almost_ready_fence_pending);
