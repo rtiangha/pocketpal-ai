@@ -21426,7 +21426,7 @@ index aa7809f..d46b383 100644
  }
  
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
-index c09b10e..38a0606 100644
+index c09b10e..b271fca 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
 @@ -1105,7 +1105,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
@@ -21572,27 +21572,58 @@ index c09b10e..38a0606 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_q4_k_q8_1_dp4a.cl.h"
-@@ -2482,7 +2519,8 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -2482,12 +2519,21 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
          if (const char * e = getenv("GGML_OPENCL_Q4K_DP4A_TS")) { tile_n = atoi(e); }
          GGML_ASSERT(tile_n >= 4 && tile_n <= 64 && tile_n % 4 == 0);
          backend_ctx->tile_n_dp4a_q4_k = tile_n;
 -        std::string dp4a_opts = compile_opts + " -DTILESIZE_N=" + std::to_string(tile_n);
+-        cl_program prog = build_program_from_source(backend_ctx, kernel_src.c_str(), dp4a_opts);
+-        CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a", &err), err));
+-        CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_wimg = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a_wimg", &err), err));
+-        CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_act_vload4 = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a_act_vload4", &err), err));
+-        CL_CHECK(clReleaseProgram(prog));
 +        std::string dp4a_opts = compile_opts + " -DTILESIZE_N=" + std::to_string(tile_n) +
 +            (backend_ctx->has_integer_dot ? "" : " -Dcl_qcom_dot_product8=1");
-         cl_program prog = build_program_from_source(backend_ctx, kernel_src.c_str(), dp4a_opts);
-         CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a", &err), err));
-         CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_wimg = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a_wimg", &err), err));
-@@ -2498,7 +2536,8 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
++        // On the force_q4_0_dp4a path (cl_qcom_dot_product8 only, or forced by
++        // env on a device without it) a failed build must not be fatal: leave
++        // the kernels unset and dispatch stays on the normal Q4_K path.
++        cl_program prog = build_program_from_source(backend_ctx, kernel_src.c_str(), dp4a_opts,
++                                                    /*fatal=*/backend_ctx->has_integer_dot);
++        if (prog) {
++            CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a", &err), err));
++            CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_wimg = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a_wimg", &err), err));
++            CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_act_vload4 = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a_act_vload4", &err), err));
++            CL_CHECK(clReleaseProgram(prog));
++        } else {
++            GGML_LOG_WARN("ggml_opencl: Q4_K dp4a prefill kernel unavailable, staying on the normal Q4_K path\n");
++        }
+ 
+         // Compile a smaller N tile to avoid unused columns in small batches.
+         int tile_n_narrow = MIN(tile_n, 16);
+@@ -2497,12 +2543,16 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+             backend_ctx->max_n_dp4a_narrow_q4_k = atoi(e);
          }
          backend_ctx->tile_n_dp4a_narrow_q4_k = tile_n_narrow;
-         if (tile_n_narrow != tile_n) {
+-        if (tile_n_narrow != tile_n) {
 -            std::string narrow_opts = compile_opts + " -DTILESIZE_N=" + std::to_string(tile_n_narrow);
+-            cl_program narrow_prog = build_program_from_source(backend_ctx, kernel_src.c_str(), narrow_opts);
+-            CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_narrow = clCreateKernel(narrow_prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a", &err), err));
+-            CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_narrow_wimg = clCreateKernel(narrow_prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a_wimg", &err), err));
+-            CL_CHECK(clReleaseProgram(narrow_prog));
++        if (tile_n_narrow != tile_n && backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a) {
 +            std::string narrow_opts = compile_opts + " -DTILESIZE_N=" + std::to_string(tile_n_narrow) +
 +                (backend_ctx->has_integer_dot ? "" : " -Dcl_qcom_dot_product8=1");
-             cl_program narrow_prog = build_program_from_source(backend_ctx, kernel_src.c_str(), narrow_opts);
-             CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_narrow = clCreateKernel(narrow_prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a", &err), err));
-             CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_narrow_wimg = clCreateKernel(narrow_prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a_wimg", &err), err));
-@@ -5945,9 +5984,11 @@ void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_tensor *
++            cl_program narrow_prog = build_program_from_source(backend_ctx, kernel_src.c_str(), narrow_opts,
++                                                               /*fatal=*/backend_ctx->has_integer_dot);
++            if (narrow_prog) {
++                CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_narrow = clCreateKernel(narrow_prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a", &err), err));
++                CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a_narrow_wimg = clCreateKernel(narrow_prog, "kernel_gemm_noshuffle_q4_k_q8_1_dp4a_wimg", &err), err));
++                CL_CHECK(clReleaseProgram(narrow_prog));
++            }
+         }
+         GGML_LOG_CONT(".");
+     }
+@@ -5945,9 +5995,11 @@ void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_tensor *
          static const char * q4_0_dense_dp4a_env = getenv("GGML_OPENCL_Q4_0_DENSE_DP4A");
          bool q4_0_dense_dp4a_on = q4_0_dense_dp4a_env
              ? (atoi(q4_0_dense_dp4a_env) != 0)
@@ -21607,7 +21638,7 @@ index c09b10e..38a0606 100644
  
          if (q4_0_dense_dp4a_on && backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_q8_1_dp4a
                  && N > 8 && (K % 32 == 0) && (M % 64 == 0)) {
-@@ -8630,8 +8671,9 @@ void ggml_cl_mul_mat_q4_K_f32_adreno(ggml_backend_t backend, const ggml_tensor *
+@@ -8630,14 +8682,16 @@ void ggml_cl_mul_mat_q4_K_f32_adreno(ggml_backend_t backend, const ggml_tensor *
              ? (atoi(q4k_dense_dp4a_env) != 0)
              : ggml_cl_dense_dp4a_default_on(backend_ctx);
  
@@ -21619,6 +21650,14 @@ index c09b10e..38a0606 100644
  
          // Min N for the dp4a prefill GEMM, default 9, i.e., ne1 > 8
          static const char * q4k_dp4a_minn_env = getenv("GGML_OPENCL_Q4K_DP4A_MINN");
+         const int           q4k_dp4a_minn     = q4k_dp4a_minn_env ? atoi(q4k_dp4a_minn_env) : 9;
+ 
+-        if (q4k_dense_dp4a_on && N >= q4k_dp4a_minn && (K % 32 == 0) && (M % 64 == 0)) {
++        if (q4k_dense_dp4a_on && backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_k_q8_1_dp4a
++                && N >= q4k_dp4a_minn && (K % 32 == 0) && (M % 64 == 0)) {
+             const size_t n_blocks = (size_t)N * (K / 32);
+             backend_ctx->prealloc_moe_qa.allocate(context, (size_t)N * K * sizeof(cl_char));
+             backend_ctx->prealloc_moe_da.allocate(context, n_blocks * sizeof(cl_half));
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/pad.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/pad.cpp
 index 0c1bc56..03a02af 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/pad.cpp

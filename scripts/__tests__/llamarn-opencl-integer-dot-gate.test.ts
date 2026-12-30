@@ -190,10 +190,13 @@ function bodyOf(code: string, bodyStart: number): string {
 }
 
 function isGateCondition(cond: string): boolean {
-  const e = unwrap(cond);
-  return (
-    topLevelSplit(e, '||').length === 1 &&
-    topLevelSplit(e, '&&').some(part => INTEGER_DOT_GATES.has(unwrap(part)))
+  // Every disjunct must itself require a gate: `has_integer_dot ||
+  // force_q4_0_dp4a` is gated (both paths are safe), while
+  // `has_integer_dot || force` is not.
+  return topLevelSplit(unwrap(cond), '||').every(disjunct =>
+    topLevelSplit(unwrap(disjunct), '&&').some(part =>
+      INTEGER_DOT_GATES.has(unwrap(part)),
+    ),
   );
 }
 
@@ -445,6 +448,13 @@ describe('ungatedIntegerDotLoads', () => {
       load(P, 'if (!backend_ctx->has_integer_dot) {'),
     ],
     [
+      'a block gated on both gates || something else',
+      load(
+        P,
+        'if (backend_ctx->has_integer_dot || backend_ctx->force_q4_0_dp4a || force) {',
+      ),
+    ],
+    [
       'a function whose early return does not require integer dot',
       `static void load_x(ggml_backend_opencl_context * backend_ctx) {
     if (backend_ctx->gpu_family != GPU_FAMILY::ADRENO) {
@@ -506,6 +516,13 @@ static void load_x(ggml_backend_opencl_context * backend_ctx) {
     [
       'an else-if gated on force_q4_0_dp4a',
       load(P, 'else if (backend_ctx->force_q4_0_dp4a) {'),
+    ],
+    [
+      'a block gated on has_integer_dot || force_q4_0_dp4a',
+      load(
+        P,
+        'if (backend_ctx->has_integer_dot || backend_ctx->force_q4_0_dp4a) {',
+      ),
     ],
     [
       'a bare block nested in a gated block',
