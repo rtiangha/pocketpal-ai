@@ -1,0 +1,239 @@
+name: OpenCL op tests
+
+# Builds llama.cpp's test-backend-ops for arm64 Android with the app's patched ggml-opencl
+# (Adreno kernels, embedded kernels, SOA-Q, GGML_OPENCL_TARGET_VERSION=200), so every op can be
+# checked against the CPU on the phone with adb. Manual only:
+#   Actions -> "OpenCL op tests" -> Run workflow, then download the artifact.
+# Companion to hexagon-v68-tests.yml; same bin/ lib/ data/ artifact layout.
+#
+# OpenCL linking mirrors the app: no stub libOpenCL.so and no phone driver at build time. The
+# vendored Khronos ICD loader from the llama.rn patch (third_party/OpenCL-ICD-Loader) is built
+# as libOpenCL.so and packaged in lib/. The driver itself is the app's bundled Adreno stack,
+# NOT the phone's /vendor driver (the shell cannot use it: "platform IDs not available", and
+# it cannot build llama.cpp's kernels -- why the app bundles its own). So this workflow also
+# builds libappmodules.so, a shim from the app's own opencl_bundle.cpp + linkernsbypass, which
+# the run script LD_PRELOADs so the loader hook finds pocketpal_open_bundled_icd_driver()
+# already loaded, exactly as in the app. The 7 driver libraries reach CI through a secret and
+# are deliberately NOT packaged into the artifact; the run script extracts them from the
+# installed app's APK (or OPENCL_BUNDLE). See scripts/run-opencl-ops-adb.sh.
+on:
+  workflow_dispatch:
+    inputs:
+      llama_cpp_ref:
+        description: >-
+          Upstream llama.cpp tag or commit whose tests and ggml core are used. Must match the ggml
+          that llama.rn 0.13.0-rc.12 vendors (b12445 does; its ggml-opencl is replaced below with
+          the app's patched copy).
+        required: false
+        default: b12445
+
+jobs:
+  build-test-backend-ops:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out the app
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26.13.1'
+
+      # The app's OpenCL changes live in patches/llama.rn+*.patch (ggml-opencl.cpp plus the
+      # vendored ICD loader under third_party/). Reproduce the app tree without installing the
+      # whole app: unpack the same npm tarball and apply the same patch. This must happen OUTSIDE
+      # the checked-out repository: inside a git work tree, `git apply` silently skips patch
+      # paths that are not under the current directory, which would leave the sources unpatched.
+      - name: Unpack llama.rn and apply the app's patch
+        run: |
+          set -euo pipefail
+          VER=$(node -p "require('./package.json').dependencies['llama.rn']")
+          echo "llama.rn version: ${VER}"
+          RN_WORK="${RUNNER_TEMP}/rnwork"
+          rm -rf "${RN_WORK}" && mkdir -p "${RN_WORK}/node_modules/llama.rn"
+          echo "RN_WORK=${RN_WORK}" >> "$GITHUB_ENV"
+          PATCH="${GITHUB_WORKSPACE}/patches/llama.rn+${VER}.patch"
+          test -s "${PATCH}" || { echo "::error::${PATCH} not found"; exit 1; }
+          cd "${RN_WORK}"
+          npm pack "llama.rn@${VER}" --silent
+          tar -xzf llama.rn-*.tgz -C node_modules/llama.rn --strip-components=1
+          git apply --whitespace=nowarn "${PATCH}"
+          OCL=node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl
+          test -f "${OCL}/ggml-opencl.cpp" || { echo "::error::${OCL}/ggml-opencl.cpp missing from the llama.rn package"; exit 1; }
+          grep -q GGML_OPENCL_PROFILE "${OCL}/ggml-opencl.cpp" \
+            || { echo "::error::The patch was applied but has no fork OpenCL changes (GGML_OPENCL_PROFILE missing). Is patches/llama.rn+${VER}.patch the latest one?"; exit 1; }
+          test -f node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd.c \
+            || { echo "::error::vendored OpenCL ICD loader missing after patch"; exit 1; }
+          echo "patched OpenCL sources OK"
+
+      - name: Fetch upstream llama.cpp and swap in the patched OpenCL backend
+        env:
+          LLAMA_CPP_REF: ${{ inputs.llama_cpp_ref }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp llama.cpp
+          OCL=llama.cpp/ggml/src/ggml-opencl
+          rm -rf "${OCL}"
+          cp -r "${RN_WORK}/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl" "${OCL}"
+          # The fork's target-version choice lives in the app's rnllama CMake, not in the backend
+          # directory, so it is passed as a compile definition in the build step below. Fail here
+          # if that ever changes and the definition would silently double up.
+          if grep -rq "GGML_OPENCL_TARGET_VERSION=300" "${OCL}"; then
+            echo "::warning::ggml-opencl now sets TARGET_VERSION itself; check the build step's -DGGML_OPENCL_TARGET_VERSION=200 still wins"
+          fi
+          grep -n "GGML_OPENCL_TARGET_VERSION" "${OCL}/CMakeLists.txt" || true
+          echo "patched ggml-opencl swapped in"
+
+      - name: Locate the Android NDK
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "${NDK}" ] || [ ! -d "${NDK}" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" > /dev/null
+            NDK="${ANDROID_HOME}/ndk/27.2.12479018"
+          fi
+          echo "Using NDK ${NDK}"
+          echo "ANDROID_NDK_ROOT=${NDK}" >> "$GITHUB_ENV"
+          command -v ninja >/dev/null || sudo apt-get install -y ninja-build
+
+      # Build the vendored ICD loader as libOpenCL.so first, with the same sources/definitions as
+      # the app's rnllama-opencl-icd.cmake, then point ggml-opencl's find_package(OpenCL) at it.
+      # Headers: the loader's include/ carries the ICD headers; the CL/ headers ggml-opencl
+      # includes come from the Khronos OpenCL-Headers repo (header-only, pinned by tag).
+      - name: Build the vendored OpenCL ICD loader
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v2024.10.24 \
+            https://github.com/KhronosGroup/OpenCL-Headers.git opencl-headers
+          echo "OCL_HEADERS=${GITHUB_WORKSPACE}/opencl-headers" >> "$GITHUB_ENV"
+          ICD="${RN_WORK}/node_modules/llama.rn/third_party/OpenCL-ICD-Loader"
+          mkdir -p icd-build/gen
+          # Same generated config as rnllama-opencl-icd.cmake (secure_getenv deliberately off).
+          printf '/* generated by opencl-tests.yml, mirroring rnllama-opencl-icd.cmake */\n' \
+            > icd-build/gen/icd_cmake_config.h
+          CLANG="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
+          test -x "${CLANG}" || { echo "::error::${CLANG} not found"; exit 1; }
+          "${CLANG}" -shared -fPIC -O2 -std=c99 \
+            -DCL_TARGET_OPENCL_VERSION=300 \
+            -DCL_NO_NON_ICD_DISPATCH_EXTENSION_PROTOTYPES \
+            -DOPENCL_ICD_LOADER_VERSION_MAJOR=3 \
+            -DOPENCL_ICD_LOADER_VERSION_MINOR=0 \
+            -Iicd-build/gen -I"${ICD}/loader" -I"${ICD}/include" -Iopencl-headers \
+            "${ICD}/loader/icd.c" \
+            "${ICD}/loader/icd_dispatch.c" \
+            "${ICD}/loader/icd_dispatch_generated.c" \
+            "${ICD}/loader/linux/icd_linux.c" \
+            "${ICD}/loader/linux/icd_linux_envvars.c" \
+            -o icd-build/libOpenCL.so -ldl
+          ls -l icd-build/libOpenCL.so
+          echo "OCL_LOADER=${GITHUB_WORKSPACE}/icd-build/libOpenCL.so" >> "$GITHUB_ENV"
+
+
+      # Bundled-driver shim: libappmodules.so from the app's own opencl_bundle.cpp, mirroring
+      # android/app/src/main/jni/CMakeLists.txt (linkernsbypass from the patched llama.rn,
+      # POCKETPAL_BUNDLE_ENABLED). The ICD loader dlopens "libappmodules.so" with RTLD_NOLOAD,
+      # so the run script LD_PRELOADs this copy before test-backend-ops starts.
+      - name: Build the bundled-driver shim (libappmodules.so)
+        run: |
+          set -euo pipefail
+          BUNDLE_CPP="${GITHUB_WORKSPACE}/android/app/src/main/jni/src/opencl_bundle.cpp"
+          LNB="${RN_WORK}/node_modules/llama.rn/third_party/libadrenotools/lib/linkernsbypass"
+          test -f "${BUNDLE_CPP}" || { echo "::error::${BUNDLE_CPP} missing from the checkout"; exit 1; }
+          test -f "${LNB}/CMakeLists.txt" || { echo "::error::linkernsbypass missing after patch"; exit 1; }
+          mkdir -p shim
+          cat > shim/CMakeLists.txt <<EOF
+          cmake_minimum_required(VERSION 3.14)
+          project(appmodules CXX)
+          add_subdirectory(${LNB} linkernsbypass)
+          add_library(appmodules SHARED ${BUNDLE_CPP})
+          target_compile_definitions(appmodules PRIVATE POCKETPAL_BUNDLE_ENABLED=1)
+          target_link_libraries(appmodules PRIVATE linkernsbypass log dl android)
+          EOF
+          cmake -S shim -B shim/build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-35 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build shim/build -j"$(nproc)"
+          ls -l shim/build/libappmodules.so
+          echo "OCL_SHIM=${GITHUB_WORKSPACE}/shim/build/libappmodules.so" >> "$GITHUB_ENV"
+
+      - name: Build test-backend-ops
+        run: |
+          set -euo pipefail
+          cd llama.cpp
+          # Snapdragon 888: armv8.2a+dotprod, no i8mm (same flags as hexagon-v68-tests.yml).
+          FLAGS="-march=armv8.2a+fp16+dotprod -fvectorize -ffp-model=fast -fno-finite-math-only -flto -D_GNU_SOURCE"
+          # The fork's OpenCL compile definitions, exactly as the app's rnllama CMake sets them:
+          # Adreno kernels, embedded kernels, SOA-Q, and TARGET_VERSION 200 (lowered from 300;
+          # raising it loses nothing on the S21 but changes which kernels compile, so the test
+          # build must match the app).
+          OCL_DEFS="-DGGML_OPENCL_USE_ADRENO_KERNELS -DGGML_OPENCL_EMBED_KERNELS -DGGML_OPENCL_SOA_Q -DGGML_OPENCL_TARGET_VERSION=200"
+          cmake -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-35 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_OPENCL=ON \
+            -DGGML_VULKAN=OFF \
+            -DGGML_HEXAGON=OFF \
+            -DOpenCL_INCLUDE_DIR="${OCL_HEADERS}" \
+            -DOpenCL_LIBRARY="${OCL_LOADER}" \
+            -DCMAKE_C_FLAGS="${FLAGS} ${OCL_DEFS}" \
+            -DCMAKE_CXX_FLAGS="${FLAGS} ${OCL_DEFS}"
+          cmake --build build --target test-backend-ops llama-eval-callback llama-perplexity llama-mtmd-cli llama-bench -j"$(nproc)"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          cd llama.cpp
+          mkdir -p ../pkg/lib ../pkg/bin
+          cp build/bin/test-backend-ops build/bin/llama-eval-callback build/bin/llama-perplexity build/bin/llama-mtmd-cli build/bin/llama-bench ../pkg/bin/
+          cp build/bin/*.so ../pkg/lib/ 2>/dev/null || true
+          find build -name 'lib*.so' ! -path '*/CMakeFiles/*' -exec cp --update=none {} ../pkg/lib/ \;
+          # ggml links OpenMP (libomp.so) and libc++_shared.so from the NDK; neither is a
+          # system library on the phone, so both travel in lib/ (the OpenCL run failed its
+          # packaging check on exactly this: "libggml-base.so needs libomp.so").
+          for ndk_lib in libomp.so libc++_shared.so; do
+            found=$(find "${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt" \
+              -path "*aarch64*" -name "${ndk_lib}" | head -n1)
+            test -n "${found}" || { echo "::error::${ndk_lib} not found in the NDK"; exit 1; }
+            cp "${found}" ../pkg/lib/
+          done
+          # The ICD loader travels with the artifact: on the phone it is libOpenCL.so, and
+          # OCL_ICD_FILENAMES points it at the vendor driver. Without it the tools would pick up
+          # whatever libOpenCL the shell can see, which is not the app's loading path.
+          cp "${OCL_LOADER}" ../pkg/lib/libOpenCL.so
+          # The bundled-driver shim travels too, and must export the symbol the ICD loader
+          # looks up -- a shim without it would silently reproduce the no-platform failure.
+          cp "${OCL_SHIM}" ../pkg/lib/libappmodules.so
+          readelf -W --dyn-syms ../pkg/lib/libappmodules.so \
+            | awk '$7 != "UND" && $8 == "pocketpal_open_bundled_icd_driver" { found = 1 } END { exit !found }' \
+            || { echo "::error::libappmodules.so does not export pocketpal_open_bundled_icd_driver"; exit 1; }
+          for b in ../pkg/bin/* ../pkg/lib/*.so; do
+            for lib in $(readelf -d "$b" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
+              case "$lib" in lib[cm].so|libdl.so|liblog.so|libandroid.so) continue;; esac
+              [ -e "../pkg/lib/$lib" ] || { echo "::error::$(basename "$b") needs $lib, which is not in the package"; exit 1; }
+            done
+          done
+          ls ../pkg/lib | grep -qi opencl \
+            || { echo "::error::no ggml-opencl library in the package"; exit 1; }
+          ls -l ../pkg/bin ../pkg/lib
+
+      # Standard text for perplexity runs, same as hexagon-v68-tests.yml.
+      - name: Add the perplexity text
+        run: |
+          set -euo pipefail
+          mkdir -p pkg/data
+          curl -fL --retry 3 -o wikitext.zip https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip
+          unzip -p wikitext.zip wikitext-2-raw/wiki.test.raw | head -c 120000 > pkg/data/wiki.test.raw
+          ls -l pkg/data
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: opencl-test-backend-ops
+          path: pkg
+          if-no-files-found: error

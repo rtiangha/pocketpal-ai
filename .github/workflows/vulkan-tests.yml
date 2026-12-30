@@ -1,0 +1,378 @@
+name: Vulkan op tests
+
+# Builds llama.cpp's test-backend-ops for arm64 Android with the app's patched ggml-vulkan
+# (scripts/llama-rn-ggml-vulkan.patch: custom-driver hooks, Safe-preset env vars, lm-head split),
+# so every op can be checked against the CPU on the phone with adb. Manual only:
+# The harness is Turnip-capable: ggml-vulkan is compiled with RNLLAMA_ADRENOTOOLS and linked
+# against the vendored libadrenotools (+ hook libraries in lib/), exactly as the app variant is,
+# so DRIVER=turnip in run-vulkan-ops-adb.sh can load a custom driver from a shell process.
+# Without the RNLLAMA_VK_DRIVER_* env vars it falls back to the stock system driver, as before.
+#   Actions -> "Vulkan op tests" -> Run workflow, then download the artifact.
+# Companion to hexagon-v68-tests.yml; same bin/ lib/ data/ artifact layout.
+#
+# No LunarG Vulkan SDK is used, matching the app build: headers are the header-only Khronos
+# Vulkan-Headers / SPIRV-Headers repos at the tag ci.yml pins, glslc comes from the NDK's
+# shader-tools, and linking is against the NDK stub libvulkan.so (the system loader at runtime).
+on:
+  workflow_dispatch:
+    inputs:
+      llama_cpp_ref:
+        description: >-
+          Upstream llama.cpp tag or commit whose tests and ggml core are used. Must match the ggml
+          that llama.rn 0.13.0-rc.12 vendors (b12445 does; its ggml-vulkan gets the app's edit
+          patch applied below, exactly as scripts/fetch-ggml-vulkan.sh does for the app).
+        required: false
+        default: b12445
+      vulkan_headers_tag:
+        description: >-
+          Khronos Vulkan-Headers and SPIRV-Headers git tag. Keep in sync with
+          ORG_GRADLE_PROJECT_rnllamaVulkanHeadersTag / ...SpirvHeadersTag in ci.yml and the
+          defaults in the llama.rn patch's rnllama-vulkan.cmake.
+        required: false
+        default: vulkan-sdk-1.4.370.0
+
+jobs:
+  build-test-backend-ops:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out the app
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26.13.1'
+
+      # Same unpack-and-patch step as hexagon-v68-tests.yml, for the same reason: it must happen
+      # OUTSIDE the checked-out repository or `git apply` silently skips paths. Here it proves the
+      # llama.rn patch still applies and gives us the patched tree to check markers against; the
+      # ggml-vulkan sources themselves come from the llama.cpp clone (the npm package excludes
+      # them) plus scripts/llama-rn-ggml-vulkan.patch, mirroring scripts/fetch-ggml-vulkan.sh.
+      - name: Unpack llama.rn and apply the app's patch
+        run: |
+          set -euo pipefail
+          VER=$(node -p "require('./package.json').dependencies['llama.rn']")
+          echo "llama.rn version: ${VER}"
+          RN_WORK="${RUNNER_TEMP}/rnwork"
+          rm -rf "${RN_WORK}" && mkdir -p "${RN_WORK}/node_modules/llama.rn"
+          echo "RN_WORK=${RN_WORK}" >> "$GITHUB_ENV"
+          PATCH="${GITHUB_WORKSPACE}/patches/llama.rn+${VER}.patch"
+          test -s "${PATCH}" || { echo "::error::${PATCH} not found"; exit 1; }
+          cd "${RN_WORK}"
+          npm pack "llama.rn@${VER}" --silent
+          tar -xzf llama.rn-*.tgz -C node_modules/llama.rn --strip-components=1
+          git apply --whitespace=nowarn "${PATCH}"
+          grep -q RNLLAMA_VULKAN_HEADERS_TAG \
+            node_modules/llama.rn/android/src/main/cmake/rnllama-vulkan.cmake \
+            || { echo "::error::rnllama-vulkan.cmake missing after patch; is patches/llama.rn+${VER}.patch the latest one?"; exit 1; }
+          # Vendored libadrenotools (static lib + hook shared libs) for the Turnip harness.
+          ADRENO_DIR="${RN_WORK}/node_modules/llama.rn/third_party/libadrenotools"
+          for f in CMakeLists.txt include/adrenotools/driver.h lib/linkernsbypass/CMakeLists.txt; do
+            test -f "${ADRENO_DIR}/${f}" \
+              || { echo "::error::${ADRENO_DIR}/${f} missing after patch; Turnip harness cannot build"; exit 1; }
+          done
+          echo "RNLLAMA_ADRENO_DIR=${ADRENO_DIR}" >> "$GITHUB_ENV"
+          # vk-selftest.cpp defines rnllama_vk_selftest_run(), which the ggml-vulkan edit patch
+          # calls from ggml_backend_vk_device_init under #ifdef RNLLAMA_ADRENOTOOLS. The app
+          # variant compiles it into the backend (rnllama-vulkan.cmake target_sources); the
+          # harness must too, or libggml-vulkan.so fails to link with an undefined symbol.
+          SELFTEST_SRC="${RN_WORK}/node_modules/llama.rn/android/src/main/rnllama/vk-selftest.cpp"
+          test -f "${SELFTEST_SRC}" \
+            || { echo "::error::${SELFTEST_SRC} missing after patch; Turnip harness cannot link"; exit 1; }
+          grep -q 'rnllama_vk_selftest_run' "${SELFTEST_SRC}" \
+            || { echo "::error::rnllama_vk_selftest_run not defined in ${SELFTEST_SRC}"; exit 1; }
+          echo "RNLLAMA_SELFTEST_SRC=${SELFTEST_SRC}" >> "$GITHUB_ENV"
+          echo "patched llama.rn tree OK (libadrenotools vendored tree present)"
+
+      - name: Fetch upstream llama.cpp and apply the app's ggml-vulkan edits
+        env:
+          LLAMA_CPP_REF: ${{ inputs.llama_cpp_ref }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp llama.cpp
+          VK=llama.cpp/ggml/src/ggml-vulkan
+          test -f "${VK}/ggml-vulkan.cpp" || { echo "::error::${VK}/ggml-vulkan.cpp missing"; exit 1; }
+          # Identical to scripts/fetch-ggml-vulkan.sh: the edit patch is -p1 relative to the
+          # ggml-vulkan directory itself.
+          patch -p1 --no-backup-if-mismatch -d "${VK}" \
+            < "${GITHUB_WORKSPACE}/scripts/llama-rn-ggml-vulkan.patch"
+          # Markers for the fork behaviour the op tests are meant to exercise: custom-driver
+          # proc-addr hook, Safe-preset env vars, lm-head split (off by default).
+          for marker in ggml_vk_get_instance_proc_addr RNLLAMA_VK_NO_WG512 \
+                        GGML_VK_UNSUPPORTED_TYPES GGML_VK_ENABLE_LM_HEAD_SPLIT; do
+            grep -q "${marker}" "${VK}/ggml-vulkan.cpp" \
+              || { echo "::error::${marker} missing from patched ggml-vulkan.cpp"; exit 1; }
+          done
+          # Turnip harness: the edit patch's custom-driver loader is gated on
+          # RNLLAMA_ADRENOTOOLS, which only the app build defined until now -- that is why the
+          # shell binary always tested the stock driver. Append the same wiring
+          # rnllama-vulkan.cmake does for the app variant: build linkernsbypass +
+          # libadrenotools (static, plus hook_impl/main_hook/file_redirect_hook/gsl_alloc_hook
+          # shared libs) from the patched llama.rn tree, define RNLLAMA_ADRENOTOOLS on
+          # ggml-vulkan, and link adrenotools (its PUBLIC include dir propagates).
+          cat >> "${VK}/CMakeLists.txt" <<'CMAKE'
+
+          # rnllama Turnip test harness (appended by vulkan-tests.yml; mirrors rnllama-vulkan.cmake)
+          if (RNLLAMA_ADRENO_DIR)
+              set(GEN_INSTALL_TARGET OFF CACHE BOOL "" FORCE)
+              set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+              add_subdirectory(${RNLLAMA_ADRENO_DIR}/lib/linkernsbypass ${CMAKE_BINARY_DIR}/linkernsbypass)
+              add_subdirectory(${RNLLAMA_ADRENO_DIR} ${CMAKE_BINARY_DIR}/libadrenotools)
+              target_compile_definitions(ggml-vulkan PRIVATE RNLLAMA_ADRENOTOOLS)
+              target_link_libraries(ggml-vulkan PRIVATE adrenotools)
+              # CRITICAL (harness v5): localize every symbol coming from the static
+              # adrenotools/linkernsbypass archives. linkernsbypass defines VARIABLES
+              # named android_get_exported_namespace / android_link_namespaces /
+              # android_link_namespaces_all_libs (function-pointer storage it fills via
+              # dlsym) plus a function android_create_namespace, all with default
+              # visibility. Exported from libggml-vulkan.so they INTERPOSE the real
+              # bionic/libdl_android functions of the same names for every library in
+              # the RTLD_LOCAL dlopen tree -- including the system libvulkan.so and
+              # libvndksupport.so, which are DT_NEEDEDs of this backend. Stock mode
+              # then segfaulted before enumeration: libvulkan OpenHAL ->
+              # android_load_sphal_library -> get_vendor_namespace() calling
+              # android_get_exported_namespace, bound to our .bss variable instead of
+              # the function (SEGV_ACCERR, pc in anon:.bss, exit 139; reproduced in
+              # simulation). The registry shim was not the culprit. Hidden visibility
+              # on the archives plus --exclude-libs,ALL keeps these symbols local to
+              # libggml-vulkan (internal adrenotools calls still bind) while
+              # ggml_backend_vk_reg from ggml-vulkan's own objects stays exported
+              # (no GGML_BACKEND_DL here, so no ggml_backend_init/score pair).
+              # The hook .so libraries are separate targets and are unaffected.
+              set_target_properties(adrenotools linkernsbypass PROPERTIES
+                  C_VISIBILITY_PRESET hidden
+                  CXX_VISIBILITY_PRESET hidden
+                  VISIBILITY_INLINES_HIDDEN ON)
+              target_link_options(ggml-vulkan PRIVATE -Wl,--exclude-libs,ALL)
+              # RNLLAMA_ADRENOTOOLS also enables the rnllama_vk_selftest_run() call in
+              # ggml-vulkan.cpp; compile its definition in, as rnllama-vulkan.cmake does
+              # for the app variant, or the link fails with an undefined symbol.
+              if (RNLLAMA_SELFTEST_SRC)
+                  target_sources(ggml-vulkan PRIVATE ${RNLLAMA_SELFTEST_SRC})
+                  # vk-selftest.cpp enumerates devices via ggml_backend_dev_count/get,
+                  # which live in the ggml registry (libggml.so, ggml-backend-reg.cpp),
+                  # not libggml-base.so -- the only ggml lib a backend normally links.
+                  # The app resolves them because everything is one static binary.
+                  # Linking ggml here is NOT an option: ggml already depends (weakly)
+                  # on ggml-vulkan, so ggml-vulkan -> ggml closes a cycle and CMake
+                  # refuses to generate ("strongly connected component (cycle)").
+                  # Instead compile in a dlsym shim defining the two symbols, which
+                  # forwards to the real registry in the already-loaded libggml.so
+                  # (RTLD_NOLOAD, so no new DT_NEEDED and no cycle). This keeps the
+                  # toolchain's --no-undefined intact for everything else and the
+                  # self-test still enumerates real devices at runtime.
+                  file(WRITE ${CMAKE_BINARY_DIR}/rnllama-vk-registry-shim.cpp [=[
+          // rnllama-vk-registry-shim: harness-only forwarding definitions for the
+          // ggml registry symbols vk-selftest.cpp needs. See vulkan-tests.yml.
+          #include <cstddef>
+          #include <dlfcn.h>
+          namespace {
+          void * rnllama_registry_sym(const char * name, void * self) {
+              // NOT RTLD_NEXT (harness v7): libggml.so loads BEFORE libggml-vulkan.so
+              // (exe -> libggml -> libggml-vulkan), so on bionic RTLD_NEXT from inside
+              // the backend searches only objects after it and never sees the real
+              // registry. ggml_backend_dev_count() then returned 0 and vk-selftest
+              // reported "No Vulkan (or CPU) backend device is registered" even though
+              // registration had happened (device_init only runs for a registered
+              // device; the trigger timing was never the problem). dlopen the
+              // already-loaded libggml.so by name instead: dlsym(handle) searches
+              // libggml.so first, where the real definitions live, before its
+              // DT_NEEDEDs (including this backend), so it cannot resolve back to
+              // this shim. The self-check + RTLD_NEXT fallback stay as belt and braces.
+              void * fn = nullptr;
+              if (void * handle = dlopen("libggml.so", RTLD_NOW | RTLD_NOLOAD)) {
+                  fn = dlsym(handle, name);
+              }
+              if (fn == nullptr || fn == self) {
+                  fn = dlsym(RTLD_NEXT, name);
+              }
+              if (fn == self) fn = nullptr;
+              return fn;
+          }
+          } // namespace
+          extern "C" std::size_t ggml_backend_dev_count(void) {
+              using fn_t = std::size_t (*)(void);
+              auto fn = reinterpret_cast<fn_t>(rnllama_registry_sym("ggml_backend_dev_count", (void *) &ggml_backend_dev_count));
+              return fn ? fn() : 0;
+          }
+          extern "C" void * ggml_backend_dev_get(std::size_t index) {
+              using fn_t = void * (*)(std::size_t);
+              auto fn = reinterpret_cast<fn_t>(rnllama_registry_sym("ggml_backend_dev_get", (void *) &ggml_backend_dev_get));
+              return fn ? fn(index) : nullptr;
+          }
+          ]=])
+                  target_sources(ggml-vulkan PRIVATE ${CMAKE_BINARY_DIR}/rnllama-vk-registry-shim.cpp)
+                  target_link_libraries(ggml-vulkan PRIVATE ${CMAKE_DL_LIBS})
+              endif()
+          endif()
+          CMAKE
+          grep -q RNLLAMA_ADRENOTOOLS "${VK}/CMakeLists.txt" \
+            || { echo "::error::Turnip harness wiring missing from ggml-vulkan CMakeLists"; exit 1; }
+          echo "patched ggml-vulkan OK (Turnip harness wiring appended)"
+
+      - name: Fetch the Khronos Vulkan and SPIRV headers
+        env:
+          HEADERS_TAG: ${{ inputs.vulkan_headers_tag }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${HEADERS_TAG}" \
+            https://github.com/KhronosGroup/Vulkan-Headers.git vulkan-headers
+          git clone --depth 1 --branch "${HEADERS_TAG}" \
+            https://github.com/KhronosGroup/SPIRV-Headers.git spirv-headers
+          test -f vulkan-headers/include/vulkan/vulkan.hpp \
+            || { echo "::error::vulkan.hpp missing; ggml-vulkan needs the C++ headers"; exit 1; }
+          # ggml-vulkan's CMakeLists does find_package(SPIRV-Headers REQUIRED) (line 14), which
+          # a bare header clone cannot satisfy: no SPIRV-HeadersConfig.cmake exists until the
+          # repo is installed. The app build avoids this because rnllama-vulkan.cmake
+          # FetchContent-add_subdirectory's SPIRV-Headers, creating the target in-tree.
+          # Here, install it to a prefix and point find_package at it in the build step.
+          cmake -S spirv-headers -B spirv-build \
+            -DCMAKE_INSTALL_PREFIX="${GITHUB_WORKSPACE}/spirv-install" > /dev/null
+          cmake --install spirv-build > /dev/null
+          test -f spirv-install/share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake \
+            || { echo "::error::SPIRV-HeadersConfig.cmake missing after install"; exit 1; }
+          echo "SPIRV_CMAKE_DIR=${GITHUB_WORKSPACE}/spirv-install/share/cmake/SPIRV-Headers" >> "$GITHUB_ENV"
+          echo "VK_HEADERS=${GITHUB_WORKSPACE}/vulkan-headers/include" >> "$GITHUB_ENV"
+          echo "SPIRV_HEADERS=${GITHUB_WORKSPACE}/spirv-headers/include" >> "$GITHUB_ENV"
+
+      - name: Locate the Android NDK
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "${NDK}" ] || [ ! -d "${NDK}" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" > /dev/null
+            NDK="${ANDROID_HOME}/ndk/27.2.12479018"
+          fi
+          echo "Using NDK ${NDK}"
+          echo "ANDROID_NDK_ROOT=${NDK}" >> "$GITHUB_ENV"
+          # glslc ships in the NDK's shader-tools, as in the app build (rnllama-vulkan.cmake).
+          GLSLC=$(ls "${NDK}"/shader-tools/*/glslc | head -n1)
+          test -x "${GLSLC}" || { echo "::error::glslc not found under ${NDK}/shader-tools"; exit 1; }
+          echo "glslc: ${GLSLC}"
+          "${GLSLC}" --version | head -n1
+          echo "GLSLC=${GLSLC}" >> "$GITHUB_ENV"
+          command -v ninja >/dev/null || sudo apt-get install -y ninja-build
+
+      - name: Build test-backend-ops
+        run: |
+          set -euo pipefail
+          cd llama.cpp
+          # Snapdragon 888: armv8.2a+dotprod, no i8mm (same flags as hexagon-v68-tests.yml).
+          FLAGS="-march=armv8.2a+fp16+dotprod -fvectorize -ffp-model=fast -fno-finite-math-only -flto -D_GNU_SOURCE"
+          # Header-only Khronos repos first, BEFORE the NDK's own Vulkan headers, mirroring
+          # rnllama-vulkan.cmake's BEFORE include directories.
+          INCLUDES="-I${VK_HEADERS} -I${SPIRV_HEADERS}"
+          cmake -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-35 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_VULKAN=ON \
+            -DGGML_OPENCL=OFF \
+            -DGGML_HEXAGON=OFF \
+            -DVulkan_INCLUDE_DIR="${VK_HEADERS}" \
+            -DVulkan_LIBRARY="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/35/libvulkan.so" \
+            -DVulkan_GLSLC_EXECUTABLE="${GLSLC}" \
+            -DSPIRV-Headers_DIR="${SPIRV_CMAKE_DIR}" \
+            -DRNLLAMA_ADRENO_DIR="${RNLLAMA_ADRENO_DIR}" \
+            -DRNLLAMA_SELFTEST_SRC="${RNLLAMA_SELFTEST_SRC}" \
+            -DCMAKE_C_FLAGS="${FLAGS} ${INCLUDES}" \
+            -DCMAKE_CXX_FLAGS="${FLAGS} ${INCLUDES}"
+          cmake --build build --target test-backend-ops llama-eval-callback llama-perplexity llama-mtmd-cli llama-bench \
+            hook_impl main_hook file_redirect_hook gsl_alloc_hook -j"$(nproc)"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          cd llama.cpp
+          mkdir -p ../pkg/lib ../pkg/bin
+          cp build/bin/test-backend-ops build/bin/llama-eval-callback build/bin/llama-perplexity build/bin/llama-mtmd-cli build/bin/llama-bench ../pkg/bin/
+          cp build/bin/*.so ../pkg/lib/ 2>/dev/null || true
+          find build -name 'lib*.so' ! -path '*/CMakeFiles/*' -exec cp --update=none {} ../pkg/lib/ \;
+          # ggml links OpenMP (libomp.so) and libc++_shared.so from the NDK; neither is a
+          # system library on the phone, so both travel in lib/ (the OpenCL run failed its
+          # packaging check on exactly this: "libggml-base.so needs libomp.so").
+          for ndk_lib in libomp.so libc++_shared.so; do
+            found=$(find "${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt" \
+              -path "*aarch64*" -name "${ndk_lib}" | head -n1)
+            test -n "${found}" || { echo "::error::${ndk_lib} not found in the NDK"; exit 1; }
+            cp "${found}" ../pkg/lib/
+          done
+          # Fail here, not on the phone, if a tool needs a library that is not in the package.
+          # libvulkan.so is the system loader on the phone, so it is deliberately not packaged.
+          for b in ../pkg/bin/* ../pkg/lib/*.so; do
+            for lib in $(readelf -d "$b" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
+              case "$lib" in lib[cm].so|libdl.so|liblog.so|libandroid.so|libvulkan.so) continue;; esac
+              [ -e "../pkg/lib/$lib" ] || { echo "::error::$(basename "$b") needs $lib, which is not in the package"; exit 1; }
+            done
+          done
+          ls ../pkg/lib | grep -qi vulkan \
+            || { echo "::error::no ggml-vulkan library in the package"; exit 1; }
+          # Turnip harness: hook libraries travel in lib/ (the run script points
+          # RNLLAMA_VK_HOOK_DIR there, where the app uses nativeLibraryDir), and the
+          # custom-driver loader must actually be compiled into libggml-vulkan -- fail here
+          # rather than silently testing the stock driver on the phone.
+          for hook in libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
+            test -e "../pkg/lib/${hook}" \
+              || { echo "::error::${hook} missing from the package; Turnip harness incomplete"; exit 1; }
+          done
+          VKLIB=$(ls ../pkg/lib/libggml-vulkan*.so | head -n1)
+          strings "${VKLIB}" | grep -q RNLLAMA_VK_DRIVER_DIR \
+            || { echo "::error::${VKLIB} has no RNLLAMA_VK_DRIVER_DIR; RNLLAMA_ADRENOTOOLS was not compiled in"; exit 1; }
+          strings "${VKLIB}" | grep -q 'opening custom driver' \
+            || { echo "::error::${VKLIB} has no custom-driver loader; Turnip harness incomplete"; exit 1; }
+          strings "${VKLIB}" | grep -q 'selftest:' \
+            || { echo "::error::${VKLIB} has no vk-selftest; rnllama_vk_selftest_run not compiled in"; exit 1; }
+          # vk-selftest's device enumeration reaches the ggml registry through the
+          # dlsym shim (linking libggml.so directly would cycle ggml <-> ggml-vulkan
+          # and CMake refuses to generate). Prove the shim is compiled in, and that
+          # no DT_NEEDED on libggml.so crept back in.
+          strings "${VKLIB}" | grep -q 'rnllama-vk-registry-shim' \
+            || { echo "::error::${VKLIB} has no registry shim; vk-selftest symbols unresolved"; exit 1; }
+          if readelf -d "${VKLIB}" | grep -q 'Shared library: \[libggml\.so\]'; then
+            echo "::error::${VKLIB} links libggml.so directly; that cycles ggml <-> ggml-vulkan"
+            exit 1
+          fi
+          # Harness v5 interposition guard: the static adrenotools/linkernsbypass
+          # symbols must NOT be exported from libggml-vulkan.so. Exported, the
+          # android_get_exported_namespace VARIABLE interposes the real bionic
+          # function for libvulkan/libvndksupport in the dlopen tree and stock mode
+          # segfaults in get_vendor_namespace (exit 139, pc in anon:.bss).
+          for sym in android_get_exported_namespace android_link_namespaces \
+                     android_link_namespaces_all_libs android_create_namespace \
+                     android_create_namespace_escape; do
+            if readelf --dyn-syms -W "${VKLIB}" | grep -E " (GLOBAL|WEAK) +DEFAULT +[0-9]+ ${sym}(@|$)" \
+                 | grep -qv ' UND '; then
+              echo "::error::${VKLIB} exports ${sym}; linkernsbypass symbols must be localized (--exclude-libs,ALL)"
+              exit 1
+            fi
+          done
+          # The registry entry point is ggml_backend_vk_reg, NOT ggml_backend_init:
+          # this build has no GGML_BACKEND_DL, so there is no DL_IMPL init/score
+          # pair -- libggml.so links libggml-vulkan.so directly and calls
+          # ggml_backend_vk_reg(). (Harness v5 asserted ggml_backend_init and
+          # failed packaging on a good build; the symbol never existed here.)
+          # --exclude-libs,ALL must localize only the static archives, never this.
+          readelf --dyn-syms -W "${VKLIB}" \
+            | grep -E ' (GLOBAL|WEAK) +DEFAULT +[0-9]+ ggml_backend_vk_reg(@|$)' \
+            | grep -qv ' UND ' \
+            || { echo "::error::${VKLIB} does not export ggml_backend_vk_reg; registry cannot load it"; exit 1; }
+          echo "Turnip harness packaged: hook libraries present, custom-driver loader compiled in"
+          ls -l ../pkg/bin ../pkg/lib
+
+      # Standard text for perplexity runs, same as hexagon-v68-tests.yml.
+      - name: Add the perplexity text
+        run: |
+          set -euo pipefail
+          mkdir -p pkg/data
+          curl -fL --retry 3 -o wikitext.zip https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip
+          unzip -p wikitext.zip wikitext-2-raw/wiki.test.raw | head -c 120000 > pkg/data/wiki.test.raw
+          ls -l pkg/data
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: vulkan-test-backend-ops
+          path: pkg
+          if-no-files-found: error
