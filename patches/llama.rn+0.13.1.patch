@@ -20584,6 +20584,612 @@ index fe6f875..3aa8220 100644
  
      const float d  = amax / 127.0f;
      const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl
+index 1593780..271d81e 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_0_f32.cl
+@@ -35,16 +35,16 @@ kernel void kernel_gemm_noshuffle_q4_0_f32(
+     int gx = get_global_id(1);
+     int gx_2 = gx << 2;
+ 
+-    half8 c0 = 0, c1 = 0, c2 = 0, c3 = 0; // 8x4 output elements
+-    half8 B; // registers for activations
+-    half4 dequantized_weights; // registers for dequantized weights
++    float8 c0 = 0, c1 = 0, c2 = 0, c3 = 0; // 8x4 output elements
++    float8 B; // registers for activations
++    float4 dequantized_weights; // registers for dequantized weights
+     __global const ushort* weight_ptr = src0_q + gx_2; // pointer for weights
+     __global const half* scale_ptr = src0_d + gx_2; // pointer for scales
+ 
+     for(int i=0; i<k; i+=4){ //loop through K dimension
+ 
+-        B.s0123 = read_imageh(src1, gy*2 + (i)*(n_4));
+-        B.s4567 = read_imageh(src1, gy*2 + (i)*(n_4)+1);
++        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i)*(n_4)));
++        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i)*(n_4)+1));
+ 
+         // keep (i/4) and (i/32) in parenthesis, rounds down
+         // load 4 consecutive groups of 4 weights
+@@ -64,8 +64,8 @@ kernel void kernel_gemm_noshuffle_q4_0_f32(
+         c3 += B * dequantized_weights.s3;
+ 
+         // j=1
+-        B.s0123 = read_imageh(src1, gy*2 + (i+1)*(n_4));
+-        B.s4567 = read_imageh(src1, gy*2 + (i+1)*(n_4)+1);
++        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i+1)*(n_4)));
++        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i+1)*(n_4)+1));
+         dequantized_weights.s0 = (((bits4.s0 & (0x00F0)) >> 4) - 8) * scale.s0; // dequantize a row of the 16 weights
+         dequantized_weights.s1 = (((bits4.s1 & (0x00F0)) >> 4) - 8) * scale.s1;
+         dequantized_weights.s2 = (((bits4.s2 & (0x00F0)) >> 4) - 8) * scale.s2;
+@@ -76,8 +76,8 @@ kernel void kernel_gemm_noshuffle_q4_0_f32(
+         c3 += B * dequantized_weights.s3;
+ 
+         // j=2
+-        B.s0123 = read_imageh(src1, gy*2 + (i+2)*(n_4));
+-        B.s4567 = read_imageh(src1, gy*2 + (i+2)*(n_4)+1);
++        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i+2)*(n_4)));
++        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i+2)*(n_4)+1));
+         dequantized_weights.s0 = (((bits4.s0 & (0x0F00)) >> 8) - 8) * scale.s0; // dequantize a row of the 16 weights
+         dequantized_weights.s1 = (((bits4.s1 & (0x0F00)) >> 8) - 8) * scale.s1;
+         dequantized_weights.s2 = (((bits4.s2 & (0x0F00)) >> 8) - 8) * scale.s2;
+@@ -88,8 +88,8 @@ kernel void kernel_gemm_noshuffle_q4_0_f32(
+         c3 += B * dequantized_weights.s3;
+ 
+         // j=3
+-        B.s0123 = read_imageh(src1, gy*2 + (i+3)*(n_4));
+-        B.s4567 = read_imageh(src1, gy*2 + (i+3)*(n_4)+1);
++        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i+3)*(n_4)));
++        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i+3)*(n_4)+1));
+         dequantized_weights.s0 = (((bits4.s0 & (0xF000)) >> 12) - 8) * scale.s0; // dequantize a row of the 16 weights
+         dequantized_weights.s1 = (((bits4.s1 & (0xF000)) >> 12) - 8) * scale.s1;
+         dequantized_weights.s2 = (((bits4.s2 & (0xF000)) >> 12) - 8) * scale.s2;
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_k_f32.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_k_f32.cl
+index c379a9a..8ef2395 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_k_f32.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q4_k_f32.cl
+@@ -54,9 +54,9 @@ kernel void kernel_gemm_noshuffle_q4_k_f32(
+     int gx = get_global_id(1);
+     int gx_2 = gx << 2;
+ 
+-    half8 c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+-    half8 B;
+-    half4 dequantized_weights;
++    float8 c0 = 0, c1 = 0, c2 = 0, c3 = 0;
++    float8 B;
++    float4 dequantized_weights;
+ 
+ 
+     global const ushort * weight_ptr = src0_q + gx_2;
+@@ -81,16 +81,16 @@ kernel void kernel_gemm_noshuffle_q4_k_f32(
+         get_scale_min_k4(sub_idx, sc2, m, &sv2, &mn2, mask_d6, mask_d4, mask_hi2);
+         get_scale_min_k4(sub_idx, sc3, m, &sv3, &mn3, mask_d6, mask_d4, mask_hi2);
+ 
+-        half4 scale = convert_half4(convert_float4(d)  * convert_float4((uchar4)(sv0, sv1, sv2, sv3)));
+-        half4 mval  = convert_half4(convert_float4(dm) * convert_float4((uchar4)(mn0, mn1, mn2, mn3)));
++        float4 scale = convert_float4(d)  * convert_float4((uchar4)(sv0, sv1, sv2, sv3);
++        float4 mval  = convert_float4(dm) * convert_float4((uchar4)(mn0, mn1, mn2, mn3));
+ 
+         for (int l = 0; l < 32; l += 4) {
+             int ki = i + l;
+             ushort4 bits4 = vload4(0, weight_ptr + (ki/4) * m);
+ 
+             // j=0
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+0) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+0) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+0) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+0) * n_4));
+             dequantized_weights.s0 = (bits4.s0 & 0x000F) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = (bits4.s1 & 0x000F) * scale.s1 - mval.s1;
+             dequantized_weights.s2 = (bits4.s2 & 0x000F) * scale.s2 - mval.s2;
+@@ -101,8 +101,8 @@ kernel void kernel_gemm_noshuffle_q4_k_f32(
+             c3 += B * dequantized_weights.s3;
+ 
+             // j=1
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+1) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+1) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+1) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+1) * n_4));
+             dequantized_weights.s0 = ((bits4.s0 & 0x00F0) >> 4) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = ((bits4.s1 & 0x00F0) >> 4) * scale.s1 - mval.s1;
+             dequantized_weights.s2 = ((bits4.s2 & 0x00F0) >> 4) * scale.s2 - mval.s2;
+@@ -113,8 +113,8 @@ kernel void kernel_gemm_noshuffle_q4_k_f32(
+             c3 += B * dequantized_weights.s3;
+ 
+             // j=2
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+2) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+2) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+2) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+2) * n_4));
+             dequantized_weights.s0 = ((bits4.s0 & 0x0F00) >> 8) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = ((bits4.s1 & 0x0F00) >> 8) * scale.s1 - mval.s1;
+             dequantized_weights.s2 = ((bits4.s2 & 0x0F00) >> 8) * scale.s2 - mval.s2;
+@@ -125,8 +125,8 @@ kernel void kernel_gemm_noshuffle_q4_k_f32(
+             c3 += B * dequantized_weights.s3;
+ 
+             // j=3
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+3) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+3) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+3) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+3) * n_4));
+             dequantized_weights.s0 = ((bits4.s0 & 0xF000) >> 12) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = ((bits4.s1 & 0xF000) >> 12) * scale.s1 - mval.s1;
+             dequantized_weights.s2 = ((bits4.s2 & 0xF000) >> 12) * scale.s2 - mval.s2;
+@@ -204,9 +204,9 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_r1(
+     int gy = get_global_id(0);
+     int gx = get_global_id(1);       // 1 row per WI
+ 
+-    half8 c0 = 0;
+-    half8 B;
+-    half dq;
++    float8 c0 = 0;
++    float8 B;
++    float dq;
+ 
+     int num_blocks_K = k / QK_K;
+ 
+@@ -226,30 +226,30 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_r1(
+         uchar sv0, mn0;
+         get_scale_min_k4(sub_idx, sc0, m, &sv0, &mn0, mask_d6, mask_d4, mask_hi2);
+ 
+-        half scale = convert_half(convert_float(dd)  * (float)sv0);
+-        half mval  = convert_half(convert_float(dmm) * (float)mn0);
++        float scale = convert_float(dd)  * (float)sv0;
++        float mval  = convert_float(dmm) * (float)mn0;
+ 
+         for (int l = 0; l < 32; l += 4) {
+             int ki = i + l;
+             ushort bits = weight_ptr[(ki/4) * m];
+ 
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+0) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+0) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+0) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+0) * n_4));
+             dq = (bits & 0x000F) * scale - mval;
+             c0 += B * dq;
+ 
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+1) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+1) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+1) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+1) * n_4));
+             dq = ((bits & 0x00F0) >> 4) * scale - mval;
+             c0 += B * dq;
+ 
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+2) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+2) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+2) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+2) * n_4));
+             dq = ((bits & 0x0F00) >> 8) * scale - mval;
+             c0 += B * dq;
+ 
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+3) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+3) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+3) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+3) * n_4));
+             dq = ((bits & 0xF000) >> 12) * scale - mval;
+             c0 += B * dq;
+         }
+@@ -302,9 +302,9 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_kimg(
+     int gx = get_global_id(1);
+     int gx_2 = gx << 1;
+ 
+-    half8 c0 = 0, c1 = 0;
+-    half8 B;
+-    half2 dequantized_weights;
++    float8 c0 = 0, c1 = 0;
++    float8 B;
++    float2 dequantized_weights;
+ 
+     int num_blocks_K = k / QK_K;
+ 
+@@ -325,8 +325,8 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_kimg(
+         get_scale_min_k4(sub_idx, sc0, m, &sv0, &mn0, mask_d6, mask_d4, mask_hi2);
+         get_scale_min_k4(sub_idx, sc1, m, &sv1, &mn1, mask_d6, mask_d4, mask_hi2);
+ 
+-        half2 scale = convert_half2(convert_float2(d)  * convert_float2((uchar2)(sv0, sv1)));
+-        half2 mval  = convert_half2(convert_float2(dm) * convert_float2((uchar2)(mn0, mn1)));
++        float2 scale = convert_float2(d)  * convert_float2((uchar2)(sv0, sv1));
++        float2 mval  = convert_float2(dm) * convert_float2((uchar2)(mn0, mn1));
+ 
+         for (int l = 0; l < 32; l += 4) {
+             int ki = i + l;
+@@ -334,32 +334,32 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_kimg(
+             ushort2 bits2 = (ushort2)((ushort)(wpacked & 0xFFFFu), (ushort)(wpacked >> 16));
+ 
+             // j=0
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+0) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+0) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+0) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+0) * n_4));
+             dequantized_weights.s0 = (bits2.s0 & 0x000F) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = (bits2.s1 & 0x000F) * scale.s1 - mval.s1;
+             c0 += B * dequantized_weights.s0;
+             c1 += B * dequantized_weights.s1;
+ 
+             // j=1
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+1) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+1) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+1) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+1) * n_4));
+             dequantized_weights.s0 = ((bits2.s0 & 0x00F0) >> 4) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = ((bits2.s1 & 0x00F0) >> 4) * scale.s1 - mval.s1;
+             c0 += B * dequantized_weights.s0;
+             c1 += B * dequantized_weights.s1;
+ 
+             // j=2
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+2) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+2) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+2) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+2) * n_4));
+             dequantized_weights.s0 = ((bits2.s0 & 0x0F00) >> 8) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = ((bits2.s1 & 0x0F00) >> 8) * scale.s1 - mval.s1;
+             c0 += B * dequantized_weights.s0;
+             c1 += B * dequantized_weights.s1;
+ 
+             // j=3
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+3) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+3) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+3) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+3) * n_4));
+             dequantized_weights.s0 = ((bits2.s0 & 0xF000) >> 12) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = ((bits2.s1 & 0xF000) >> 12) * scale.s1 - mval.s1;
+             c0 += B * dequantized_weights.s0;
+@@ -421,8 +421,8 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_cok(
+     global const half   * d_ptr      = src0_d  + gx;
+     global const half   * dm_ptr     = src0_dm + gx;
+ 
+-    half8 acc = 0;
+-    half8 B;
++    float8 acc = 0;
++    float8 B;
+     half  dq;
+ 
+     for (int blk = sg; blk < num_32blk; blk += COK_NSG) {
+@@ -436,30 +436,30 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_cok(
+         global const uchar * sc0 = src0_s + sb_idx * K_SCALE_SIZE * m + gx;
+         uchar sv0, mn0;
+         get_scale_min_k4(sub_idx, sc0, m, &sv0, &mn0, mask_d6, mask_d4, mask_hi2);
+-        half scale = convert_half(convert_float(dd)  * (float)sv0);
+-        half mval  = convert_half(convert_float(dmm) * (float)mn0);
++        float scale = convert_float(dd)  * (float)sv0;
++        float mval  = convert_float(dmm) * (float)mn0;
+ 
+         for (int l = 0; l < 32; l += 4) {
+             int ki = i + l;
+             ushort bits = weight_ptr[(ki>>2) * m];
+ 
+-            B.s0123 = read_imageh(src1,     (ki+0) * n_4);
+-            B.s4567 = read_imageh(src1, 1 + (ki+0) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1,     (ki+0) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, 1 + (ki+0) * n_4));
+             dq = (bits & 0x000F) * scale - mval;
+             acc += B * dq;
+ 
+-            B.s0123 = read_imageh(src1,     (ki+1) * n_4);
+-            B.s4567 = read_imageh(src1, 1 + (ki+1) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1,     (ki+1) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, 1 + (ki+1) * n_4));
+             dq = ((bits & 0x00F0) >> 4) * scale - mval;
+             acc += B * dq;
+ 
+-            B.s0123 = read_imageh(src1,     (ki+2) * n_4);
+-            B.s4567 = read_imageh(src1, 1 + (ki+2) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1,     (ki+2) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, 1 + (ki+2) * n_4));
+             dq = ((bits & 0x0F00) >> 8) * scale - mval;
+             acc += B * dq;
+ 
+-            B.s0123 = read_imageh(src1,     (ki+3) * n_4);
+-            B.s4567 = read_imageh(src1, 1 + (ki+3) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1,     (ki+3) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, 1 + (ki+3) * n_4));
+             dq = ((bits & 0xF000) >> 12) * scale - mval;
+             acc += B * dq;
+         }
+@@ -468,12 +468,12 @@ kernel void kernel_gemm_noshuffle_q4_k_f32_cok(
+     // cross-subgroup reduction over the K-split (float for accuracy)
+     local float8 reduceLM[COK_SG * (COK_NSG - 1)];
+     if (sg > 0) {
+-        reduceLM[(sg - 1) * COK_SG + lane] = convert_float8(acc);
++        reduceLM[(sg - 1) * COK_SG + lane] = acc;
+     }
+     barrier(CLK_LOCAL_MEM_FENCE);
+ 
+     if (sg == 0) {
+-        float8 sum = convert_float8(acc);
++        float8 sum = acc;
+         for (int s = 0; s < COK_NSG - 1; s++) {
+             sum += reduceLM[s * COK_SG + lane];
+         }
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q5_k_f32.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q5_k_f32.cl
+index 058c0f7..053f811 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q5_k_f32.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q5_k_f32.cl
+@@ -52,9 +52,9 @@ kernel void kernel_gemm_noshuffle_q5_k_f32(
+     int gx = get_global_id(1);
+     int gx_2 = gx << 2;
+ 
+-    half8 c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+-    half8 B;
+-    half4 dequantized_weights;
++    float8 c0 = 0, c1 = 0, c2 = 0, c3 = 0;
++    float8 B;
++    float4 dequantized_weights;
+ 
+     int num_blocks_K = k / QK_K;
+ 
+@@ -81,8 +81,8 @@ kernel void kernel_gemm_noshuffle_q5_k_f32(
+         get_scale_min_k4(sub_idx, sc2, &sv2, &mn2, mask_d6, mask_d4, mask_hi2);
+         get_scale_min_k4(sub_idx, sc3, &sv3, &mn3, mask_d6, mask_d4, mask_hi2);
+ 
+-        half4 scale = convert_half4(convert_float4(d)  * convert_float4((uchar4)(sv0, sv1, sv2, sv3)));
+-        half4 mval  = convert_half4(convert_float4(dm) * convert_float4((uchar4)(mn0, mn1, mn2, mn3)));
++        float4 scale = convert_float4(d)  * convert_float4((uchar4)(sv0, sv1, sv2, sv3);
++        float4 mval  = convert_float4(dm) * convert_float4((uchar4)(mn0, mn1, mn2, mn3));
+ 
+         for (int l = 0; l < 32; l += 4) {
+             int ki = i + l;
+@@ -91,8 +91,8 @@ kernel void kernel_gemm_noshuffle_q5_k_f32(
+             int     qh_shift = ki % 8;
+ 
+             // j=0
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+0) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+0) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+0) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+0) * n_4));
+             dequantized_weights.s0 = ((bits4.s0 & 0x000F) | (((qh_bits.s0 >> (qh_shift+0)) & 1) << 4)) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = ((bits4.s1 & 0x000F) | (((qh_bits.s1 >> (qh_shift+0)) & 1) << 4)) * scale.s1 - mval.s1;
+             dequantized_weights.s2 = ((bits4.s2 & 0x000F) | (((qh_bits.s2 >> (qh_shift+0)) & 1) << 4)) * scale.s2 - mval.s2;
+@@ -103,8 +103,8 @@ kernel void kernel_gemm_noshuffle_q5_k_f32(
+             c3 += B * dequantized_weights.s3;
+ 
+             // j=1
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+1) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+1) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+1) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+1) * n_4));
+             dequantized_weights.s0 = (((bits4.s0 & 0x00F0) >> 4) | (((qh_bits.s0 >> (qh_shift+1)) & 1) << 4)) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = (((bits4.s1 & 0x00F0) >> 4) | (((qh_bits.s1 >> (qh_shift+1)) & 1) << 4)) * scale.s1 - mval.s1;
+             dequantized_weights.s2 = (((bits4.s2 & 0x00F0) >> 4) | (((qh_bits.s2 >> (qh_shift+1)) & 1) << 4)) * scale.s2 - mval.s2;
+@@ -115,8 +115,8 @@ kernel void kernel_gemm_noshuffle_q5_k_f32(
+             c3 += B * dequantized_weights.s3;
+ 
+             // j=2
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+2) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+2) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+2) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+2) * n_4));
+             dequantized_weights.s0 = (((bits4.s0 & 0x0F00) >> 8) | (((qh_bits.s0 >> (qh_shift+2)) & 1) << 4)) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = (((bits4.s1 & 0x0F00) >> 8) | (((qh_bits.s1 >> (qh_shift+2)) & 1) << 4)) * scale.s1 - mval.s1;
+             dequantized_weights.s2 = (((bits4.s2 & 0x0F00) >> 8) | (((qh_bits.s2 >> (qh_shift+2)) & 1) << 4)) * scale.s2 - mval.s2;
+@@ -127,8 +127,8 @@ kernel void kernel_gemm_noshuffle_q5_k_f32(
+             c3 += B * dequantized_weights.s3;
+ 
+             // j=3
+-            B.s0123 = read_imageh(src1, gy*2   + (ki+3) * n_4);
+-            B.s4567 = read_imageh(src1, gy*2+1 + (ki+3) * n_4);
++            B.s0123 = convert_float4(read_imageh(src1, gy*2   + (ki+3) * n_4));
++            B.s4567 = convert_float4(read_imageh(src1, gy*2+1 + (ki+3) * n_4));
+             dequantized_weights.s0 = (((bits4.s0 & 0xF000) >> 12) | (((qh_bits.s0 >> (qh_shift+3)) & 1) << 4)) * scale.s0 - mval.s0;
+             dequantized_weights.s1 = (((bits4.s1 & 0xF000) >> 12) | (((qh_bits.s1 >> (qh_shift+3)) & 1) << 4)) * scale.s1 - mval.s1;
+             dequantized_weights.s2 = (((bits4.s2 & 0xF000) >> 12) | (((qh_bits.s2 >> (qh_shift+3)) & 1) << 4)) * scale.s2 - mval.s2;
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q6_k_f32.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q6_k_f32.cl
+index 141f6a2..95f5470 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q6_k_f32.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q6_k_f32.cl
+@@ -35,9 +35,9 @@ kernel void kernel_gemm_noshuffle_q6_K_f32(
+     int gx = get_global_id(1); // m
+     int gx_2 = gx << 2;
+ 
+-    half8 c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+-    half8 B;
+-    half4 dequantized_weights;
++    float8 c0 = 0, c1 = 0, c2 = 0, c3 = 0;
++    float8 B;
++    float4 dequantized_weights;
+ 
+     global const ushort * ptr_ql = src0_ql + gx_2;
+     global const uchar  * ptr_qh = src0_qh + gx_2;
+@@ -53,52 +53,52 @@ kernel void kernel_gemm_noshuffle_q6_K_f32(
+         // load 4 consecutive scales
+         char8 scale_s_8 = as_char8(vload4(0, ptr_s + (i/16/2)*m)); // 1 char scale every 16 elements, packed in 2s
+         char4   scale_s = ((i/16) % 2) == 0 ? scale_s_8.s0246 : scale_s_8.s1357; // transposed as ushort, 2 blocks
+-        half4   scale_d = vload4(0, ptr_d + (i/256)*m);  // 1 half scale every 256 elements
++        half4   scale_d = vload4(0, ptr_d + (i/256)*m);  // 1 float scale every 256 elements
+ 
+         // j=0
+         // load 2x 4 elements of activations on N, corresponding to 8 rows on N
+-        B.s0123 = read_imageh(src1, gy*2 + (i + 0)*n_4 + 0);
+-        B.s4567 = read_imageh(src1, gy*2 + (i + 0)*n_4 + 1);
+-        dequantized_weights.s0 = (convert_half((bits4.s0 & 0x000F) | ((bits2.s0 & 0x03) << 4)) - 32.f) * scale_s.s0 * scale_d.s0;
+-        dequantized_weights.s1 = (convert_half((bits4.s1 & 0x000F) | ((bits2.s1 & 0x03) << 4)) - 32.f) * scale_s.s1 * scale_d.s1;
+-        dequantized_weights.s2 = (convert_half((bits4.s2 & 0x000F) | ((bits2.s2 & 0x03) << 4)) - 32.f) * scale_s.s2 * scale_d.s2;
+-        dequantized_weights.s3 = (convert_half((bits4.s3 & 0x000F) | ((bits2.s3 & 0x03) << 4)) - 32.f) * scale_s.s3 * scale_d.s3;
++        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i + 0)*n_4 + 0));
++        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i + 0)*n_4 + 1));
++        dequantized_weights.s0 = (convert_float((bits4.s0 & 0x000F) | ((bits2.s0 & 0x03) << 4)) - 32.f) * scale_s.s0 * scale_d.s0;
++        dequantized_weights.s1 = (convert_float((bits4.s1 & 0x000F) | ((bits2.s1 & 0x03) << 4)) - 32.f) * scale_s.s1 * scale_d.s1;
++        dequantized_weights.s2 = (convert_float((bits4.s2 & 0x000F) | ((bits2.s2 & 0x03) << 4)) - 32.f) * scale_s.s2 * scale_d.s2;
++        dequantized_weights.s3 = (convert_float((bits4.s3 & 0x000F) | ((bits2.s3 & 0x03) << 4)) - 32.f) * scale_s.s3 * scale_d.s3;
+         c0 += B * dequantized_weights.s0;
+         c1 += B * dequantized_weights.s1;
+         c2 += B * dequantized_weights.s2;
+         c3 += B * dequantized_weights.s3;
+ 
+         // j=1
+-        B.s0123 = read_imageh(src1, gy*2 + (i + 1)*n_4 + 0);
+-        B.s4567 = read_imageh(src1, gy*2 + (i + 1)*n_4 + 1);
+-        dequantized_weights.s0 = (convert_half((((bits4.s0 & 0x00F0) >> 4) | ((bits2.s0 & 0x0C) << 2))) - 32.f) * scale_s.s0 * scale_d.s0;
+-        dequantized_weights.s1 = (convert_half((((bits4.s1 & 0x00F0) >> 4) | ((bits2.s1 & 0x0C) << 2))) - 32.f) * scale_s.s1 * scale_d.s1;
+-        dequantized_weights.s2 = (convert_half((((bits4.s2 & 0x00F0) >> 4) | ((bits2.s2 & 0x0C) << 2))) - 32.f) * scale_s.s2 * scale_d.s2;
+-        dequantized_weights.s3 = (convert_half((((bits4.s3 & 0x00F0) >> 4) | ((bits2.s3 & 0x0C) << 2))) - 32.f) * scale_s.s3 * scale_d.s3;
++        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i + 1)*n_4 + 0));
++        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i + 1)*n_4 + 1));
++        dequantized_weights.s0 = (convert_float((((bits4.s0 & 0x00F0) >> 4) | ((bits2.s0 & 0x0C) << 2))) - 32.f) * scale_s.s0 * scale_d.s0;
++        dequantized_weights.s1 = (convert_float((((bits4.s1 & 0x00F0) >> 4) | ((bits2.s1 & 0x0C) << 2))) - 32.f) * scale_s.s1 * scale_d.s1;
++        dequantized_weights.s2 = (convert_float((((bits4.s2 & 0x00F0) >> 4) | ((bits2.s2 & 0x0C) << 2))) - 32.f) * scale_s.s2 * scale_d.s2;
++        dequantized_weights.s3 = (convert_float((((bits4.s3 & 0x00F0) >> 4) | ((bits2.s3 & 0x0C) << 2))) - 32.f) * scale_s.s3 * scale_d.s3;
+         c0 += B * dequantized_weights.s0;
+         c1 += B * dequantized_weights.s1;
+         c2 += B * dequantized_weights.s2;
+         c3 += B * dequantized_weights.s3;
+ 
+         // j=2
+-        B.s0123 = read_imageh(src1, gy*2 + (i + 2)*n_4 + 0);
+-        B.s4567 = read_imageh(src1, gy*2 + (i + 2)*n_4 + 1);
+-        dequantized_weights.s0 = (convert_half((((bits4.s0 & 0x0F00) >> 8) | (bits2.s0 & 0x30))) - 32.f) * scale_s.s0 * scale_d.s0;
+-        dequantized_weights.s1 = (convert_half((((bits4.s1 & 0x0F00) >> 8) | (bits2.s1 & 0x30))) - 32.f) * scale_s.s1 * scale_d.s1;
+-        dequantized_weights.s2 = (convert_half((((bits4.s2 & 0x0F00) >> 8) | (bits2.s2 & 0x30))) - 32.f) * scale_s.s2 * scale_d.s2;
+-        dequantized_weights.s3 = (convert_half((((bits4.s3 & 0x0F00) >> 8) | (bits2.s3 & 0x30))) - 32.f) * scale_s.s3 * scale_d.s3;
++        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i + 2)*n_4 + 0));
++        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i + 2)*n_4 + 1));
++        dequantized_weights.s0 = (convert_float((((bits4.s0 & 0x0F00) >> 8) | (bits2.s0 & 0x30))) - 32.f) * scale_s.s0 * scale_d.s0;
++        dequantized_weights.s1 = (convert_float((((bits4.s1 & 0x0F00) >> 8) | (bits2.s1 & 0x30))) - 32.f) * scale_s.s1 * scale_d.s1;
++        dequantized_weights.s2 = (convert_float((((bits4.s2 & 0x0F00) >> 8) | (bits2.s2 & 0x30))) - 32.f) * scale_s.s2 * scale_d.s2;
++        dequantized_weights.s3 = (convert_float((((bits4.s3 & 0x0F00) >> 8) | (bits2.s3 & 0x30))) - 32.f) * scale_s.s3 * scale_d.s3;
+         c0 += B * dequantized_weights.s0;
+         c1 += B * dequantized_weights.s1;
+         c2 += B * dequantized_weights.s2;
+         c3 += B * dequantized_weights.s3;
+ 
+         // j=3
+-        B.s0123 = read_imageh(src1, gy*2 + (i + 3)*n_4 + 0);
+-        B.s4567 = read_imageh(src1, gy*2 + (i + 3)*n_4 + 1);
+-        dequantized_weights.s0 = (convert_half((((bits4.s0 & mask_f000) >> 12) | ((bits2.s0 & mask_c0) >> 2))) - 32.f) * scale_s.s0 * scale_d.s0;
+-        dequantized_weights.s1 = (convert_half((((bits4.s1 & mask_f000) >> 12) | ((bits2.s1 & mask_c0) >> 2))) - 32.f) * scale_s.s1 * scale_d.s1;
+-        dequantized_weights.s2 = (convert_half((((bits4.s2 & mask_f000) >> 12) | ((bits2.s2 & mask_c0) >> 2))) - 32.f) * scale_s.s2 * scale_d.s2;
+-        dequantized_weights.s3 = (convert_half((((bits4.s3 & mask_f000) >> 12) | ((bits2.s3 & mask_c0) >> 2))) - 32.f) * scale_s.s3 * scale_d.s3;
++        B.s0123 = convert_float4(read_imageh(src1, gy*2 + (i + 3)*n_4 + 0));
++        B.s4567 = convert_float4(read_imageh(src1, gy*2 + (i + 3)*n_4 + 1));
++        dequantized_weights.s0 = (convert_float((((bits4.s0 & mask_f000) >> 12) | ((bits2.s0 & mask_c0) >> 2))) - 32.f) * scale_s.s0 * scale_d.s0;
++        dequantized_weights.s1 = (convert_float((((bits4.s1 & mask_f000) >> 12) | ((bits2.s1 & mask_c0) >> 2))) - 32.f) * scale_s.s1 * scale_d.s1;
++        dequantized_weights.s2 = (convert_float((((bits4.s2 & mask_f000) >> 12) | ((bits2.s2 & mask_c0) >> 2))) - 32.f) * scale_s.s2 * scale_d.s2;
++        dequantized_weights.s3 = (convert_float((((bits4.s3 & mask_f000) >> 12) | ((bits2.s3 & mask_c0) >> 2))) - 32.f) * scale_s.s3 * scale_d.s3;
+         c0 += B * dequantized_weights.s0;
+         c1 += B * dequantized_weights.s1;
+         c2 += B * dequantized_weights.s2;
+@@ -179,8 +179,8 @@ kernel void kernel_gemm_noshuffle_q6_K_f32_cok(
+     global const ushort * ptr_s  = src0_s  + gx;
+     global const half   * ptr_d  = src0_d  + gx;
+ 
+-    half8 acc = 0;
+-    half8 B;
++    float8 acc = 0;
++    float8 B;
+     half  dq;
+ 
+     int num_iter = k >> 2;   // k/4 iterations, 4 k-values each
+@@ -197,38 +197,38 @@ kernel void kernel_gemm_noshuffle_q6_K_f32_cok(
+         half   scale_d  = ptr_d[(i >> 8) * m];  // i/256
+ 
+         // j=0
+-        B.s0123 = read_imageh(src1, (i + 0)*n_4 + 0);
+-        B.s4567 = read_imageh(src1, (i + 0)*n_4 + 1);
+-        dq = (convert_half((bits4 & 0x000F) | ((bits2 & 0x03) << 4)) - 32.f) * scale_s * scale_d;
++        B.s0123 = convert_float4(read_imageh(src1, (i + 0)*n_4 + 0));
++        B.s4567 = convert_float4(read_imageh(src1, (i + 0)*n_4 + 1));
++        dq = (convert_float((bits4 & 0x000F) | ((bits2 & 0x03) << 4)) - 32.f) * scale_s * scale_d;
+         acc += B * dq;
+ 
+         // j=1
+-        B.s0123 = read_imageh(src1, (i + 1)*n_4 + 0);
+-        B.s4567 = read_imageh(src1, (i + 1)*n_4 + 1);
+-        dq = (convert_half(((bits4 & 0x00F0) >> 4) | ((bits2 & 0x0C) << 2)) - 32.f) * scale_s * scale_d;
++        B.s0123 = convert_float4(read_imageh(src1, (i + 1)*n_4 + 0));
++        B.s4567 = convert_float4(read_imageh(src1, (i + 1)*n_4 + 1));
++        dq = (convert_float(((bits4 & 0x00F0) >> 4) | ((bits2 & 0x0C) << 2)) - 32.f) * scale_s * scale_d;
+         acc += B * dq;
+ 
+         // j=2
+-        B.s0123 = read_imageh(src1, (i + 2)*n_4 + 0);
+-        B.s4567 = read_imageh(src1, (i + 2)*n_4 + 1);
+-        dq = (convert_half(((bits4 & 0x0F00) >> 8) | (bits2 & 0x30)) - 32.f) * scale_s * scale_d;
++        B.s0123 = convert_float4(read_imageh(src1, (i + 2)*n_4 + 0));
++        B.s4567 = convert_float4(read_imageh(src1, (i + 2)*n_4 + 1));
++        dq = (convert_float(((bits4 & 0x0F00) >> 8) | (bits2 & 0x30)) - 32.f) * scale_s * scale_d;
+         acc += B * dq;
+ 
+         // j=3
+-        B.s0123 = read_imageh(src1, (i + 3)*n_4 + 0);
+-        B.s4567 = read_imageh(src1, (i + 3)*n_4 + 1);
+-        dq = (convert_half(((bits4 & mask_f000) >> 12) | ((bits2 & mask_c0) >> 2)) - 32.f) * scale_s * scale_d;
++        B.s0123 = convert_float4(read_imageh(src1, (i + 3)*n_4 + 0));
++        B.s4567 = convert_float4(read_imageh(src1, (i + 3)*n_4 + 1));
++        dq = (convert_float(((bits4 & mask_f000) >> 12) | ((bits2 & mask_c0) >> 2)) - 32.f) * scale_s * scale_d;
+         acc += B * dq;
+     }
+ 
+     local float8 reduceLM[COK_SG * (COK_NSG - 1)];
+     if (sg > 0) {
+-        reduceLM[(sg - 1) * COK_SG + lane] = convert_float8(acc);
++        reduceLM[(sg - 1) * COK_SG + lane] = acc;
+     }
+     barrier(CLK_LOCAL_MEM_FENCE);
+ 
+     if (sg == 0) {
+-        float8 sum = convert_float8(acc);
++        float8 sum = acc;
+         for (int s = 0; s < COK_NSG - 1; s++) {
+             sum += reduceLM[s * COK_SG + lane];
+         }
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q8_0_f32.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q8_0_f32.cl
+index 7f06a22..8d622c1 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q8_0_f32.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_noshuffle_q8_0_f32.cl
+@@ -32,8 +32,8 @@ kernel void kernel_gemm_noshuffle_q8_0_f32(
+     dst  = (global float *)((global char*)dst  + offsetd);
+ 
+ 
+-    half8 c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+-    half8 B;
++    float8 c0 = 0, c1 = 0, c2 = 0, c3 = 0;
++    float8 B;
+     half4 deq;
+ 
+     __global const uint* wptr = src0_q + gx_2;
+@@ -49,8 +49,8 @@ kernel void kernel_gemm_noshuffle_q8_0_f32(
+         char4 p3 = as_char4(pack4.s3);
+ 
+         // ------------------- j = 0 (k = i+0) -------------------
+-        B.s0123 = read_imageh(src1, gy * 2 + (i + 0) * n_4);
+-        B.s4567 = read_imageh(src1, gy * 2 + (i + 0) * n_4 + 1);
++        B.s0123 = convert_float4(read_imageh(src1, gy * 2 + (i + 0) * n_4));
++        B.s4567 = convert_float4(read_imageh(src1, gy * 2 + (i + 0) * n_4 + 1));
+ 
+         half4 wj0 = convert_half4((char4)(p0.s0, p1.s0, p2.s0, p3.s0)) * scale;
+ 
+@@ -60,8 +60,8 @@ kernel void kernel_gemm_noshuffle_q8_0_f32(
+         c3 += B * wj0.s3;
+ 
+         // ------------------- j = 1 (k = i+1) -------------------
+-        B.s0123 = read_imageh(src1, gy * 2 + (i + 1) * n_4);
+-        B.s4567 = read_imageh(src1, gy * 2 + (i + 1) * n_4 + 1);
++        B.s0123 = convert_float4(read_imageh(src1, gy * 2 + (i + 1) * n_4));
++        B.s4567 = convert_float4(read_imageh(src1, gy * 2 + (i + 1) * n_4 + 1));
+ 
+         half4 wj1 = convert_half4((char4)(p0.s1, p1.s1, p2.s1, p3.s1)) * scale;
+ 
+@@ -71,8 +71,8 @@ kernel void kernel_gemm_noshuffle_q8_0_f32(
+         c3 += B * wj1.s3;
+ 
+         // ------------------- j = 2 (k = i+2) -------------------
+-        B.s0123 = read_imageh(src1, gy * 2 + (i + 2) * n_4);
+-        B.s4567 = read_imageh(src1, gy * 2 + (i + 2) * n_4 + 1);
++        B.s0123 = convert_float4(read_imageh(src1, gy * 2 + (i + 2) * n_4));
++        B.s4567 = convert_float4(read_imageh(src1, gy * 2 + (i + 2) * n_4 + 1));
+ 
+         half4 wj2 = convert_half4((char4)(p0.s2, p1.s2, p2.s2, p3.s2)) * scale;
+ 
+@@ -82,8 +82,8 @@ kernel void kernel_gemm_noshuffle_q8_0_f32(
+         c3 += B * wj2.s3;
+ 
+         // ------------------- j = 3 (k = i+3) -------------------
+-        B.s0123 = read_imageh(src1, gy * 2 + (i + 3) * n_4);
+-        B.s4567 = read_imageh(src1, gy * 2 + (i + 3) * n_4 + 1);
++        B.s0123 = convert_float4(read_imageh(src1, gy * 2 + (i + 3) * n_4));
++        B.s4567 = convert_float4(read_imageh(src1, gy * 2 + (i + 3) * n_4 + 1));
+ 
+         half4 wj3 = convert_half4((char4)(p0.s3, p1.s3, p2.s3, p3.s3)) * scale;
+ 
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl
 index 0d16f3a..56a81c0 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl
