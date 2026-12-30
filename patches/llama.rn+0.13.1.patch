@@ -18834,7 +18834,7 @@ index 269ddf0..cdde016 100644
              const uint32_t max_n_hvx = (std::min)({this->n_threads - 1, (uint32_t) hw_n_hvx, (uint32_t) HTP_OP_MAX_NHVX});
              this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : max_n_hvx;
 -            this->n_hmx              = (opt_nhmx != 0) ? (uint32_t)hw_n_hmx : 0;
-+            this->n_hmx              = (opt_nhmx != 0 && opt_arch >= 73) ? (uint32_t)hw_n_hmx : 0; // no HMX on v68/v69
++            this->n_hmx              = (opt_nhmx != 0 && (opt_arch >= 73 || getenv("GGML_HEXAGON_HMX_V68"))) ? (uint32_t)hw_n_hmx : 0; // no HMX on v68/v69
              this->vtcm_size          = (uint64_t)hw_vtcm_size;
              if (opt_vtcm_size > 0) {
                  if (opt_vtcm_size > hw_vtcm_size) {
@@ -18843,7 +18843,7 @@ index 269ddf0..cdde016 100644
              const uint32_t max_n_hvx = (std::min)(this->n_threads - 1, (uint32_t) HTP_OP_MAX_NHVX);
              this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : (std::min)(4u, max_n_hvx);
 -            this->n_hmx              = (opt_nhmx != 0) ? 1 : 0;
-+            this->n_hmx              = (opt_nhmx != 0 && opt_arch >= 73) ? 1 : 0; // no HMX on v68/v69
++            this->n_hmx              = (opt_nhmx != 0 && (opt_arch >= 73 || getenv("GGML_HEXAGON_HMX_V68"))) ? 1 : 0; // no HMX on v68/v69
              this->vtcm_size          = opt_vtcm_size > 0 ? opt_vtcm_size : 8 * 1024 * 1024;
          }
          GGML_ASSERT(this->n_hvx > 0 && this->vtcm_size >= 2 * HTP_VTCM_GUARD_SIZE);
@@ -19002,6 +19002,15 @@ index 752e30d..6796937 100644
                      kparams->m_chunk         = (m_chunk < (uint32_t) src1_nrows) ? m_chunk : 0;
                      kparams->vtcm_size       = L.total_bytes;
                      kparams->vtcm_bias_size  = L.bias_bytes;
+@@ -1245,7 +1245,7 @@
+     const size_t hmx_scale_size = hmx_scale_size_override ? hmx_scale_size_override : htp_mm_scale_vtcm_bytes(src0, scale_mode, true);
+     const size_t hvx_scale_size = hvx_scale_size_override ? hvx_scale_size_override : htp_mm_scale_vtcm_bytes(src0, scale_mode, false);
+ 
+-    const bool hmx_enabled = (htp_session_n_hmx(sess) > 0) && (opt_mm_select >= 2);
++    const bool hmx_enabled = (htp_session_n_hmx(sess) > 0) && (opt_mm_select >= 2) && (ne11 >= 32); // HMX prefill only; HVX decode
+     const bool has_norm    = (norm_len != 0);
+     if (!bias && !is_matmul_id && !is_tiled && !has_norm && scale_mode == HTP_MM_SCALE_NONE &&
+         htp_kparams_solve_smallk_mm(sess, src0, src1, dst, kparams)) {
 @@ -1533,6 +1536,9 @@ static bool htp_kparams_solve_mmnx(
              kparams->vtcm_scale_size   = (uint32_t) L.scale_bytes;
              kparams->vtcm_size         = L.total_bytes;
@@ -19023,7 +19032,7 @@ index 4bbf00d..3a12c55 100644
 +# HMX exists on v73 and newer only. v68/v69 skels are built HVX-only (HTP_HAS_HMX undefined): the
 +# HMX inline asm is compiled out (see hmx-utils.h) and the host never enables HMX for them.
 +string(REGEX REPLACE "^v" "" HTP_DSP_VERSION_NUM "${DSP_VERSION}")
-+if (NOT HTP_DSP_VERSION_NUM VERSION_LESS 73)
++if (NOT HTP_DSP_VERSION_NUM VERSION_LESS 68)  # v68 HMX experiment: runtime flag-gated host-side
 +    target_compile_definitions(${HTP_LIB} PRIVATE HTP_HAS_HMX=1)
 +endif()
 +
@@ -19042,7 +19051,7 @@ index 3eff2a3..b412242 100644
 +# HMX (the matrix unit the tiled matmul/flash-attn kernels use) is only enabled for v73 and newer.
 +# Older DSPs (v68/v69, e.g. Snapdragon 888) are built HVX-only: no -mhmx, no HTP_HAS_HMX.
 +string(REGEX REPLACE "^v" "" HTP_ARCH_NUM "${V_ARCH}")
-+if (HTP_ARCH_NUM VERSION_LESS 73)
++if (HTP_ARCH_NUM VERSION_LESS 68)
 +    set(ARCH_FLAGS "-mcpu=${V_ARCH} -m${V_ARCH} -mhvx=${V_ARCH}")
 +else()
 +    set(ARCH_FLAGS "-mcpu=${V_ARCH} -m${V_ARCH} -mhvx=${V_ARCH} -mhmx")
