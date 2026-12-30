@@ -65,6 +65,7 @@ jobs:
             || { echo "::error::The patch was applied but has no fork OpenCL changes (GGML_OPENCL_PROFILE missing). Is patches/llama.rn+${VER}.patch the latest one?"; exit 1; }
           test -f node_modules/llama.rn/third_party/OpenCL-ICD-Loader/loader/icd.c \
             || { echo "::error::vendored OpenCL ICD loader missing after patch"; exit 1; }
+          grep -q 0.0078125 "${OCL}/kernels/quant_a_q8_1.cl" || { echo "::error::q8_1 tiny-amax clamp missing; stale patch?"; exit 1; }
           echo "patched OpenCL sources OK"
 
       - name: Fetch upstream llama.cpp and swap in the patched OpenCL backend

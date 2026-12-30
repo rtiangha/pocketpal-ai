@@ -20525,6 +20525,108 @@ index 5bb0d89..bcc4b86 100644
      return &reg;
  }
  
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/cpy.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/cpy.cl
+index c4fc80c..73bd75e 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/cpy.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/cpy.cl
+@@ -394,6 +394,7 @@ static inline void cpy_quantize_q8_0_block(global const float * x, global char *
+         amax = fmax(amax, fabs(x[j]));
+     }
+ 
++    amax = fmax(amax, 0.0078125f);  // tiny-block clamp, mirrors quant_a_q8_1
+     const float d  = amax / 127.0f;
+     const float id = (d != 0.0f) ? 127.0f / amax : 0.0f;
+ 
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_0_q8_1_dp4a_bin_c8.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_0_q8_1_dp4a_bin_c8.cl
+index cfac73c..556de29 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_0_q8_1_dp4a_bin_c8.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_0_q8_1_dp4a_bin_c8.cl
+@@ -57,6 +57,11 @@ kernel void kernel_quant_a_q8_1_eo(
+         v[i] = src[base + i];
+         amax = fmax(amax, fabs(v[i]));
+     }
++    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
++    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
++    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
++
++    amax = fmax(amax, 0.0078125f);  // 2^-7
+ 
+     const float d  = amax / 127.0f;
+     const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_k_q8_1_dp4a_bin_c8.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_k_q8_1_dp4a_bin_c8.cl
+index fc4379d..09377fe 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_k_q8_1_dp4a_bin_c8.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_k_q8_1_dp4a_bin_c8.cl
+@@ -42,6 +42,10 @@ kernel void kernel_quant_a_q8_1_k4(
+         v[i] = src[base + i];
+         amax = fmax(amax, fabs(v[i]));
+     }
++    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
++    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
++    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
++    amax = fmax(amax, 0.0078125f);  // 2^-7
+     const float d = amax / 127.0f;
+     const float id = amax > 0.0f ? 127.0f / amax : 0.0f;
+     int q[32];
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q6_k_q8_1_dp4a_bin_c8.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q6_k_q8_1_dp4a_bin_c8.cl
+index fe6f875..3aa8220 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q6_k_q8_1_dp4a_bin_c8.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q6_k_q8_1_dp4a_bin_c8.cl
+@@ -45,6 +45,11 @@ kernel void kernel_quant_a_q8_1_k4h(
+         v[i] = src[base + i];
+         amax = fmax(amax, fabs(v[i]));
+     }
++    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
++    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
++    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
++
++    amax = fmax(amax, 0.0078125f);  // 2^-7
+ 
+     const float d  = amax / 127.0f;
+     const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl
+index 0d16f3a..56a81c0 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl
+@@ -47,6 +47,11 @@ __kernel void kernel_moe_reorder_quant_a_q8_1(
+             amax = fmax(amax, fabs(v[i]));
+         }
+     }
++    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
++    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
++    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
++
++    amax = fmax(amax, 0.0078125f);  // 2^-7
+ 
+     const float d  = amax / 127.0f;
+     const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/quant_a_q8_1.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/quant_a_q8_1.cl
+index e97be14..efcdd46 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/quant_a_q8_1.cl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/quant_a_q8_1.cl
+@@ -23,6 +23,11 @@ __kernel void kernel_quant_a_q8_1(
+         v[i] = src[base + i];
+         amax = fmax(amax, fabs(v[i]));
+     }
++    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
++    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
++    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
++
++    amax = fmax(amax, 0.0078125f);  // 2^-7
+ 
+     const float d  = amax / 127.0f;
+     const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+@@ -47,6 +52,10 @@ inline int4 quant_b_a7_q8(float4 v, int lid, __local float * red, float * d) {
+     for (int i = 0; i < 8; ++i) {
+         amax = fmax(amax, red[(lid & ~7) + i]);
+     }
++    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
++    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
++    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
++    amax = fmax(amax, 0.0078125f);  // 2^-7
+     *d = amax / 127.0f;
+     const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+     return convert_int4(rint(v * id));
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argmax.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argmax.cpp
 index 348677d..fbe0de2 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/argmax.cpp
@@ -20745,93 +20847,3 @@ index 0c1bc56..03a02af 100644
      if (backend_ctx->kernels_loaded_pad) {
          return;
      }
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/quant_a_q8_1.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/quant_a_q8_1.cl
-index e97be14b..efcdd46d 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/quant_a_q8_1.cl
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/quant_a_q8_1.cl
-@@ -23,6 +23,11 @@ __kernel void kernel_quant_a_q8_1(
-         v[i] = src[base + i];
-         amax = fmax(amax, fabs(v[i]));
-     }
-+    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
-+    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
-+    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
-+
-+    amax = fmax(amax, 0.0078125f);  // 2^-7
- 
-     const float d  = amax / 127.0f;
-     const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
-@@ -47,6 +52,10 @@ inline int4 quant_b_a7_q8(float4 v, int lid, __local float * red, float * d) {
-     for (int i = 0; i < 8; ++i) {
-         amax = fmax(amax, red[(lid & ~7) + i]);
-     }
-+    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
-+    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
-+    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
-+    amax = fmax(amax, 0.0078125f);  // 2^-7
-     *d = amax / 127.0f;
-     const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
-     return convert_int4(rint(v * id));
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl
-index 0d16f3ab..56a81c03 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/moe_reorder_quant_a_q8_1.cl
-@@ -47,6 +47,11 @@ __kernel void kernel_moe_reorder_quant_a_q8_1(
-             amax = fmax(amax, fabs(v[i]));
-         }
-     }
-+    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
-+    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
-+    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
-+
-+    amax = fmax(amax, 0.0078125f);  // 2^-7
- 
-     const float d  = amax / 127.0f;
-     const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_0_q8_1_dp4a_bin_c8.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_0_q8_1_dp4a_bin_c8.cl
-index cfac73cb..556de29d 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_0_q8_1_dp4a_bin_c8.cl
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_0_q8_1_dp4a_bin_c8.cl
-@@ -57,6 +57,11 @@ kernel void kernel_quant_a_q8_1_eo(
-         v[i] = src[base + i];
-         amax = fmax(amax, fabs(v[i]));
-     }
-+    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
-+    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
-+    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
-+
-+    amax = fmax(amax, 0.0078125f);  // 2^-7
- 
-     const float d  = amax / 127.0f;
-     const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_k_q8_1_dp4a_bin_c8.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_k_q8_1_dp4a_bin_c8.cl
-index fc4379d7..09377fe0 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_k_q8_1_dp4a_bin_c8.cl
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q4_k_q8_1_dp4a_bin_c8.cl
-@@ -42,6 +42,10 @@ kernel void kernel_quant_a_q8_1_k4(
-         v[i] = src[base + i];
-         amax = fmax(amax, fabs(v[i]));
-     }
-+    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
-+    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
-+    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
-+    amax = fmax(amax, 0.0078125f);  // 2^-7
-     const float d = amax / 127.0f;
-     const float id = amax > 0.0f ? 127.0f / amax : 0.0f;
-     int q[32];
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q6_k_q8_1_dp4a_bin_c8.cl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q6_k_q8_1_dp4a_bin_c8.cl
-index fe6f875a..3aa82205 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q6_k_q8_1_dp4a_bin_c8.cl
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/kernels/gemm_coopk_q6_k_q8_1_dp4a_bin_c8.cl
-@@ -45,6 +45,11 @@ kernel void kernel_quant_a_q8_1_k4h(
-         v[i] = src[base + i];
-         amax = fmax(amax, fabs(v[i]));
-     }
-+    // Tiny-block clamp (mirrors Hexagon hvx_vec_clamp_amax): amax < 2^-7 gives an fp16
-+    // scale below the smallest normal fp16; Adreno fp16 math flushes/saturates it, zeroing
-+    // the block (LFM3 conv/attn output projections, ppl +44-52%). Quantize at min scale.
-+
-+    amax = fmax(amax, 0.0078125f);  // 2^-7
- 
-     const float d  = amax / 127.0f;
-     const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
