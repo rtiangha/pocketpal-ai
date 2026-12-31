@@ -18834,7 +18834,7 @@ index 269ddf0..cdde016 100644
              const uint32_t max_n_hvx = (std::min)({this->n_threads - 1, (uint32_t) hw_n_hvx, (uint32_t) HTP_OP_MAX_NHVX});
              this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : max_n_hvx;
 -            this->n_hmx              = (opt_nhmx != 0) ? (uint32_t)hw_n_hmx : 0;
-+            this->n_hmx              = (opt_nhmx != 0 && (opt_arch >= 73 || getenv("GGML_HEXAGON_HMX_V68"))) ? (uint32_t)hw_n_hmx : 0; // no HMX on v68/v69
++            this->n_hmx              = (opt_nhmx != 0 && opt_arch >= 73 /* v68 HMX disabled: fp16 acc over full K wrong, needs K-split */) ? (uint32_t)hw_n_hmx : 0; // no HMX on v68/v69
              this->vtcm_size          = (uint64_t)hw_vtcm_size;
              if (opt_vtcm_size > 0) {
                  if (opt_vtcm_size > hw_vtcm_size) {
@@ -18843,7 +18843,7 @@ index 269ddf0..cdde016 100644
              const uint32_t max_n_hvx = (std::min)(this->n_threads - 1, (uint32_t) HTP_OP_MAX_NHVX);
              this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : (std::min)(4u, max_n_hvx);
 -            this->n_hmx              = (opt_nhmx != 0) ? 1 : 0;
-+            this->n_hmx              = (opt_nhmx != 0 && (opt_arch >= 73 || getenv("GGML_HEXAGON_HMX_V68"))) ? 1 : 0; // no HMX on v68/v69
++            this->n_hmx              = (opt_nhmx != 0 && opt_arch >= 73 /* v68 HMX disabled: fp16 acc over full K wrong, needs K-split */) ? 1 : 0; // no HMX on v68/v69
              this->vtcm_size          = opt_vtcm_size > 0 ? opt_vtcm_size : 8 * 1024 * 1024;
          }
          GGML_ASSERT(this->n_hvx > 0 && this->vtcm_size >= 2 * HTP_VTCM_GUARD_SIZE);
