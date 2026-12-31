@@ -18992,6 +18992,15 @@ diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kp
 index 752e30d..6796937 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
+@@ -259,7 +259,7 @@
+     const struct ggml_tensor * v,
+     const struct ggml_tensor * sinks
+ ) {
+-    if (htp_session_n_hmx(sess) == 0 || opt_fa_select < 2) {
++    if (opt_arch < 73 || htp_session_n_hmx(sess) == 0 || opt_fa_select < 2) { // v68 HMX: matmul only
+         return false;
+     }
+ 
 @@ -441,7 +441,7 @@
      if (htp_flash_attn_is_hmx_eligible(sess, q, k, v, sinks)) {
          const uint32_t DK_pad = hex_round_up(DK, 64);
@@ -19001,6 +19010,24 @@ index 752e30d..6796937 100644
                                 DK % 32 == 0 && DV % 32 == 0 && DK <= 768);
          const bool has_mask       = (mask != nullptr);
          const bool mask_broadcast = (has_mask && mask->ne[2] == 1);
+@@ -650,7 +650,7 @@
+     const uint32_t n_hvx          = (std::min)(htp_session_n_hvx(sess), (std::max)(1u, nrows_per_mdev));
+     const size_t   vtcm_size      = htp_session_vtcm_size(sess);
+ 
+-    const bool can_use_hmx = (opt_gdn_select >= 2) &&
++    const bool can_use_hmx = (opt_arch >= 73 && opt_gdn_select >= 2) && // v68 HMX: matmul only
+                              (htp_session_n_hmx(sess) > 0) &&
+                              (S_v % 64 == 0) &&
+                              (n_tokens >= HTP_GDN_MIN_TOKENS) &&
+@@ -854,7 +854,7 @@
+         m_for_solver          = (int) std::max(m_dev0, m_last);
+         m_for_solver_padded   = hex_round_up(std::max(m_for_solver, 32), 32);
+     }
+-    const bool pipeline       = is_matmul_id ? false : htp_mm_hmx_pipeline(m_for_solver);
++    const bool pipeline       = (opt_arch >= 73 && !is_matmul_id) ? htp_mm_hmx_pipeline(m_for_solver) : false; // v68: no HMX pipeline (race suspect)
+     const bool is_batched_val = is_matmul_id ? false : is_batched;
+     const int  group_size     = (ne02 > 0 ? ne12 / ne02 : 1);
+ 
 @@ -868,7 +868,7 @@
      uint8_t        kernel_type     = f16_kernel_type;
      const uint32_t min_k           = htp_hmx_w8a8_min_k((int) wtype);
@@ -19039,6 +19066,24 @@ index 752e30d..6796937 100644
              kparams->n_weights         = n_weights;
              kparams->vtcm_wtype        = (uint8_t) wtype;
          } else {
+@@ -3194,7 +3200,7 @@
+         return false;
+     }
+ 
+-    const bool can_use_hmx = (opt_ssm_select >= 2) &&
++    const bool can_use_hmx = (opt_arch >= 73 && opt_ssm_select >= 2) && // v68 HMX: matmul only
+                              (htp_session_n_hmx(sess) > 0) &&
+                              (n_tokens >= HTP_SSM_SCAN_HMX_TOKEN_TILE) &&
+                              (n_a == 1) &&
+@@ -6204,7 +6210,7 @@
+     kparams->div_n_head = init_fastdiv_values(n_head);
+     kparams->div_m_ne3  = init_fastdiv_values((uint32_t) m->ne[3]);
+ 
+-    if (opt_li_select >= 2 && htp_session_n_hmx(sess) > 0 && D % HMX_FP16_TILE_N_COLS == 0) {
++    if (opt_arch >= 73 && opt_li_select >= 2 && htp_session_n_hmx(sess) > 0 && D % HMX_FP16_TILE_N_COLS == 0) { // v68 HMX: matmul only
+         const uint32_t n_hvx     = htp_session_n_hvx(sess);
+         const uint32_t n_stream  = q->ne[3];
+         const uint32_t n_dot     = D / HMX_FP16_TILE_N_COLS;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt
 index 4bbf00d..3a12c55 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt
