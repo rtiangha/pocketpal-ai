@@ -19243,10 +19243,10 @@ index 28d0611..6834c93 100644
      desc->dst_comp       = 0;
      desc->order          = 0;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-index a111fd7..f2a2738 100644
+index a111fd7..df320bf 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-@@ -968,9 +968,114 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
+@@ -968,9 +968,134 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
      }
  }
  
@@ -19260,27 +19260,32 @@ index a111fd7..f2a2738 100644
 +// Scratch is a dedicated VTCM region (layout off_ksplit): partial tile then
 +// fp32 acc tile. HMX store to the previous static DDR scratch wedged the DSP
 +// (Dec 30/31); every other HMX load/store targets VTCM tiles.
-+// v33: epilogue/prescale are SCALAR, no HVX. This runs on the HMX-queue
-+// thread, which drops its HVX context when idle (qurt_hvx_unlock in
-+// hmx-queue.c) and never re-acquires it; HVX epilogue wedged v68 at the
-+// first K-split shape (m16/n3072/k1) on DDR scratch, VTCM scratch, and
-+// with syncht drain (v28/v31/v32 identical 8 OK/1 FAIL incomplete).
-+// Scalar epilogue cost is negligible vs HMX compute (design estimate).
++// v34: HVX epilogue/prescale, with the HVX context explicitly acquired.
++// This runs on the HMX-queue thread, which drops its HVX context when idle
++// (qurt_hvx_unlock in hmx-queue.c) and never re-acquired it; the original
++// HVX epilogue wedged v68 at the first K-split shape (m16/n3072/k1) on DDR
++// scratch, VTCM scratch, and with syncht drain (v28/v31/v32 identical
++// 8 OK/1 FAIL incomplete). v33's scalar epilogue fixed the wedge and passed
++// the ops sweep (C128 prescale4: 2730/0), but at model scale it is far too
++// slow: ~25M scalar f16 ops per matmul (256x6144 out, 16 chunks) times
++// ~112 matmuls per graph is billions of scalar ops, so ppl/bench hit the
++// 120 s DSP timeout. So: qurt_hvx_lock(128B) at entry, HVX loops restored,
++// qurt_hvx_unlock() at exit (the queue thread would drop it when idle
++// anyway; unlocking here keeps the context lifetime inside this call).
++#include <qurt_hvx.h>
 +
 +static inline float hmx_pow2f(int e) {
 +    union { uint32_t u; float f; } v = { (uint32_t) (127 + e) << 23 };
 +    return v.f;
 +}
 +
-+static inline _Float16 hmx_f32_to_f16_clamped(float v) {
-+    if (v > 65504.0f) { v = 65504.0f; }
-+    if (v < -65504.0f) { v = -65504.0f; }
-+    return (_Float16) v;
-+}
-+
 +static void hmx_scale_f16_tiles(__fp16 * tiles, size_t n_elms, float scale) {
-+    for (size_t i = 0; i < n_elms; ++i) {
-+        tiles[i] = hmx_f32_to_f16_clamped((float) tiles[i] * scale);
++    const HVX_Vector v_scale = Q6_V_vsplat_R(*(const int32_t *) &scale);
++    for (size_t i = 0; i + 64 <= n_elms; i += 64) {
++        HVX_VectorPair vp = hvx_vec_f16_to_f32(hvx_vmem(tiles + i));
++        HVX_Vector v0 = hvx_vec_mul_f32_f32_ieee(Q6_V_lo_W(vp), v_scale);
++        HVX_Vector v1 = hvx_vec_mul_f32_f32_ieee(Q6_V_hi_W(vp), v_scale);
++        hvx_vmem(tiles + i) = hvx_vec_f32_to_f16_clamped(v0, v1);
 +    }
 +}
 +
@@ -19294,6 +19299,12 @@ index a111fd7..f2a2738 100644
 +    const size_t dot_stride = (size_t) n_dot_tiles * HTP_MM_HMX_TILE_N_ELMS;
 +    const float unscale = hmx_pow2f((int) prescale);
 +
++    // Acquire the HVX context the HMX-queue thread dropped when idle;
++    // every HVX instruction below (prescale, epilogue, output store)
++    // depends on it. 128B matches the HVX vector width used here.
++    qurt_hvx_lock(QURT_HVX_MODE_128B);
++    const HVX_Vector v_unscale = Q6_V_vsplat_R(*(const int32_t *) &unscale);
++
 +    if (prescale > 0) {
 +        hmx_scale_f16_tiles((__fp16 *) activation, (size_t) n_row_tiles * dot_stride, hmx_pow2f(-(int) prescale));
 +    }
@@ -19306,8 +19317,8 @@ index a111fd7..f2a2738 100644
 +        __fp16 *out_tile = output + r * n_col_tiles * HTP_MM_HMX_TILE_N_ELMS;
 +
 +        for (size_t c = 0; c < n_col_tiles; ++c) {
-+            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; ++i) {
-+                hmx_ksplit_acc[i] = 0.0f;
++            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 32) {
++                hvx_vmem(hmx_ksplit_acc + i) = Q6_V_vzero();
 +            }
 +            for (uint32_t kt = 0; kt < n_dot_tiles; kt += chunk_tiles) {
 +                const uint32_t tiles = chunk_tiles < n_dot_tiles - kt ? chunk_tiles : n_dot_tiles - kt;
@@ -19324,12 +19335,19 @@ index a111fd7..f2a2738 100644
 +                // partial wedges v68 (Dec 31: first HMX shape m16/n3072/k1,
 +                // DSP session lost, identical on DDR and VTCM scratch).
 +                asm volatile("syncht" ::: "memory");
-+                for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; ++i) {
-+                    hmx_ksplit_acc[i] += (float) hmx_ksplit_partial[i] * unscale;
++                for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 64) {
++                    HVX_VectorPair vp = hvx_vec_f16_to_f32(hvx_vmem(hmx_ksplit_partial + i));
++                    HVX_Vector v0 = hvx_vec_add_f32_f32(hvx_vmem(hmx_ksplit_acc + i),
++                                         hvx_vec_mul_f32_f32_ieee(Q6_V_lo_W(vp), v_unscale));
++                    HVX_Vector v1 = hvx_vec_add_f32_f32(hvx_vmem(hmx_ksplit_acc + i + 32),
++                                         hvx_vec_mul_f32_f32_ieee(Q6_V_hi_W(vp), v_unscale));
++                    hvx_vmem(hmx_ksplit_acc + i) = v0;
++                    hvx_vmem(hmx_ksplit_acc + i + 32) = v1;
 +                }
 +            }
-+            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; ++i) {
-+                out_tile[i] = hmx_f32_to_f16_clamped(hmx_ksplit_acc[i]);
++            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 64) {
++                hvx_vmem(out_tile + i) = hvx_vec_f32_to_f16_clamped(hvx_vmem(hmx_ksplit_acc + i),
++                                                                     hvx_vmem(hmx_ksplit_acc + i + 32));
 +            }
 +            col_base += dot_stride;
 +            out_tile += HTP_MM_HMX_TILE_N_ELMS;
@@ -19339,6 +19357,8 @@ index a111fd7..f2a2738 100644
 +    if (prescale > 0) {
 +        hmx_scale_f16_tiles((__fp16 *) activation, (size_t) n_row_tiles * dot_stride, unscale);
 +    }
++
++    qurt_hvx_unlock();
 +}
 +#endif // v68 K-split
 +
