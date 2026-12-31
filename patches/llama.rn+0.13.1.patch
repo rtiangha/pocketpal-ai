@@ -19243,10 +19243,10 @@ index 28d0611..6834c93 100644
      desc->dst_comp       = 0;
      desc->order          = 0;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-index a111fd7..8e82954 100644
+index a111fd7..f2a2738 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-@@ -968,9 +968,111 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
+@@ -968,9 +968,114 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
      }
  }
  
@@ -19260,19 +19260,27 @@ index a111fd7..8e82954 100644
 +// Scratch is a dedicated VTCM region (layout off_ksplit): partial tile then
 +// fp32 acc tile. HMX store to the previous static DDR scratch wedged the DSP
 +// (Dec 30/31); every other HMX load/store targets VTCM tiles.
++// v33: epilogue/prescale are SCALAR, no HVX. This runs on the HMX-queue
++// thread, which drops its HVX context when idle (qurt_hvx_unlock in
++// hmx-queue.c) and never re-acquires it; HVX epilogue wedged v68 at the
++// first K-split shape (m16/n3072/k1) on DDR scratch, VTCM scratch, and
++// with syncht drain (v28/v31/v32 identical 8 OK/1 FAIL incomplete).
++// Scalar epilogue cost is negligible vs HMX compute (design estimate).
 +
 +static inline float hmx_pow2f(int e) {
 +    union { uint32_t u; float f; } v = { (uint32_t) (127 + e) << 23 };
 +    return v.f;
 +}
 +
++static inline _Float16 hmx_f32_to_f16_clamped(float v) {
++    if (v > 65504.0f) { v = 65504.0f; }
++    if (v < -65504.0f) { v = -65504.0f; }
++    return (_Float16) v;
++}
++
 +static void hmx_scale_f16_tiles(__fp16 * tiles, size_t n_elms, float scale) {
-+    const HVX_Vector v_scale = Q6_V_vsplat_R(*(const int32_t *) &scale);
-+    for (size_t i = 0; i + 64 <= n_elms; i += 64) {
-+        HVX_VectorPair vp = hvx_vec_f16_to_f32(hvx_vmem(tiles + i));
-+        HVX_Vector v0 = hvx_vec_mul_f32_f32_ieee(Q6_V_lo_W(vp), v_scale);
-+        HVX_Vector v1 = hvx_vec_mul_f32_f32_ieee(Q6_V_hi_W(vp), v_scale);
-+        hvx_vmem(tiles + i) = hvx_vec_f32_to_f16_clamped(v0, v1);
++    for (size_t i = 0; i < n_elms; ++i) {
++        tiles[i] = hmx_f32_to_f16_clamped((float) tiles[i] * scale);
 +    }
 +}
 +
@@ -19298,8 +19306,8 @@ index a111fd7..8e82954 100644
 +        __fp16 *out_tile = output + r * n_col_tiles * HTP_MM_HMX_TILE_N_ELMS;
 +
 +        for (size_t c = 0; c < n_col_tiles; ++c) {
-+            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 32) {
-+                hvx_vmem(hmx_ksplit_acc + i) = Q6_V_vzero();
++            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; ++i) {
++                hmx_ksplit_acc[i] = 0.0f;
 +            }
 +            for (uint32_t kt = 0; kt < n_dot_tiles; kt += chunk_tiles) {
 +                const uint32_t tiles = chunk_tiles < n_dot_tiles - kt ? chunk_tiles : n_dot_tiles - kt;
@@ -19316,20 +19324,12 @@ index a111fd7..8e82954 100644
 +                // partial wedges v68 (Dec 31: first HMX shape m16/n3072/k1,
 +                // DSP session lost, identical on DDR and VTCM scratch).
 +                asm volatile("syncht" ::: "memory");
-+                const HVX_Vector v_unscale = Q6_V_vsplat_R(*(const int32_t *) &unscale);
-+                for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 64) {
-+                    HVX_VectorPair vp = hvx_vec_f16_to_f32(hvx_vmem(hmx_ksplit_partial + i));
-+                    HVX_Vector v0 = hvx_vec_add_f32_f32(hvx_vmem(hmx_ksplit_acc + i),
-+                                         hvx_vec_mul_f32_f32_ieee(Q6_V_lo_W(vp), v_unscale));
-+                    HVX_Vector v1 = hvx_vec_add_f32_f32(hvx_vmem(hmx_ksplit_acc + i + 32),
-+                                         hvx_vec_mul_f32_f32_ieee(Q6_V_hi_W(vp), v_unscale));
-+                    hvx_vmem(hmx_ksplit_acc + i) = v0;
-+                    hvx_vmem(hmx_ksplit_acc + i + 32) = v1;
++                for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; ++i) {
++                    hmx_ksplit_acc[i] += (float) hmx_ksplit_partial[i] * unscale;
 +                }
 +            }
-+            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 64) {
-+                hvx_vmem(out_tile + i) = hvx_vec_f32_to_f16_clamped(hvx_vmem(hmx_ksplit_acc + i),
-+                                                                     hvx_vmem(hmx_ksplit_acc + i + 32));
++            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; ++i) {
++                out_tile[i] = hmx_f32_to_f16_clamped(hmx_ksplit_acc[i]);
 +            }
 +            col_base += dot_stride;
 +            out_tile += HTP_MM_HMX_TILE_N_ELMS;
@@ -19348,7 +19348,10 @@ index a111fd7..8e82954 100644
 +                          uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles,
 +                          uint32_t kchunk_elms, uint32_t prescale, void * ksplit_scratch) {
 +#if defined(HTP_HAS_HMX) && __HEXAGON_ARCH__ < 73
-+    if (kchunk_elms > 0 && ksplit_scratch != NULL) {
++    // Single-chunk shapes (prescale 0) are mathematically full-K; keep them
++    // on the proven original path instead of K-split.
++    if (kchunk_elms > 0 && ksplit_scratch != NULL &&
++        (prescale > 0 || n_dot_tiles > (kchunk_elms / 32 > 0 ? kchunk_elms / 32 : 1))) {
 +        core_dot_chunk_fp16_ksplit(output, activation, weight, scales,
 +                                   n_row_tiles, n_col_tiles, n_dot_tiles, kchunk_elms, prescale, ksplit_scratch);
 +        return;
