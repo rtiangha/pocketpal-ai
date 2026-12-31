@@ -19243,10 +19243,10 @@ index 28d0611..6834c93 100644
      desc->dst_comp       = 0;
      desc->order          = 0;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-index a111fd7..1b91f1b 100644
+index a111fd7..8e82954 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-@@ -968,9 +968,105 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
+@@ -968,9 +968,111 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
      }
  }
  
@@ -19310,6 +19310,12 @@ index a111fd7..1b91f1b 100644
 +                             "r"(row_base + (size_t) kt * HTP_MM_HMX_TILE_N_ELMS),
 +                             "r"(col_base + (size_t) kt * HTP_MM_HMX_TILE_N_ELMS));
 +                asm volatile(HMX_STORE_AFTER_F16("%0", "%1") : : "r"(hmx_ksplit_partial), "r"(0) : "memory");
++                // Drain HMX VTCM store before HVX reads the partial (same syncht
++                // hmx-queue.c issues after each task). Without it the HVX epilogue
++                // races the store and the next CLRACC/deep/store to the same
++                // partial wedges v68 (Dec 31: first HMX shape m16/n3072/k1,
++                // DSP session lost, identical on DDR and VTCM scratch).
++                asm volatile("syncht" ::: "memory");
 +                const HVX_Vector v_unscale = Q6_V_vsplat_R(*(const int32_t *) &unscale);
 +                for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 64) {
 +                    HVX_VectorPair vp = hvx_vec_f16_to_f32(hvx_vmem(hmx_ksplit_partial + i));
