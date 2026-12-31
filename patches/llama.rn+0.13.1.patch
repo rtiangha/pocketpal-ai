@@ -19243,10 +19243,10 @@ index 28d0611..6834c93 100644
      desc->dst_comp       = 0;
      desc->order          = 0;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-index a111fd7..18ccfa7 100644
+index a111fd7..1b91f1b 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-@@ -968,9 +968,103 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
+@@ -968,9 +968,105 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
      }
  }
  
@@ -19257,9 +19257,9 @@ index a111fd7..18ccfa7 100644
 +// into chunks, store each chunk partial as fp16, accumulate in fp32 on HVX.
 +// Optional exact power-of-two activation prescale (2^-s, restored after the
 +// task; activation buffer is reused across n-chunks) with fp32 unscale.
-+// Scratch is static: the HMX queue serializes matmul tasks.
-+static __fp16 hmx_ksplit_partial[HTP_MM_HMX_TILE_N_ELMS] __attribute__((aligned(128)));
-+static float  hmx_ksplit_acc[HTP_MM_HMX_TILE_N_ELMS]     __attribute__((aligned(128)));
++// Scratch is a dedicated VTCM region (layout off_ksplit): partial tile then
++// fp32 acc tile. HMX store to the previous static DDR scratch wedged the DSP
++// (Dec 30/31); every other HMX load/store targets VTCM tiles.
 +
 +static inline float hmx_pow2f(int e) {
 +    union { uint32_t u; float f; } v = { (uint32_t) (127 + e) << 23 };
@@ -19279,7 +19279,9 @@ index a111fd7..18ccfa7 100644
 +static void core_dot_chunk_fp16_ksplit(__fp16 *restrict output, const __fp16 *restrict activation,
 +                                const __fp16 *restrict weight, const __fp16 *restrict scales,
 +                                uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles,
-+                                uint32_t kchunk_elms, uint32_t prescale) {
++                                uint32_t kchunk_elms, uint32_t prescale, void * ksplit_scratch) {
++    __fp16 * hmx_ksplit_partial = (__fp16 *) ksplit_scratch;
++    float  * hmx_ksplit_acc     = (float *) ((uint8_t *) ksplit_scratch + HTP_MM_HMX_TILE_SIZE);
 +    const uint32_t chunk_tiles = kchunk_elms / 32 > 0 ? kchunk_elms / 32 : 1;
 +    const size_t dot_stride = (size_t) n_dot_tiles * HTP_MM_HMX_TILE_N_ELMS;
 +    const float unscale = hmx_pow2f((int) prescale);
@@ -19338,15 +19340,15 @@ index a111fd7..18ccfa7 100644
                            const __fp16 *restrict weight, const __fp16 *restrict scales,
 -                          uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles) {
 +                          uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles,
-+                          uint32_t kchunk_elms, uint32_t prescale) {
++                          uint32_t kchunk_elms, uint32_t prescale, void * ksplit_scratch) {
 +#if defined(HTP_HAS_HMX) && __HEXAGON_ARCH__ < 73
-+    if (kchunk_elms > 0) {
++    if (kchunk_elms > 0 && ksplit_scratch != NULL) {
 +        core_dot_chunk_fp16_ksplit(output, activation, weight, scales,
-+                                   n_row_tiles, n_col_tiles, n_dot_tiles, kchunk_elms, prescale);
++                                   n_row_tiles, n_col_tiles, n_dot_tiles, kchunk_elms, prescale, ksplit_scratch);
 +        return;
 +    }
 +#else
-+    (void) kchunk_elms; (void) prescale;
++    (void) kchunk_elms; (void) prescale; (void) ksplit_scratch;
 +#endif
      if (n_dot_tiles <= 32) {
          core_dot_chunk_fp16_short(output, activation, weight, scales, n_row_tiles, n_col_tiles, n_dot_tiles);
@@ -19927,16 +19929,17 @@ index 2f5de99..e763ffb 100644
          struct htp_opbatch_req req;
          uint32_t r_size = sizeof(req);
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
-index 2efe391..bc7ff1f 100644
+index 2efe391..e0149b9 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
-@@ -1,6 +1,14 @@
+@@ -1,6 +1,15 @@
  #include "matmul-hmx-f16.h"
  #include "hmx-mm-f16-kernels.h"
  
 +// v68 K-split knobs, set from kparams at each public entry (HMX queue serializes tasks)
 +static uint32_t g_hmx_kchunk = 0;
 +static uint32_t g_hmx_prescale = 0;
++static void *   g_hmx_ksplit_scratch = NULL; // VTCM, set from layout at each public entry
 +static inline void hmx_f16_set_ksplit_knobs(const struct htp_mm_kernel_params * kparams) {
 +    g_hmx_kchunk = kparams->hmx_n_groups & 0xffffu;
 +    g_hmx_prescale = kparams->hmx_n_groups >> 16;
@@ -19945,17 +19948,17 @@ index 2efe391..bc7ff1f 100644
  // --- F16 HMX Threaded Helpers ---
  
  static void hmx_f16_dequant_weight_worker(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
-@@ -788,7 +796,8 @@ static void hmx_f16_matmul_worker(const htp_thread_t * th, void * data) {
+@@ -788,7 +797,8 @@ static void hmx_f16_matmul_worker(const htp_thread_t * th, void * data) {
      FARF(HIGH, "hmx-mm-f16-task: n_row_tiles %u n_col_tiles %u n_dot_tiles %u",
           task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles);
      core_dot_chunk_fp16(task->output, task->activation, task->weight, task->scales,
 -                        task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles);
 +                        task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles,
-+                        g_hmx_kchunk, g_hmx_prescale);
++                        g_hmx_kchunk, g_hmx_prescale, g_hmx_ksplit_scratch);
  }
  
  static inline void hmx_f16_matmul_task_init(
-@@ -1201,6 +1210,7 @@ int hmx_f16_mm_2d(
+@@ -1201,6 +1211,7 @@ int hmx_f16_mm_2d(
          struct htp_ops_context * octx,
          const struct htp_mm_kernel_params * kparams,
          const hmx_mm_2d_params_t * p) {
@@ -19963,7 +19966,15 @@ index 2efe391..bc7ff1f 100644
      struct htp_context * ctx = octx->ctx;
      struct htp_thread_trace * tr = &ctx->trace[0];
      htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
-@@ -1429,6 +1439,7 @@ int hmx_f16_mm_batched(
+@@ -1272,6 +1283,7 @@ int hmx_f16_mm_2d(
+     }
+ 
+     uint8_t * const base = (uint8_t *) ctx->vtcm_base;
++    g_hmx_ksplit_scratch = base + L.off_ksplit;
+     __fp16  * vtcm_weight_raw[2] = {
+         VTCM_LAYOUT_PTR(__fp16, base, L.off_weight[0]),
+         VTCM_LAYOUT_PTR_OPTIONAL(__fp16, base, L.off_weight[1], pipeline)
+@@ -1429,6 +1441,7 @@ int hmx_f16_mm_batched(
          struct htp_ops_context * octx,
          const struct htp_mm_kernel_params * kparams,
          const hmx_mm_batched_params_t * params) {
@@ -19971,7 +19982,15 @@ index 2efe391..bc7ff1f 100644
      struct htp_context * ctx = octx->ctx;
      const int                     m_chunk     = kparams->m_chunk;
      const int                     n_chunk     = kparams->n_chunk;
-@@ -1933,6 +1944,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_glu_2d_seq(hmx_f16_mm_nx_glu
+@@ -1461,6 +1474,7 @@ int hmx_f16_mm_batched(
+     }
+ 
+     uint8_t * const base = (uint8_t *) ctx->vtcm_base;
++    g_hmx_ksplit_scratch = base + L.off_ksplit;
+     __fp16  * vtcm_weight   = VTCM_LAYOUT_PTR(__fp16, base, L.off_weight[0]);
+     __fp16  * vtcm_f16_act  = VTCM_LAYOUT_PTR(__fp16, base, L.off_act);
+     __fp16  * vtcm_output   = VTCM_LAYOUT_PTR(__fp16, base, L.off_dst[0]);
+@@ -1933,6 +1947,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_glu_2d_seq(hmx_f16_mm_nx_glu
  }
  
  int hmx_f16_mm_nx_glu_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_params * kparams) {
@@ -19979,7 +19998,15 @@ index 2efe391..bc7ff1f 100644
      struct htp_context * ctx = octx->ctx;
      struct htp_thread_trace * tr = &ctx->trace[0];
      htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
-@@ -2529,6 +2541,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_2d_seq(hmx_f16_mm_nx_2d_rt_t
+@@ -1995,6 +2010,7 @@ int hmx_f16_mm_nx_glu_2d(struct htp_ops_context * octx, const struct htp_mm_kern
+     }
+ 
+     uint8_t * const base = (uint8_t *) ctx->vtcm_base;
++    g_hmx_ksplit_scratch = base + L.off_ksplit;
+     void * vtcm_weight_raw[2] = {
+         VTCM_LAYOUT_PTR(void, base, L.off_weight[0]),
+         VTCM_LAYOUT_PTR_OPTIONAL(void, base, L.off_weight[1], pipeline)
+@@ -2529,6 +2545,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_2d_seq(hmx_f16_mm_nx_2d_rt_t
  }
  
  int hmx_f16_mm_nx_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_params * kparams) {
@@ -19987,7 +20014,15 @@ index 2efe391..bc7ff1f 100644
      struct htp_context * ctx = octx->ctx;
      struct htp_thread_trace * tr = &ctx->trace[0];
      htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
-@@ -2681,6 +2694,7 @@ int hmx_f16_mm_id_2d(
+@@ -2581,6 +2598,7 @@ int hmx_f16_mm_nx_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_p
+     }
+ 
+     uint8_t * const base = (uint8_t *) ctx->vtcm_base;
++    g_hmx_ksplit_scratch = base + L.off_ksplit;
+     __fp16  * vtcm_weight_raw[2] = {
+         VTCM_LAYOUT_PTR(__fp16, base, L.off_weight[0]),
+         VTCM_LAYOUT_PTR_OPTIONAL(__fp16, base, L.off_weight[1], pipeline)
+@@ -2681,6 +2699,7 @@ int hmx_f16_mm_id_2d(
          struct htp_ops_context * octx,
          const struct htp_mm_kernel_params * kparams,
          const hmx_mm_id_2d_params_t * p) {
@@ -19995,6 +20030,14 @@ index 2efe391..bc7ff1f 100644
      struct htp_context * ctx = octx->ctx;
      struct htp_thread_trace * tr = &ctx->trace[0];
      htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
+@@ -2759,6 +2778,7 @@ int hmx_f16_mm_id_2d(
+         (uint32_t) act_hvx, (uint32_t) aligned_tile_size, 0, vtcm_scale_bytes, 0, dst_elem_size, 0);
+ 
+     uint8_t * const base   = (uint8_t *) ctx->vtcm_base;
++    g_hmx_ksplit_scratch = base + L.off_ksplit;
+     __fp16  * vtcm_weight   = VTCM_LAYOUT_PTR(__fp16, base, L.off_weight[0]);
+     __fp16  * vtcm_f16_act  = VTCM_LAYOUT_PTR(__fp16, base, L.off_act);
+     float   * vtcm_f32_act  = VTCM_LAYOUT_PTR(float, base, L.off_act_f32);
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hvx.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hvx.c
 index 34ef0ad..84bb6ad 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hvx.c
@@ -20092,10 +20135,20 @@ index 34ef0ad..84bb6ad 100644
              const uint32_t nb = (ne10 + qk - 1) / qk;
              const uint32_t total_nb = act_nrows * nb;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
-index 00a7289..f23afa0 100644
+index 00a7289..87d307d 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-ops.h
-@@ -152,6 +152,7 @@ enum htp_mm_flags {
+@@ -18,6 +18,9 @@ extern "C" {
+ #define HTP_MM_HMX_TILE_N_ROWS        32
+ #define HTP_MM_HMX_TILE_SIZE          (32 * 32 * sizeof(__fp16)) // 2048 bytes
+ #define HTP_MM_HMX_TILE_N_ELMS        1024
++// v68 K-split scratch in VTCM: 1 fp16 partial tile + 1 fp32 accumulator tile.
++// HMX store must target VTCM; the previous static DDR scratch wedged the DSP.
++#define HTP_MM_HMX_KSPLIT_BYTES       (3 * HTP_MM_HMX_TILE_SIZE)
+ #define HTP_MM_HMX_MIN_NROWS          4
+ #define HTP_MM_HMX_WEIGHT_B_TILE_SIZE 1024
+ #define HTP_MM_HMX_BIAS_BANK_SIZE     256
+@@ -152,6 +155,7 @@ enum htp_mm_flags {
      HTP_MM_FLAG_GROUPED  = (1u << 2), // Grouped batched HMX-F16 layout
      HTP_MM_FLAG_SWAP     = (1u << 3), // Swap small-K operands (short = src1)
      HTP_MM_FLAG_PAD_K    = (1u << 4), // Zero-pad flat weight K to 32 in VTCM
@@ -20103,6 +20156,53 @@ index 00a7289..f23afa0 100644
  };
  
  // Op-specific struct for precomputed matmul params
+@@ -445,12 +449,12 @@ static inline size_t htp_mm_hmx_lut_bytes(int wtype) {
+ }
+ 
+ static inline size_t htp_mm_hmx_get_2d_overhead(int wtype, bool pipeline, bool is_matmul_id) {
+-    size_t num_regions = pipeline ? 8 : (is_matmul_id ? 4 : 6);
++    size_t num_regions = (pipeline ? 8 : (is_matmul_id ? 4 : 6)) + 3; // + K-split scratch tiles
+     return num_regions * HTP_MM_HMX_TILE_SIZE + 256 + htp_mm_hmx_lut_bytes(wtype);
+ }
+ 
+ static inline size_t htp_mm_hmx_get_batched_overhead(void) {
+-    return 5 * HTP_MM_HMX_TILE_SIZE + 256;
++    return 8 * HTP_MM_HMX_TILE_SIZE + 256; // + K-split scratch tiles
+ }
+ 
+ struct htp_mm_hmx_vtcm_layout {
+@@ -471,6 +475,7 @@ struct htp_mm_hmx_vtcm_layout {
+     size_t off_scale;         // weight scale in VTCM
+     size_t off_norm;          // fused RMSNorm weight in VTCM (F32)
+     size_t off_lut;           // IQ2_XXS grid + sign tables (2D only)
++    size_t off_ksplit;        // v68 K-split partial + fp32 acc tiles (F16 paths)
+ 
+     // Cached sizes of regions for HMX kernel use
+     size_t weight_area_bytes;
+@@ -542,6 +547,7 @@ static inline void htp_mm_hmx_vtcm_layout_build_core(
+     size_t off = 0;
+     L->lut_bytes             = 0;
+     L->off_lut               = 0;
++    L->off_ksplit            = 0;
+     L->off_scale             = 0;
+     L->scale_bytes           = 0;
+     L->off_norm              = 0;
+@@ -591,6 +597,7 @@ static inline void htp_mm_hmx_vtcm_layout_build_core(
+         VTCM_LAYOUT_ALLOC_OPTIONAL(off_group_b, off_dst[1], output_area_size, false);
+         VTCM_LAYOUT_ALLOC(off_group_b, off_scratch[0], scratch_area_size);
+         VTCM_LAYOUT_ALLOC(off_group_b, off_scratch[1], scratch_area_size);
++        VTCM_LAYOUT_ALLOC(off_group_b, off_ksplit, HTP_MM_HMX_KSPLIT_BYTES);
+         VTCM_LAYOUT_ALLOC_OPTIONAL(off_group_b, off_res_out[0], res_out_size, res_out_size > 0);
+ 
+         const size_t group_b_size = off_group_b - off_group_a;
+@@ -691,6 +698,7 @@ static inline void htp_mm_hmx_vtcm_layout_build_core(
+         VTCM_LAYOUT_ALLOC_OPTIONAL(off_group_b, off_res_in[1], res_in_size, res_in_size > 0);
+         VTCM_LAYOUT_ALLOC_OPTIONAL(off_group_b, off_res_out[0], res_out_size, res_out_size > 0);
+         VTCM_LAYOUT_ALLOC_OPTIONAL(off_group_b, off_res_out[1], res_out_size, pipeline && res_out_size > 0);
++        VTCM_LAYOUT_ALLOC_OPTIONAL(off_group_b, off_ksplit, HTP_MM_HMX_KSPLIT_BYTES, !is_w8a8);
+ 
+         const size_t group_b_size = off_group_b - off_group_a;
+ 
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c
 index 29309d4..c61082e 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/unary-ops.c
