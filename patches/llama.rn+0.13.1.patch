@@ -18659,18 +18659,20 @@ index a38bde5..900fa93 100644
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/arm64"      WINSDK_BIN0_ARM64)
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/x86"        WINSDK_BIN0_X86)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index 269ddf0..cdde016 100644
+index 269ddf0..4c03f8e 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-@@ -134,6 +134,7 @@ size_t opt_mbuf_dyn    = 512ul * 1024 * 1024;      // max dynamic (compute) buff
+@@ -134,6 +134,9 @@ size_t opt_mbuf_dyn    = 512ul * 1024 * 1024;      // max dynamic (compute) buff
  size_t opt_mbuf_static = 1ul * 1024 * 1024 * 1024; // max static (weight/KV) buffer size
  size_t opt_mbuf_total  = 0;                        // total buffer space limit (0 = unconstrained)
  
 +int    opt_mm_x4         = 1; // 1 = HVX tiled q4_0/q4_1 4-column kernel on v68/v69 (default), 0 = 2-column kernel
++int    opt_hmx_kchunk    = 128; // v68 HMX K-split chunk in K elements (32/64/128/256/512), phase-0 sweep knob
++int    opt_hmx_prescale  = 0;   // v68 HMX activation prescale exponent s (scale 2^-s), phase-0 sweep knob
  int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU (default), 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
  int    opt_mm_fwht       = 1; // 0 = off, 1 = auto (default, Q6_K/Q8_0/F8_E4M3), 2 = always enable online block-32 FWHT in W8A8 HMX matmul
  int    opt_fa_select     = 3; // 3 = INT HMX W8A8 (default) -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
-@@ -153,14 +154,20 @@ int    opt_opbatch   = 2048; // max number of ops in a batch
+@@ -153,14 +156,20 @@ int    opt_opbatch   = 2048; // max number of ops in a batch
  int    opt_opqueue   = 8;    // max number of pending batches
  int    opt_optrace   = 0;    // trace buffer size per thread (0 means default)
  int    opt_oppoll    = 0;    // polling for batch completions
@@ -18691,7 +18693,7 @@ index 269ddf0..cdde016 100644
          case HTP_STATUS_OK:
              return "OK";
          case HTP_STATUS_NO_SUPPORT:
-@@ -336,6 +343,7 @@ struct ggml_hexagon_session {
+@@ -336,6 +345,7 @@ struct ggml_hexagon_session {
      std::atomic<uint64_t> batch_req_seq{0};
      std::atomic<uint64_t> batch_rsp_seq{0};
      std::atomic<uint32_t> last_error{HTP_STATUS_OK};
@@ -18699,7 +18701,7 @@ index 269ddf0..cdde016 100644
  
      uint64_t                cached_uid = 0;
      std::vector<htp_opnode> cached_nodes;
-@@ -379,6 +387,7 @@ struct ggml_hexagon_session {
+@@ -379,6 +389,7 @@ struct ggml_hexagon_session {
      void flush_batch(size_t min_ops = 1);
      void flush_peers();
      void flush_pending(bool all = true);
@@ -18707,7 +18709,7 @@ index 269ddf0..cdde016 100644
  
      void mmap_buffers();
      void clone_buffer(const ggml_hexagon_shared_buffer*);
-@@ -511,8 +520,8 @@ struct ggml_hexagon_shared_buffer {
+@@ -511,8 +522,8 @@ struct ggml_hexagon_shared_buffer {
      void unmap() {
          if (!this->mapped) return;
  
@@ -18718,7 +18720,7 @@ index 269ddf0..cdde016 100644
              htp_iface_munmap(sess->handle, fd());
          }
  
-@@ -1917,7 +1926,26 @@ void ggml_hexagon_session::flush_async() {
+@@ -1917,7 +1928,26 @@ void ggml_hexagon_session::flush_async() {
      flush_batch();
  }
  
@@ -18745,7 +18747,7 @@ index 269ddf0..cdde016 100644
      for (auto & sub : this->mdev.sessions) {
          sub->flush_pending(all);
          if (sub->last_error > HTP_STATUS_OK) {
-@@ -1925,6 +1953,8 @@ void ggml_hexagon_session::flush_pending(bool all) {
+@@ -1925,6 +1955,8 @@ void ggml_hexagon_session::flush_pending(bool all) {
          }
      }
  
@@ -18754,7 +18756,7 @@ index 269ddf0..cdde016 100644
      while (this->batch_rsp_seq < this->batch_req_seq) {
          struct htp_opbatch_rsp rsp;
          uint32_t               rsp_size;
-@@ -1947,12 +1977,27 @@ void ggml_hexagon_session::flush_pending(bool all) {
+@@ -1947,12 +1979,27 @@ void ggml_hexagon_session::flush_pending(bool all) {
              if (err != AEE_EEXPIRED && err != AEE_EWOULDBLOCK) {
                  break;
              }
@@ -18783,7 +18785,7 @@ index 269ddf0..cdde016 100644
          // Basic sanity checks
          if (rsp_size != sizeof(rsp) || n_dbufs != 1) {
              GGML_ABORT("ggml-hex: %s dspcall : bad response : size %u dspbufs %u\n", this->c_name(), rsp_size, n_dbufs);
-@@ -1989,6 +2034,11 @@ void ggml_hexagon_session::start_batch() {
+@@ -1989,6 +2036,11 @@ void ggml_hexagon_session::start_batch() {
  void ggml_hexagon_session::flush_batch(size_t min_ops) {
      if (op_batch->n_ops < min_ops) { return; }
  
@@ -18795,7 +18797,7 @@ index 269ddf0..cdde016 100644
      op_batch->sort_buffers();
      this->mmap_buffers();
  
-@@ -2020,7 +2070,11 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
+@@ -2020,7 +2072,11 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
  
          int err = dspqueue_write(sub->queue, 0, 1, &sub_dbuf, sizeof(sub_req), (const uint8_t*) &sub_req, DSPQUEUE_TIMEOUT);
          if (err != 0) {
@@ -18808,7 +18810,7 @@ index 269ddf0..cdde016 100644
          }
      }
  
-@@ -2028,13 +2082,19 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
+@@ -2028,13 +2084,19 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
  
      int err = dspqueue_write(this->queue, 0, 1, &dbuf, sizeof(req), (const uint8_t*) &req, DSPQUEUE_TIMEOUT);
      if (err != 0) {
@@ -18829,25 +18831,25 @@ index 269ddf0..cdde016 100644
      auto register_tensor = [&](const ggml_tensor * t) {
          if (!t) return;
          auto * sbuf = static_cast<ggml_hexagon_shared_buffer *>(t->buffer->context);
-@@ -2449,7 +2509,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+@@ -2449,7 +2511,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
              this->n_threads          = (std::min)((uint32_t) HTP_OP_MAX_NTHREADS, (uint32_t) hw_n_threads);
              const uint32_t max_n_hvx = (std::min)({this->n_threads - 1, (uint32_t) hw_n_hvx, (uint32_t) HTP_OP_MAX_NHVX});
              this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : max_n_hvx;
 -            this->n_hmx              = (opt_nhmx != 0) ? (uint32_t)hw_n_hmx : 0;
-+            this->n_hmx              = (opt_nhmx != 0 && opt_arch >= 73 /* v68 HMX disabled: fp16 acc over full K wrong, needs K-split */) ? (uint32_t)hw_n_hmx : 0; // no HMX on v68/v69
++            this->n_hmx              = (opt_nhmx != 0 && (opt_arch >= 73 || getenv("GGML_HEXAGON_HMX_V68"))) ? (uint32_t)hw_n_hmx : 0; // v68: K-split HMX, env-gated // no HMX on v68/v69
              this->vtcm_size          = (uint64_t)hw_vtcm_size;
              if (opt_vtcm_size > 0) {
                  if (opt_vtcm_size > hw_vtcm_size) {
-@@ -2465,7 +2525,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+@@ -2465,7 +2527,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
              this->n_threads          = (std::min)(8u, (uint32_t) HTP_OP_MAX_NTHREADS);
              const uint32_t max_n_hvx = (std::min)(this->n_threads - 1, (uint32_t) HTP_OP_MAX_NHVX);
              this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : (std::min)(4u, max_n_hvx);
 -            this->n_hmx              = (opt_nhmx != 0) ? 1 : 0;
-+            this->n_hmx              = (opt_nhmx != 0 && opt_arch >= 73 /* v68 HMX disabled: fp16 acc over full K wrong, needs K-split */) ? 1 : 0; // no HMX on v68/v69
++            this->n_hmx              = (opt_nhmx != 0 && (opt_arch >= 73 || getenv("GGML_HEXAGON_HMX_V68"))) ? 1 : 0; // v68: K-split HMX, env-gated // no HMX on v68/v69
              this->vtcm_size          = opt_vtcm_size > 0 ? opt_vtcm_size : 8 * 1024 * 1024;
          }
          GGML_ASSERT(this->n_hvx > 0 && this->vtcm_size >= 2 * HTP_VTCM_GUARD_SIZE);
-@@ -2541,7 +2601,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+@@ -2541,7 +2603,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
      this->op_batch = new ggml_hexagon_opbatch(this, opt_opbatch, this->max_vmem);
  
      // Start dspqueue/opbatch processing
@@ -18856,7 +18858,7 @@ index 269ddf0..cdde016 100644
                            (uint32_t) opt_power_mode);
      if (err != 0) {
          GGML_LOG_ERROR("ggml-hex: %s failed to start session: 0x%08x\n", this->c_name(), (unsigned) err);
-@@ -2572,7 +2632,11 @@ void ggml_hexagon_session::release() noexcept(true) {
+@@ -2572,7 +2634,11 @@ void ggml_hexagon_session::release() noexcept(true) {
          // Stop dspqueue/opbatch processing
          err = htp_iface_stop(this->handle);
          if (err != 0) {
@@ -18869,7 +18871,7 @@ index 269ddf0..cdde016 100644
          }
      }
  
-@@ -2783,7 +2847,7 @@ static void ggml_backend_hexagon_synchronize(ggml_backend_t backend) {
+@@ -2783,7 +2849,7 @@ static void ggml_backend_hexagon_synchronize(ggml_backend_t backend) {
  
      // Wait until all pending ops complete
      sess->flush_sync();
@@ -18878,7 +18880,7 @@ index 269ddf0..cdde016 100644
          GGML_ABORT("ggml-hex: %s synchronize failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
      }
  }
-@@ -3099,7 +3163,15 @@ static void ggml_hexagon_event_synchronize(ggml_backend_dev_t dev, ggml_hexagon_
+@@ -3099,7 +3165,15 @@ static void ggml_hexagon_event_synchronize(ggml_backend_dev_t dev, ggml_hexagon_
          hex_event->sess->flush_async();
      }
  
@@ -18894,7 +18896,7 @@ index 269ddf0..cdde016 100644
          if ((int32_t)(fence[0].load(std::memory_order_acquire) - hex_event->seq) >= 0) {
              uint32_t status = fence[1].load(std::memory_order_acquire);
              if (status > HTP_STATUS_OK) {
-@@ -3174,7 +3246,7 @@ static void ggml_backend_hexagon_get_tensor_async(ggml_backend_t backend, const
+@@ -3174,7 +3248,7 @@ static void ggml_backend_hexagon_get_tensor_async(ggml_backend_t backend, const
      HEX_VERBOSE("ggml-hex: %s get-tensor-async %s : data %p offset %zu size %zu usage %d\n",
                  sess->c_name(), tensor->name, data, offset, size, tensor->buffer ? (int) tensor->buffer->usage : -1);
      sess->flush_sync();
@@ -18903,7 +18905,7 @@ index 269ddf0..cdde016 100644
          GGML_ABORT("ggml-hex: %s get-tensor-async failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
      }
      ggml_backend_tensor_get(tensor, data, offset, size);
-@@ -3206,7 +3278,7 @@ static void ggml_backend_hexagon_get_tensor_2d_async(ggml_backend_t backend,
+@@ -3206,7 +3280,7 @@ static void ggml_backend_hexagon_get_tensor_2d_async(ggml_backend_t backend,
      HEX_VERBOSE("ggml-hex: %s get-tensor-2d-async %s : data %p offset %zu size %zu n_copies %zu stride_tensor %zu stride_data %zu usage %d\n",
                  sess->c_name(), tensor->name, data, offset, size, n_copies, stride_tensor, stride_data, tensor->buffer ? (int) tensor->buffer->usage : -1);
      sess->flush_sync();
@@ -18912,7 +18914,7 @@ index 269ddf0..cdde016 100644
          GGML_ABORT("ggml-hex: %s get-tensor-2d-async failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
      }
      ggml_backend_tensor_get_2d(tensor, data, offset, size, n_copies, stride_tensor, stride_data);
-@@ -3754,6 +3826,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3754,6 +3828,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      const char * str_opbatch  = getenv("GGML_HEXAGON_OPBATCH");
      const char * str_opqueue  = getenv("GGML_HEXAGON_OPQUEUE");
      const char * str_oppoll   = getenv("GGML_HEXAGON_OPPOLL");
@@ -18920,15 +18922,18 @@ index 269ddf0..cdde016 100644
      const char * str_opfusion = getenv("GGML_HEXAGON_OPFUSION");
      const char * str_oplower  = getenv("GGML_HEXAGON_OPLOWER");
      const char * str_rt_repack = getenv("GGML_HEXAGON_RT_REPACK");
-@@ -3765,6 +3838,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3764,7 +3839,10 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+     const char * str_nhmx     = getenv("GGML_HEXAGON_NHMX");
      const char * str_vtcm_size = getenv("GGML_HEXAGON_VTCM_SIZE");
      const char * str_mm_select = getenv("GGML_HEXAGON_MM_SELECT");
++    const char * str_hmx_kchunk = getenv("GGML_HEXAGON_HMX_KCHUNK");
++    const char * str_hmx_prescale = getenv("GGML_HEXAGON_HMX_PRESCALE");
      const char * str_mm_fwht   = getenv("GGML_HEXAGON_MM_FWHT");
 +    const char * str_mm_x4     = getenv("GGML_HEXAGON_MM_X4");
      const char * str_fa_select = getenv("GGML_HEXAGON_FA_SELECT");
      const char * str_fa_split  = getenv("GGML_HEXAGON_FA_SPLIT");
      const char * str_li_select = getenv("GGML_HEXAGON_LI_SELECT");
-@@ -3790,7 +3864,12 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3790,7 +3868,12 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
              opt_arch = 73;
          } else {
              opt_arch = hw_arch;
@@ -18942,7 +18947,7 @@ index 269ddf0..cdde016 100644
                  GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is under supported range, capping at v73\n", opt_arch);
                  opt_arch = 73;
              } else if (opt_arch > 85) {
-@@ -3822,6 +3901,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3822,6 +3905,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      opt_opqueue   = str_opqueue  ? strtoul(str_opqueue, NULL, 0)          : opt_opqueue;
      opt_optrace   = str_optrace  ? strtoul(str_optrace, NULL, 0)          : (opt_opbatch * HTP_TRACE_MAX_EVENTS + 131072);
      opt_oppoll    = str_oppoll   ? strtoul(str_oppoll,  NULL, 0)          : (htpdrv_has_read_noblock() ? 50 : 0);
@@ -18950,20 +18955,30 @@ index 269ddf0..cdde016 100644
      opt_opfusion  = str_opfusion ? atoi(str_opfusion)                     : opt_opfusion;
      opt_oplower   = str_oplower  ? (atoi(str_oplower) != 0 ? 1 : 0)       : opt_oplower;
      opt_rt_repack = str_rt_repack ? atoi(str_rt_repack)                   : opt_rt_repack;
-@@ -3840,6 +3920,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3839,7 +3923,13 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+     opt_nhmx      = str_nhmx     ? atoi(str_nhmx)                         : opt_nhmx;
      opt_vtcm_size = str_vtcm_size ? parse_size(str_vtcm_size)                 : opt_vtcm_size;
      opt_mm_select = str_mm_select ? atoi(str_mm_select)                   : opt_mm_select;
++    opt_hmx_kchunk = str_hmx_kchunk ? atoi(str_hmx_kchunk) : opt_hmx_kchunk;
++    opt_hmx_prescale = str_hmx_prescale ? atoi(str_hmx_prescale) : opt_hmx_prescale;
++    if (opt_arch < 73 && getenv("GGML_HEXAGON_HMX_V68")) {
++        GGML_LOG_INFO("ggml-hex: v68 HMX K-split enabled: kchunk=%d prescale=%d\n", opt_hmx_kchunk, opt_hmx_prescale);
++    }
      opt_mm_fwht   = str_mm_fwht   ? atoi(str_mm_fwht)                     : opt_mm_fwht;
 +    opt_mm_x4     = str_mm_x4     ? atoi(str_mm_x4)                       : opt_mm_x4;
      opt_fa_select = str_fa_select ? atoi(str_fa_select)                   : opt_fa_select;
      opt_fa_split  = str_fa_split  ? atoi(str_fa_split)                   : opt_fa_split;
      opt_li_select = str_li_select ? atoi(str_li_select)                   : opt_li_select;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h
-index 7c48233..d7fb1c6 100644
+index 7c48233..af116b1 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h
-@@ -24,6 +24,7 @@ extern size_t opt_mbuf_total;
+@@ -22,8 +22,11 @@ extern size_t opt_mbuf_dyn;
+ extern size_t opt_mbuf_static;
+ extern size_t opt_mbuf_total;
  
++extern int    opt_hmx_kchunk;
++extern int    opt_hmx_prescale;
  extern int    opt_mm_select;
  extern int    opt_mm_fwht;
 +extern int    opt_mm_x4;
@@ -18989,10 +19004,10 @@ index fdf1453..f4695fc 100644
      cand.opcode  = glu_op;
      cand.inputs  = { gate, up };
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
-index 752e30d..6796937 100644
+index 752e30d..74e83c9 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
-@@ -259,7 +259,7 @@
+@@ -259,7 +259,7 @@ static bool htp_flash_attn_is_hmx_eligible(
      const struct ggml_tensor * v,
      const struct ggml_tensor * sinks
  ) {
@@ -19001,7 +19016,7 @@ index 752e30d..6796937 100644
          return false;
      }
  
-@@ -441,7 +441,7 @@
+@@ -441,7 +441,7 @@ static bool htp_kparams_solve_flash_attn(
      if (htp_flash_attn_is_hmx_eligible(sess, q, k, v, sinks)) {
          const uint32_t DK_pad = hex_round_up(DK, 64);
          const uint32_t DV_pad = hex_round_up(DV, 64);
@@ -19010,7 +19025,7 @@ index 752e30d..6796937 100644
                                 DK % 32 == 0 && DV % 32 == 0 && DK <= 768);
          const bool has_mask       = (mask != nullptr);
          const bool mask_broadcast = (has_mask && mask->ne[2] == 1);
-@@ -650,7 +650,7 @@
+@@ -650,7 +650,7 @@ static bool htp_kparams_solve_gated_delta_net(
      const uint32_t n_hvx          = (std::min)(htp_session_n_hvx(sess), (std::max)(1u, nrows_per_mdev));
      const size_t   vtcm_size      = htp_session_vtcm_size(sess);
  
@@ -19019,7 +19034,7 @@ index 752e30d..6796937 100644
                               (htp_session_n_hmx(sess) > 0) &&
                               (S_v % 64 == 0) &&
                               (n_tokens >= HTP_GDN_MIN_TOKENS) &&
-@@ -854,7 +854,7 @@
+@@ -854,7 +854,7 @@ static bool htp_kparams_solve_hmx_mm(
          m_for_solver          = (int) std::max(m_dev0, m_last);
          m_for_solver_padded   = hex_round_up(std::max(m_for_solver, 32), 32);
      }
@@ -19028,7 +19043,7 @@ index 752e30d..6796937 100644
      const bool is_batched_val = is_matmul_id ? false : is_batched;
      const int  group_size     = (ne02 > 0 ? ne12 / ne02 : 1);
  
-@@ -868,7 +868,7 @@
+@@ -868,7 +868,7 @@ static bool htp_kparams_solve_hmx_mm(
      uint8_t        kernel_type     = f16_kernel_type;
      const uint32_t min_k           = htp_hmx_w8a8_min_k((int) wtype);
      const bool     needs_scale     = ggml_needs_scale((ggml_type) wtype);
@@ -19037,7 +19052,18 @@ index 752e30d..6796937 100644
      if (is_tiled && htp_is_hmx_w8a8_weight_type((int) wtype) && allow_w8a8 &&
          ne00_padded >= (int) min_k && (ne00_padded % min_k) == 0) {
          kernel_type = (is_batched && !is_matmul_id) ? HTP_MM_KERNEL_HMX_W8A8_BATCHED : HTP_MM_KERNEL_HMX_W8A8_2D;
-@@ -1085,6 +1085,9 @@ static void htp_kparams_solve_hvx_mm(
+@@ -976,6 +976,10 @@ static bool htp_kparams_solve_hmx_mm(
+     kparams->div_n_k_tiles      = init_fastdiv_values(n_k_tiles);
+     kparams->vtcm_bias_size     = (int32_t) bias_size;
+     kparams->vtcm_scale_size    = (int32_t) scale_size;
++    if (opt_arch < 73 && !htp_mm_kernel_is_hmx_w8a8(kernel_type)) {
++        // v68 K-split knobs packed into hmx_n_groups (unused, =1, for FP16): kchunk | prescale<<16
++        kparams->hmx_n_groups = (uint32_t) opt_hmx_kchunk | ((uint32_t) opt_hmx_prescale << 16);
++    }
+     kparams->kernel_type        = kernel_type;
+     kparams->vtcm_wtype         = (uint8_t) wtype;
+     return true;
+@@ -1085,6 +1089,9 @@ static void htp_kparams_solve_hvx_mm(
                          dst_row_size, src0->nb[1], act_elem_size, bias_row_size, scale_size, norm_size, gate_elem_size, best_n_prefetch, vtcm_budget,
                          &L, &m_chunk)) {
                      kparams->n_prefetch      = best_n_prefetch;
@@ -19047,7 +19073,7 @@ index 752e30d..6796937 100644
                      kparams->m_chunk         = (m_chunk < (uint32_t) src1_nrows) ? m_chunk : 0;
                      kparams->vtcm_size       = L.total_bytes;
                      kparams->vtcm_bias_size  = L.bias_bytes;
-@@ -1245,7 +1245,7 @@
+@@ -1242,7 +1249,7 @@ static bool htp_kparams_solve_matmul_impl(
      const size_t hmx_scale_size = hmx_scale_size_override ? hmx_scale_size_override : htp_mm_scale_vtcm_bytes(src0, scale_mode, true);
      const size_t hvx_scale_size = hvx_scale_size_override ? hvx_scale_size_override : htp_mm_scale_vtcm_bytes(src0, scale_mode, false);
  
@@ -19056,7 +19082,7 @@ index 752e30d..6796937 100644
      const bool has_norm    = (norm_len != 0);
      if (!bias && !is_matmul_id && !is_tiled && !has_norm && scale_mode == HTP_MM_SCALE_NONE &&
          htp_kparams_solve_smallk_mm(sess, src0, src1, dst, kparams)) {
-@@ -1533,6 +1536,9 @@ static bool htp_kparams_solve_mmnx(
+@@ -1533,6 +1540,9 @@ static bool htp_kparams_solve_mmnx(
              kparams->vtcm_scale_size   = (uint32_t) L.scale_bytes;
              kparams->vtcm_size         = L.total_bytes;
              kparams->n_prefetch        = best_n_prefetch;
@@ -19066,7 +19092,7 @@ index 752e30d..6796937 100644
              kparams->n_weights         = n_weights;
              kparams->vtcm_wtype        = (uint8_t) wtype;
          } else {
-@@ -3194,7 +3200,7 @@
+@@ -3194,7 +3204,7 @@ static bool htp_kparams_solve_ssm_scan(
          return false;
      }
  
@@ -19075,7 +19101,7 @@ index 752e30d..6796937 100644
                               (htp_session_n_hmx(sess) > 0) &&
                               (n_tokens >= HTP_SSM_SCAN_HMX_TOKEN_TILE) &&
                               (n_a == 1) &&
-@@ -6204,7 +6210,7 @@
+@@ -6204,7 +6214,7 @@ static bool htp_kparams_solve_lightning_indexer_impl(
      kparams->div_n_head = init_fastdiv_values(n_head);
      kparams->div_m_ne3  = init_fastdiv_values((uint32_t) m->ne[3]);
  
@@ -19085,7 +19111,7 @@ index 752e30d..6796937 100644
          const uint32_t n_stream  = q->ne[3];
          const uint32_t n_dot     = D / HMX_FP16_TILE_N_COLS;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt
-index 4bbf00d..3a12c55 100644
+index 4bbf00d..73cd15f 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt
 @@ -65,6 +65,13 @@ target_compile_definitions(${HTP_LIB} PRIVATE
@@ -19103,7 +19129,7 @@ index 4bbf00d..3a12c55 100644
  
  set_target_properties(${HTP_LIB} PROPERTIES EXPORT_COMPILE_COMMANDS ON)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
-index 3eff2a3..b412242 100644
+index 3eff2a3..b703406 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/cmake-toolchain.cmake
 @@ -95,7 +95,14 @@ if (NOT NO_WRAP_MEM_API)
@@ -19216,8 +19242,117 @@ index 28d0611..6834c93 100644
      desc->src_comp       = 0;
      desc->dst_comp       = 0;
      desc->order          = 0;
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
+index a111fd7..18ccfa7 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
+@@ -968,9 +968,103 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
+     }
+ }
+ 
++
++#if defined(HTP_HAS_HMX) && __HEXAGON_ARCH__ < 73
++// v68 K-split HMX (phase 0, Dec 30 2026): the v68 HMX accumulator is fp16 and
++// saturates/rounds over full K (164 MUL_MAT op fails, ppl garbage). Split K
++// into chunks, store each chunk partial as fp16, accumulate in fp32 on HVX.
++// Optional exact power-of-two activation prescale (2^-s, restored after the
++// task; activation buffer is reused across n-chunks) with fp32 unscale.
++// Scratch is static: the HMX queue serializes matmul tasks.
++static __fp16 hmx_ksplit_partial[HTP_MM_HMX_TILE_N_ELMS] __attribute__((aligned(128)));
++static float  hmx_ksplit_acc[HTP_MM_HMX_TILE_N_ELMS]     __attribute__((aligned(128)));
++
++static inline float hmx_pow2f(int e) {
++    union { uint32_t u; float f; } v = { (uint32_t) (127 + e) << 23 };
++    return v.f;
++}
++
++static void hmx_scale_f16_tiles(__fp16 * tiles, size_t n_elms, float scale) {
++    const HVX_Vector v_scale = Q6_V_vsplat_R(*(const int32_t *) &scale);
++    for (size_t i = 0; i + 64 <= n_elms; i += 64) {
++        HVX_VectorPair vp = hvx_vec_f16_to_f32(hvx_vmem(tiles + i));
++        HVX_Vector v0 = hvx_vec_mul_f32_f32_ieee(Q6_V_lo_W(vp), v_scale);
++        HVX_Vector v1 = hvx_vec_mul_f32_f32_ieee(Q6_V_hi_W(vp), v_scale);
++        hvx_vmem(tiles + i) = hvx_vec_f32_to_f16_clamped(v0, v1);
++    }
++}
++
++static void core_dot_chunk_fp16_ksplit(__fp16 *restrict output, const __fp16 *restrict activation,
++                                const __fp16 *restrict weight, const __fp16 *restrict scales,
++                                uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles,
++                                uint32_t kchunk_elms, uint32_t prescale) {
++    const uint32_t chunk_tiles = kchunk_elms / 32 > 0 ? kchunk_elms / 32 : 1;
++    const size_t dot_stride = (size_t) n_dot_tiles * HTP_MM_HMX_TILE_N_ELMS;
++    const float unscale = hmx_pow2f((int) prescale);
++
++    if (prescale > 0) {
++        hmx_scale_f16_tiles((__fp16 *) activation, (size_t) n_row_tiles * dot_stride, hmx_pow2f(-(int) prescale));
++    }
++
++    asm volatile(HMX_SET_BIAS("%0") :: "r"((unsigned int)scales));
++
++    for (uint32_t r = 0; r < n_row_tiles; ++r) {
++        const __fp16 *row_base = activation + r * dot_stride;
++        const __fp16 *col_base = weight;
++        __fp16 *out_tile = output + r * n_col_tiles * HTP_MM_HMX_TILE_N_ELMS;
++
++        for (size_t c = 0; c < n_col_tiles; ++c) {
++            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 32) {
++                hvx_vmem(hmx_ksplit_acc + i) = Q6_V_vzero();
++            }
++            for (uint32_t kt = 0; kt < n_dot_tiles; kt += chunk_tiles) {
++                const uint32_t tiles = chunk_tiles < n_dot_tiles - kt ? chunk_tiles : n_dot_tiles - kt;
++                const uint32_t range = 2048u * tiles - 1;
++                asm volatile(HMX_CLRACC_F16());
++                asm volatile(HMX_LOAD_MPY_DEEP_F16("%1", "%2", "%0") : :
++                             "r"(range),
++                             "r"(row_base + (size_t) kt * HTP_MM_HMX_TILE_N_ELMS),
++                             "r"(col_base + (size_t) kt * HTP_MM_HMX_TILE_N_ELMS));
++                asm volatile(HMX_STORE_AFTER_F16("%0", "%1") : : "r"(hmx_ksplit_partial), "r"(0) : "memory");
++                const HVX_Vector v_unscale = Q6_V_vsplat_R(*(const int32_t *) &unscale);
++                for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 64) {
++                    HVX_VectorPair vp = hvx_vec_f16_to_f32(hvx_vmem(hmx_ksplit_partial + i));
++                    HVX_Vector v0 = hvx_vec_add_f32_f32(hvx_vmem(hmx_ksplit_acc + i),
++                                         hvx_vec_mul_f32_f32_ieee(Q6_V_lo_W(vp), v_unscale));
++                    HVX_Vector v1 = hvx_vec_add_f32_f32(hvx_vmem(hmx_ksplit_acc + i + 32),
++                                         hvx_vec_mul_f32_f32_ieee(Q6_V_hi_W(vp), v_unscale));
++                    hvx_vmem(hmx_ksplit_acc + i) = v0;
++                    hvx_vmem(hmx_ksplit_acc + i + 32) = v1;
++                }
++            }
++            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 64) {
++                hvx_vmem(out_tile + i) = hvx_vec_f32_to_f16_clamped(hvx_vmem(hmx_ksplit_acc + i),
++                                                                     hvx_vmem(hmx_ksplit_acc + i + 32));
++            }
++            col_base += dot_stride;
++            out_tile += HTP_MM_HMX_TILE_N_ELMS;
++        }
++    }
++
++    if (prescale > 0) {
++        hmx_scale_f16_tiles((__fp16 *) activation, (size_t) n_row_tiles * dot_stride, unscale);
++    }
++}
++#endif // v68 K-split
++
+ static void core_dot_chunk_fp16(__fp16 *restrict output, const __fp16 *restrict activation,
+                           const __fp16 *restrict weight, const __fp16 *restrict scales,
+-                          uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles) {
++                          uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles,
++                          uint32_t kchunk_elms, uint32_t prescale) {
++#if defined(HTP_HAS_HMX) && __HEXAGON_ARCH__ < 73
++    if (kchunk_elms > 0) {
++        core_dot_chunk_fp16_ksplit(output, activation, weight, scales,
++                                   n_row_tiles, n_col_tiles, n_dot_tiles, kchunk_elms, prescale);
++        return;
++    }
++#else
++    (void) kchunk_elms; (void) prescale;
++#endif
+     if (n_dot_tiles <= 32) {
+         core_dot_chunk_fp16_short(output, activation, weight, scales, n_row_tiles, n_col_tiles, n_dot_tiles);
+         return;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-utils.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-utils.h
-index 2a64bd4..50c0726 100644
+index 2a64bd4..665a602 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-utils.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-utils.h
 @@ -339,6 +339,22 @@ static inline void hmx_interleave_cols_to_tiles(__fp16 * restrict tiles_out,
@@ -19791,6 +19926,75 @@ index 2f5de99..e763ffb 100644
      while (!atomic_load(&ctx->vtcm_needs_release) && !atomic_load(&ctx->killed)) {
          struct htp_opbatch_req req;
          uint32_t r_size = sizeof(req);
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
+index 2efe391..bc7ff1f 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
+@@ -1,6 +1,14 @@
+ #include "matmul-hmx-f16.h"
+ #include "hmx-mm-f16-kernels.h"
+ 
++// v68 K-split knobs, set from kparams at each public entry (HMX queue serializes tasks)
++static uint32_t g_hmx_kchunk = 0;
++static uint32_t g_hmx_prescale = 0;
++static inline void hmx_f16_set_ksplit_knobs(const struct htp_mm_kernel_params * kparams) {
++    g_hmx_kchunk = kparams->hmx_n_groups & 0xffffu;
++    g_hmx_prescale = kparams->hmx_n_groups >> 16;
++}
++
+ // --- F16 HMX Threaded Helpers ---
+ 
+ static void hmx_f16_dequant_weight_worker(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
+@@ -788,7 +796,8 @@ static void hmx_f16_matmul_worker(const htp_thread_t * th, void * data) {
+     FARF(HIGH, "hmx-mm-f16-task: n_row_tiles %u n_col_tiles %u n_dot_tiles %u",
+          task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles);
+     core_dot_chunk_fp16(task->output, task->activation, task->weight, task->scales,
+-                        task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles);
++                        task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles,
++                        g_hmx_kchunk, g_hmx_prescale);
+ }
+ 
+ static inline void hmx_f16_matmul_task_init(
+@@ -1201,6 +1210,7 @@ int hmx_f16_mm_2d(
+         struct htp_ops_context * octx,
+         const struct htp_mm_kernel_params * kparams,
+         const hmx_mm_2d_params_t * p) {
++    hmx_f16_set_ksplit_knobs(kparams);
+     struct htp_context * ctx = octx->ctx;
+     struct htp_thread_trace * tr = &ctx->trace[0];
+     htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
+@@ -1429,6 +1439,7 @@ int hmx_f16_mm_batched(
+         struct htp_ops_context * octx,
+         const struct htp_mm_kernel_params * kparams,
+         const hmx_mm_batched_params_t * params) {
++    hmx_f16_set_ksplit_knobs(kparams);
+     struct htp_context * ctx = octx->ctx;
+     const int                     m_chunk     = kparams->m_chunk;
+     const int                     n_chunk     = kparams->n_chunk;
+@@ -1933,6 +1944,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_glu_2d_seq(hmx_f16_mm_nx_glu
+ }
+ 
+ int hmx_f16_mm_nx_glu_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_params * kparams) {
++    hmx_f16_set_ksplit_knobs(kparams);
+     struct htp_context * ctx = octx->ctx;
+     struct htp_thread_trace * tr = &ctx->trace[0];
+     htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
+@@ -2529,6 +2541,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_2d_seq(hmx_f16_mm_nx_2d_rt_t
+ }
+ 
+ int hmx_f16_mm_nx_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_params * kparams) {
++    hmx_f16_set_ksplit_knobs(kparams);
+     struct htp_context * ctx = octx->ctx;
+     struct htp_thread_trace * tr = &ctx->trace[0];
+     htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
+@@ -2681,6 +2694,7 @@ int hmx_f16_mm_id_2d(
+         struct htp_ops_context * octx,
+         const struct htp_mm_kernel_params * kparams,
+         const hmx_mm_id_2d_params_t * p) {
++    hmx_f16_set_ksplit_knobs(kparams);
+     struct htp_context * ctx = octx->ctx;
+     struct htp_thread_trace * tr = &ctx->trace[0];
+     htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hvx.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hvx.c
 index 34ef0ad..84bb6ad 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hvx.c
@@ -21705,268 +21909,11 @@ index 0c1bc56..03a02af 100644
      if (backend_ctx->kernels_loaded_pad) {
          return;
      }
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index e87e64f..4c03f8e 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-@@ -135,6 +135,8 @@ size_t opt_mbuf_static = 1ul * 1024 * 1024 * 1024; // max static (weight/KV) buf
- size_t opt_mbuf_total  = 0;                        // total buffer space limit (0 = unconstrained)
- 
- int    opt_mm_x4         = 1; // 1 = HVX tiled q4_0/q4_1 4-column kernel on v68/v69 (default), 0 = 2-column kernel
-+int    opt_hmx_kchunk    = 128; // v68 HMX K-split chunk in K elements (32/64/128/256/512), phase-0 sweep knob
-+int    opt_hmx_prescale  = 0;   // v68 HMX activation prescale exponent s (scale 2^-s), phase-0 sweep knob
- int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU (default), 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
- int    opt_mm_fwht       = 1; // 0 = off, 1 = auto (default, Q6_K/Q8_0/F8_E4M3), 2 = always enable online block-32 FWHT in W8A8 HMX matmul
- int    opt_fa_select     = 3; // 3 = INT HMX W8A8 (default) -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
-@@ -2509,7 +2511,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
-             this->n_threads          = (std::min)((uint32_t) HTP_OP_MAX_NTHREADS, (uint32_t) hw_n_threads);
-             const uint32_t max_n_hvx = (std::min)({this->n_threads - 1, (uint32_t) hw_n_hvx, (uint32_t) HTP_OP_MAX_NHVX});
-             this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : max_n_hvx;
--            this->n_hmx              = (opt_nhmx != 0 && opt_arch >= 73 /* v68 HMX disabled: fp16 acc over full K wrong, needs K-split */) ? (uint32_t)hw_n_hmx : 0; // no HMX on v68/v69
-+            this->n_hmx              = (opt_nhmx != 0 && (opt_arch >= 73 || getenv("GGML_HEXAGON_HMX_V68"))) ? (uint32_t)hw_n_hmx : 0; // v68: K-split HMX, env-gated // no HMX on v68/v69
-             this->vtcm_size          = (uint64_t)hw_vtcm_size;
-             if (opt_vtcm_size > 0) {
-                 if (opt_vtcm_size > hw_vtcm_size) {
-@@ -2525,7 +2527,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
-             this->n_threads          = (std::min)(8u, (uint32_t) HTP_OP_MAX_NTHREADS);
-             const uint32_t max_n_hvx = (std::min)(this->n_threads - 1, (uint32_t) HTP_OP_MAX_NHVX);
-             this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : (std::min)(4u, max_n_hvx);
--            this->n_hmx              = (opt_nhmx != 0 && opt_arch >= 73 /* v68 HMX disabled: fp16 acc over full K wrong, needs K-split */) ? 1 : 0; // no HMX on v68/v69
-+            this->n_hmx              = (opt_nhmx != 0 && (opt_arch >= 73 || getenv("GGML_HEXAGON_HMX_V68"))) ? 1 : 0; // v68: K-split HMX, env-gated // no HMX on v68/v69
-             this->vtcm_size          = opt_vtcm_size > 0 ? opt_vtcm_size : 8 * 1024 * 1024;
-         }
-         GGML_ASSERT(this->n_hvx > 0 && this->vtcm_size >= 2 * HTP_VTCM_GUARD_SIZE);
-@@ -3837,6 +3839,8 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
-     const char * str_nhmx     = getenv("GGML_HEXAGON_NHMX");
-     const char * str_vtcm_size = getenv("GGML_HEXAGON_VTCM_SIZE");
-     const char * str_mm_select = getenv("GGML_HEXAGON_MM_SELECT");
-+    const char * str_hmx_kchunk = getenv("GGML_HEXAGON_HMX_KCHUNK");
-+    const char * str_hmx_prescale = getenv("GGML_HEXAGON_HMX_PRESCALE");
-     const char * str_mm_fwht   = getenv("GGML_HEXAGON_MM_FWHT");
-     const char * str_mm_x4     = getenv("GGML_HEXAGON_MM_X4");
-     const char * str_fa_select = getenv("GGML_HEXAGON_FA_SELECT");
-@@ -3919,6 +3923,11 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
-     opt_nhmx      = str_nhmx     ? atoi(str_nhmx)                         : opt_nhmx;
-     opt_vtcm_size = str_vtcm_size ? parse_size(str_vtcm_size)                 : opt_vtcm_size;
-     opt_mm_select = str_mm_select ? atoi(str_mm_select)                   : opt_mm_select;
-+    opt_hmx_kchunk = str_hmx_kchunk ? atoi(str_hmx_kchunk) : opt_hmx_kchunk;
-+    opt_hmx_prescale = str_hmx_prescale ? atoi(str_hmx_prescale) : opt_hmx_prescale;
-+    if (opt_arch < 73 && getenv("GGML_HEXAGON_HMX_V68")) {
-+        GGML_LOG_INFO("ggml-hex: v68 HMX K-split enabled: kchunk=%d prescale=%d\n", opt_hmx_kchunk, opt_hmx_prescale);
-+    }
-     opt_mm_fwht   = str_mm_fwht   ? atoi(str_mm_fwht)                     : opt_mm_fwht;
-     opt_mm_x4     = str_mm_x4     ? atoi(str_mm_x4)                       : opt_mm_x4;
-     opt_fa_select = str_fa_select ? atoi(str_fa_select)                   : opt_fa_select;
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h
-index d7fb1c6..af116b1 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-common.h
-@@ -22,6 +22,8 @@ extern size_t opt_mbuf_dyn;
- extern size_t opt_mbuf_static;
- extern size_t opt_mbuf_total;
- 
-+extern int    opt_hmx_kchunk;
-+extern int    opt_hmx_prescale;
- extern int    opt_mm_select;
- extern int    opt_mm_fwht;
- extern int    opt_mm_x4;
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
-index bee8c07..74e83c9 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp-kparams.cpp
-@@ -976,6 +976,10 @@ static bool htp_kparams_solve_hmx_mm(
-     kparams->div_n_k_tiles      = init_fastdiv_values(n_k_tiles);
-     kparams->vtcm_bias_size     = (int32_t) bias_size;
-     kparams->vtcm_scale_size    = (int32_t) scale_size;
-+    if (opt_arch < 73 && !htp_mm_kernel_is_hmx_w8a8(kernel_type)) {
-+        // v68 K-split knobs packed into hmx_n_groups (unused, =1, for FP16): kchunk | prescale<<16
-+        kparams->hmx_n_groups = (uint32_t) opt_hmx_kchunk | ((uint32_t) opt_hmx_prescale << 16);
-+    }
-     kparams->kernel_type        = kernel_type;
-     kparams->vtcm_wtype         = (uint8_t) wtype;
-     return true;
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-index a111fd7..18ccfa7 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-@@ -968,9 +968,103 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
-     }
- }
- 
-+
-+#if defined(HTP_HAS_HMX) && __HEXAGON_ARCH__ < 73
-+// v68 K-split HMX (phase 0, Dec 30 2026): the v68 HMX accumulator is fp16 and
-+// saturates/rounds over full K (164 MUL_MAT op fails, ppl garbage). Split K
-+// into chunks, store each chunk partial as fp16, accumulate in fp32 on HVX.
-+// Optional exact power-of-two activation prescale (2^-s, restored after the
-+// task; activation buffer is reused across n-chunks) with fp32 unscale.
-+// Scratch is static: the HMX queue serializes matmul tasks.
-+static __fp16 hmx_ksplit_partial[HTP_MM_HMX_TILE_N_ELMS] __attribute__((aligned(128)));
-+static float  hmx_ksplit_acc[HTP_MM_HMX_TILE_N_ELMS]     __attribute__((aligned(128)));
-+
-+static inline float hmx_pow2f(int e) {
-+    union { uint32_t u; float f; } v = { (uint32_t) (127 + e) << 23 };
-+    return v.f;
-+}
-+
-+static void hmx_scale_f16_tiles(__fp16 * tiles, size_t n_elms, float scale) {
-+    const HVX_Vector v_scale = Q6_V_vsplat_R(*(const int32_t *) &scale);
-+    for (size_t i = 0; i + 64 <= n_elms; i += 64) {
-+        HVX_VectorPair vp = hvx_vec_f16_to_f32(hvx_vmem(tiles + i));
-+        HVX_Vector v0 = hvx_vec_mul_f32_f32_ieee(Q6_V_lo_W(vp), v_scale);
-+        HVX_Vector v1 = hvx_vec_mul_f32_f32_ieee(Q6_V_hi_W(vp), v_scale);
-+        hvx_vmem(tiles + i) = hvx_vec_f32_to_f16_clamped(v0, v1);
-+    }
-+}
-+
-+static void core_dot_chunk_fp16_ksplit(__fp16 *restrict output, const __fp16 *restrict activation,
-+                                const __fp16 *restrict weight, const __fp16 *restrict scales,
-+                                uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles,
-+                                uint32_t kchunk_elms, uint32_t prescale) {
-+    const uint32_t chunk_tiles = kchunk_elms / 32 > 0 ? kchunk_elms / 32 : 1;
-+    const size_t dot_stride = (size_t) n_dot_tiles * HTP_MM_HMX_TILE_N_ELMS;
-+    const float unscale = hmx_pow2f((int) prescale);
-+
-+    if (prescale > 0) {
-+        hmx_scale_f16_tiles((__fp16 *) activation, (size_t) n_row_tiles * dot_stride, hmx_pow2f(-(int) prescale));
-+    }
-+
-+    asm volatile(HMX_SET_BIAS("%0") :: "r"((unsigned int)scales));
-+
-+    for (uint32_t r = 0; r < n_row_tiles; ++r) {
-+        const __fp16 *row_base = activation + r * dot_stride;
-+        const __fp16 *col_base = weight;
-+        __fp16 *out_tile = output + r * n_col_tiles * HTP_MM_HMX_TILE_N_ELMS;
-+
-+        for (size_t c = 0; c < n_col_tiles; ++c) {
-+            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 32) {
-+                hvx_vmem(hmx_ksplit_acc + i) = Q6_V_vzero();
-+            }
-+            for (uint32_t kt = 0; kt < n_dot_tiles; kt += chunk_tiles) {
-+                const uint32_t tiles = chunk_tiles < n_dot_tiles - kt ? chunk_tiles : n_dot_tiles - kt;
-+                const uint32_t range = 2048u * tiles - 1;
-+                asm volatile(HMX_CLRACC_F16());
-+                asm volatile(HMX_LOAD_MPY_DEEP_F16("%1", "%2", "%0") : :
-+                             "r"(range),
-+                             "r"(row_base + (size_t) kt * HTP_MM_HMX_TILE_N_ELMS),
-+                             "r"(col_base + (size_t) kt * HTP_MM_HMX_TILE_N_ELMS));
-+                asm volatile(HMX_STORE_AFTER_F16("%0", "%1") : : "r"(hmx_ksplit_partial), "r"(0) : "memory");
-+                const HVX_Vector v_unscale = Q6_V_vsplat_R(*(const int32_t *) &unscale);
-+                for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 64) {
-+                    HVX_VectorPair vp = hvx_vec_f16_to_f32(hvx_vmem(hmx_ksplit_partial + i));
-+                    HVX_Vector v0 = hvx_vec_add_f32_f32(hvx_vmem(hmx_ksplit_acc + i),
-+                                         hvx_vec_mul_f32_f32_ieee(Q6_V_lo_W(vp), v_unscale));
-+                    HVX_Vector v1 = hvx_vec_add_f32_f32(hvx_vmem(hmx_ksplit_acc + i + 32),
-+                                         hvx_vec_mul_f32_f32_ieee(Q6_V_hi_W(vp), v_unscale));
-+                    hvx_vmem(hmx_ksplit_acc + i) = v0;
-+                    hvx_vmem(hmx_ksplit_acc + i + 32) = v1;
-+                }
-+            }
-+            for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i += 64) {
-+                hvx_vmem(out_tile + i) = hvx_vec_f32_to_f16_clamped(hvx_vmem(hmx_ksplit_acc + i),
-+                                                                     hvx_vmem(hmx_ksplit_acc + i + 32));
-+            }
-+            col_base += dot_stride;
-+            out_tile += HTP_MM_HMX_TILE_N_ELMS;
-+        }
-+    }
-+
-+    if (prescale > 0) {
-+        hmx_scale_f16_tiles((__fp16 *) activation, (size_t) n_row_tiles * dot_stride, unscale);
-+    }
-+}
-+#endif // v68 K-split
-+
- static void core_dot_chunk_fp16(__fp16 *restrict output, const __fp16 *restrict activation,
-                           const __fp16 *restrict weight, const __fp16 *restrict scales,
--                          uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles) {
-+                          uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles,
-+                          uint32_t kchunk_elms, uint32_t prescale) {
-+#if defined(HTP_HAS_HMX) && __HEXAGON_ARCH__ < 73
-+    if (kchunk_elms > 0) {
-+        core_dot_chunk_fp16_ksplit(output, activation, weight, scales,
-+                                   n_row_tiles, n_col_tiles, n_dot_tiles, kchunk_elms, prescale);
-+        return;
-+    }
-+#else
-+    (void) kchunk_elms; (void) prescale;
-+#endif
-     if (n_dot_tiles <= 32) {
-         core_dot_chunk_fp16_short(output, activation, weight, scales, n_row_tiles, n_col_tiles, n_dot_tiles);
-         return;
-diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
-index 2efe391..bc7ff1f 100644
---- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
-+++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
-@@ -1,6 +1,14 @@
- #include "matmul-hmx-f16.h"
- #include "hmx-mm-f16-kernels.h"
- 
-+// v68 K-split knobs, set from kparams at each public entry (HMX queue serializes tasks)
-+static uint32_t g_hmx_kchunk = 0;
-+static uint32_t g_hmx_prescale = 0;
-+static inline void hmx_f16_set_ksplit_knobs(const struct htp_mm_kernel_params * kparams) {
-+    g_hmx_kchunk = kparams->hmx_n_groups & 0xffffu;
-+    g_hmx_prescale = kparams->hmx_n_groups >> 16;
-+}
-+
- // --- F16 HMX Threaded Helpers ---
- 
- static void hmx_f16_dequant_weight_worker(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
-@@ -788,7 +796,8 @@ static void hmx_f16_matmul_worker(const htp_thread_t * th, void * data) {
-     FARF(HIGH, "hmx-mm-f16-task: n_row_tiles %u n_col_tiles %u n_dot_tiles %u",
-          task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles);
-     core_dot_chunk_fp16(task->output, task->activation, task->weight, task->scales,
--                        task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles);
-+                        task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles,
-+                        g_hmx_kchunk, g_hmx_prescale);
- }
- 
- static inline void hmx_f16_matmul_task_init(
-@@ -1201,6 +1210,7 @@ int hmx_f16_mm_2d(
-         struct htp_ops_context * octx,
-         const struct htp_mm_kernel_params * kparams,
-         const hmx_mm_2d_params_t * p) {
-+    hmx_f16_set_ksplit_knobs(kparams);
-     struct htp_context * ctx = octx->ctx;
-     struct htp_thread_trace * tr = &ctx->trace[0];
-     htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
-@@ -1429,6 +1439,7 @@ int hmx_f16_mm_batched(
-         struct htp_ops_context * octx,
-         const struct htp_mm_kernel_params * kparams,
-         const hmx_mm_batched_params_t * params) {
-+    hmx_f16_set_ksplit_knobs(kparams);
-     struct htp_context * ctx = octx->ctx;
-     const int                     m_chunk     = kparams->m_chunk;
-     const int                     n_chunk     = kparams->n_chunk;
-@@ -1933,6 +1944,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_glu_2d_seq(hmx_f16_mm_nx_glu
- }
- 
- int hmx_f16_mm_nx_glu_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_params * kparams) {
-+    hmx_f16_set_ksplit_knobs(kparams);
-     struct htp_context * ctx = octx->ctx;
-     struct htp_thread_trace * tr = &ctx->trace[0];
-     htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
-@@ -2529,6 +2541,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_2d_seq(hmx_f16_mm_nx_2d_rt_t
- }
- 
- int hmx_f16_mm_nx_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_params * kparams) {
-+    hmx_f16_set_ksplit_knobs(kparams);
-     struct htp_context * ctx = octx->ctx;
-     struct htp_thread_trace * tr = &ctx->trace[0];
-     htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
-@@ -2681,6 +2694,7 @@ int hmx_f16_mm_id_2d(
-         struct htp_ops_context * octx,
-         const struct htp_mm_kernel_params * kparams,
-         const hmx_mm_id_2d_params_t * p) {
-+    hmx_f16_set_ksplit_knobs(kparams);
-     struct htp_context * ctx = octx->ctx;
-     struct htp_thread_trace * tr = &ctx->trace[0];
-     htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp b/node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp
+index ceba850..20b97cf 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp
-@@ -433,6 +433,23 @@
+@@ -433,6 +433,23 @@ llama_model * llama_model_create(llm_arch arch, const llama_model_params & param
  
      if (model != nullptr) {
          model->arch = arch;
@@ -21990,3 +21937,22 @@ diff --git a/node_modules/llama.rn/vendor/llama.cpp/src/llama-model.cpp b/node_m
          if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR && !llm_arch_supports_sm_tensor(arch)) {
              throw std::runtime_error(std::string("LLAMA_SPLIT_MODE_TENSOR not implemented for architecture '") + llm_arch_name(arch) + "'");
          }
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/tools/mtmd/models/siglip.cpp b/node_modules/llama.rn/vendor/llama.cpp/tools/mtmd/models/siglip.cpp
+index 84387f8..a5374de 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/tools/mtmd/models/siglip.cpp
++++ b/node_modules/llama.rn/vendor/llama.cpp/tools/mtmd/models/siglip.cpp
+@@ -34,8 +34,13 @@ ggml_cgraph * mtmd_graph_siglip::build() {
+         cur = ggml_mul(ctx0, cur, model.mm_soft_emb_norm_w);
+ 
+         // apply projection
++        // a quantized weight cannot be copied transposed (its blocks run along dim 0); the CPU dequantizes only to F32, so go through F32 to F16
++        ggml_tensor * proj_w = model.mm_input_proj_w;
++        if (ggml_is_quantized(proj_w->type)) {
++            proj_w = ggml_cast(ctx0, ggml_cast(ctx0, proj_w, GGML_TYPE_F32), GGML_TYPE_F16);
++        }
+         cur = ggml_mul_mat(ctx0,
+-            ggml_cont(ctx0, ggml_transpose(ctx0, model.mm_input_proj_w)),
++            ggml_cont(ctx0, ggml_transpose(ctx0, proj_w)),
+             cur);
+ 
+     } else if (proj_type == PROJECTOR_TYPE_IDEFICS3) {
