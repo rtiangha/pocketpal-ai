@@ -58,6 +58,7 @@ import {CacheTypeMenuRow} from './CacheTypeMenuRow';
 import {AutoCompactionRow} from './AutoCompactionRow';
 import {OpenClDriverRow} from './OpenClDriverRow';
 import {TurnipDriverRow} from './TurnipDriverRow';
+import {HexagonHmxRow} from './HexagonHmxRow';
 import {MaxToolTurnsRow} from './MaxToolTurnsRow';
 import {VoiceRow} from './VoiceRow';
 import {useMenuAnchor} from './useMenuAnchor';
@@ -565,6 +566,9 @@ export const SettingsScreen: React.FC = observer(() => {
                     </Text>
                   </>
                 )}
+
+                {/* Experimental Hexagon v68 HMX, Snapdragon 888 only */}
+                {Platform.OS === 'android' && <HexagonHmxRow />}
 
                 {/* Custom Vulkan (Turnip) driver, Android only */}
                 {Platform.OS === 'android' && <TurnipDriverRow />}

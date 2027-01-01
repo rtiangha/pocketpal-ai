@@ -2,6 +2,7 @@ package com.pocketpal
 
 import android.app.Application
 import android.os.Build
+import java.io.File
 import android.system.Os
 import com.facebook.react.PackageList
 import com.facebook.react.ReactApplication
@@ -75,8 +76,14 @@ class MainApplication : Application(), ReactApplication {
     // Must be set before SoLoader.init, like the OpenCL var above, so
     // ggml_hexagon_init (which getenv()s these at backend registration)
     // sees them.
-    Os.setenv("GGML_HEXAGON_NHMX", "0", true)
-    Os.setenv("GGML_HEXAGON_MM_SELECT", "1", true)
+    // Settings > "Hexagon HMX (experimental)", Snapdragon 888 only: use the v68 HMX matmul
+    // instead. The marker file is written by src/utils/hexagonHmx.ts.
+    if (hexagonHmxEnabled()) {
+      Os.setenv("GGML_HEXAGON_HMX_V68", "1", true)
+    } else {
+      Os.setenv("GGML_HEXAGON_NHMX", "0", true)
+      Os.setenv("GGML_HEXAGON_MM_SELECT", "1", true)
+    }
     // Upstream #1125: Hexagon host buffers off, so models load on
     // Snapdragon 8 Gen 2. The S21 does not need it (it loads with host
     // buffers on), but the fork tried HOSTBUF=0 in v84 and it changed
@@ -91,6 +98,11 @@ class MainApplication : Application(), ReactApplication {
       load()
     }
   }
+
+  private fun hexagonHmxEnabled(): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        Build.SOC_MODEL.uppercase() == "SM8350" &&
+        File(filesDir, "hexagon/hmx_v68_enabled").exists()
 
   // Allowlist (fail closed): unknown SoCs simply don't get the optimisation.
   // SM8450/SM8475 = Snapdragon 8 Gen 1 / 8+ Gen 1 (Adreno 730), SM8550 = 8 Gen 2
