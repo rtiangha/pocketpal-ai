@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs test-backend-ops on the Hexagon device ONE OP PER PROCESS, so memory is released between ops
 # (running "ALL" in a single process can exhaust the phone's RAM and get everything killed).
-# Prints a table at the end and keeps a log per op in ./ops-logs/.
+# Prints a table at the end and keeps a log per op in ./ops-logs/ (LOGDIR=<dir> to keep runs apart).
 #
 #   ./run-ops-adb.sh                       # every op/activation except the big/irrelevant ones
 #   ./run-ops-adb.sh MUL_MAT_ID SSM_SCAN   # only these ops
@@ -28,6 +28,7 @@ esac
 D=/data/local/tmp/hexv68
 BACKEND="${BACKEND:-HTP0}"
 PER_OP_TIMEOUT="${PER_OP_TIMEOUT:-600}"
+LOGDIR="${LOGDIR:-ops-logs}"
 
 # Shared driver staging (OpenCL bundle / Turnip / presets): driver-env.sh next to this
 # script, in ../scripts, ./scripts, or ./testing-scripts.
@@ -47,26 +48,26 @@ cd "$(dirname "$0")" || exit 1
 [ -d lib ] && [ -d bin ] || { echo "lib/ and bin/ not found next to this script"; exit 1; }
 pp_check_adb || exit 1
 pp_stage --fresh lib bin || exit 1
-mkdir -p ops-logs
+mkdir -p "$LOGDIR"
 
 pp_driver_init "$BACKEND" || exit 1
 ENVS="$PP_DRIVER_ENVS"
 
-printf '%-22s %6s %6s %6s  %s\n' OP OK FAIL UNSUP STATUS > ops-logs/summary.txt
+printf '%-22s %6s %6s %6s  %s\n' OP OK FAIL UNSUP STATUS > "$LOGDIR"/summary.txt
 for op in $OPS; do
-    log="ops-logs/$op.log"
+    log="$LOGDIR/$op.log"
     pp_exec "$ENVS timeout $PER_OP_TIMEOUT ./bin/test-backend-ops test -b $BACKEND -o $op" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$log"
     ok=$(grep -cE ': OK[[:space:]]*$' "$log"); fail=$(grep -cE ': FAIL' "$log"); uns=$(grep -c 'not supported' "$log")
     status="ok"
     [ "$fail" -gt 0 ] && status="FAILURES"
     if ! grep -qE 'tests passed|Backend .* OK|[0-9]+/[0-9]+ tests' "$log" && [ $((ok+fail+uns)) -gt 0 ]; then status="INCOMPLETE (crash/timeout?)"; fi
     [ $((ok+fail+uns)) -eq 0 ] && status="no tests ran"
-    printf '%-22s %6s %6s %6s  %s\n' "$op" "$ok" "$fail" "$uns" "$status" | tee -a ops-logs/summary.txt
+    printf '%-22s %6s %6s %6s  %s\n' "$op" "$ok" "$fail" "$uns" "$status" | tee -a "$LOGDIR"/summary.txt
     sleep 2   # let the phone settle between processes
 done
 echo
 echo "################ SUMMARY (paste this) ################"
 echo "model: none (synthetic tensors, op tests) backend=$BACKEND"
-pp_driver_summary "$(ls ops-logs/*.log 2>/dev/null | head -n1)"
-cat ops-logs/summary.txt | awk 'NR==1 || /FAILURES|INCOMPLETE|no tests/ || $2>0'
-echo "(full table in ops-logs/summary.txt; per-op logs in ops-logs/)"
+pp_driver_summary "$(ls "$LOGDIR"/*.log 2>/dev/null | head -n1)"
+cat "$LOGDIR"/summary.txt | awk 'NR==1 || /FAILURES|INCOMPLETE|no tests/ || $2>0'
+echo "(full table in $LOGDIR/summary.txt; per-op logs in $LOGDIR/)"

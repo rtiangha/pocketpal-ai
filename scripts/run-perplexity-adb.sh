@@ -92,6 +92,12 @@ pp_driver_summary "ppl-$DEVLOG-$NAME.log"
 for f in cpu $DEVLOG; do
     echo "--- $f ---"
     grep -E "Final estimate|Mean +KLD|Maximum KLD|99.9% +KLD|Median +KLD|RMS Δp|Same top p|offloaded|graph splits" "ppl-$f-$NAME.log" | sed -E 's/^[a-z_]+: //' | head -14
+    # llama-perplexity prints its closing KL statistics only with 100+ tokens scored, so always show the last
+    # table row (PPL, ln ratio, KL, RMS dp, same top p); the first row shares a line with the ETA message
+    if [ "$KLD" = "1" ] && [ "$f" != "cpu" ]; then
+        row=$(grep -E '(ETA|^ *[0-9]+) .*±.*±.*±' "ppl-$f-$NAME.log" | tail -n 1 | sed -E 's/.*ETA +//')
+        [ -n "$row" ] && echo "row: $row"
+    fi
     PROBLEMS='GGML_ASSERT|ggml_abort|CRASHED|Segmentation|terminate called|failed to (load|allocate|open|create|map)|cannot (load|open)|error: '
     if grep -qiE "$PROBLEMS" "ppl-$f-$NAME.log"; then echo "!! problems logged in ppl-$f-$NAME.log:"; grep -iE "$PROBLEMS" "ppl-$f-$NAME.log" | head -5; fi
     # the CPU run (and any non-KLD run) ends with "Final estimate"; the Hexagon run of a KLD test ends with the

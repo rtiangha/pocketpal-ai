@@ -18659,7 +18659,7 @@ index a38bde5..900fa93 100644
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/arm64"      WINSDK_BIN0_ARM64)
      file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/x86"        WINSDK_BIN0_X86)
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index 269ddf0..4c03f8e 100644
+index 269ddf0..20c2b31 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 @@ -134,6 +134,9 @@ size_t opt_mbuf_dyn    = 512ul * 1024 * 1024;      // max dynamic (compute) buff
@@ -18785,7 +18785,32 @@ index 269ddf0..4c03f8e 100644
          // Basic sanity checks
          if (rsp_size != sizeof(rsp) || n_dbufs != 1) {
              GGML_ABORT("ggml-hex: %s dspcall : bad response : size %u dspbufs %u\n", this->c_name(), rsp_size, n_dbufs);
-@@ -1989,6 +2036,11 @@ void ggml_hexagon_session::start_batch() {
+@@ -1978,6 +2025,24 @@ void ggml_hexagon_session::flush_pending(bool all) {
+ void ggml_hexagon_session::flush_sync(bool all) {
+     flush_async();
+     flush_pending(all);
++
++    // HMX probe (GGML_HEXAGON_HMX_KCHUNK=1): print the DSP's results once, without relying on DSP logs.
++    static bool probe_printed = false;
++    if (opt_hmx_kchunk == 1 && !probe_printed) {
++        uint32_t vals[512] = {0};
++        const int err = htp_iface_hmxprobe(this->handle, vals, 512);
++        if (err != 0) {
++            GGML_LOG_ERROR("ggml-hex: HMXPROBE read failed: 0x%08x\n", (unsigned) err);
++            probe_printed = true;
++        } else if (vals[0] > 0 && vals[0] <= 73) {
++            for (uint32_t n = 0; n < vals[0]; n++) {
++                const uint32_t * r = &vals[1 + n * 7];
++                GGML_LOG_ERROR("HMXPROBE r=%u s=%04x x=%04x y=%04x z=%04x o=%04x %04x\n",
++                               r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
++            }
++            probe_printed = true;
++        }
++    }
+ }
+ 
+ void ggml_hexagon_session::start_batch() {
+@@ -1989,6 +2054,11 @@ void ggml_hexagon_session::start_batch() {
  void ggml_hexagon_session::flush_batch(size_t min_ops) {
      if (op_batch->n_ops < min_ops) { return; }
  
@@ -18797,7 +18822,7 @@ index 269ddf0..4c03f8e 100644
      op_batch->sort_buffers();
      this->mmap_buffers();
  
-@@ -2020,7 +2072,11 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
+@@ -2020,7 +2090,11 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
  
          int err = dspqueue_write(sub->queue, 0, 1, &sub_dbuf, sizeof(sub_req), (const uint8_t*) &sub_req, DSPQUEUE_TIMEOUT);
          if (err != 0) {
@@ -18810,7 +18835,7 @@ index 269ddf0..4c03f8e 100644
          }
      }
  
-@@ -2028,13 +2084,19 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
+@@ -2028,13 +2102,19 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
  
      int err = dspqueue_write(this->queue, 0, 1, &dbuf, sizeof(req), (const uint8_t*) &req, DSPQUEUE_TIMEOUT);
      if (err != 0) {
@@ -18831,7 +18856,7 @@ index 269ddf0..4c03f8e 100644
      auto register_tensor = [&](const ggml_tensor * t) {
          if (!t) return;
          auto * sbuf = static_cast<ggml_hexagon_shared_buffer *>(t->buffer->context);
-@@ -2449,7 +2511,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+@@ -2449,7 +2529,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
              this->n_threads          = (std::min)((uint32_t) HTP_OP_MAX_NTHREADS, (uint32_t) hw_n_threads);
              const uint32_t max_n_hvx = (std::min)({this->n_threads - 1, (uint32_t) hw_n_hvx, (uint32_t) HTP_OP_MAX_NHVX});
              this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : max_n_hvx;
@@ -18840,7 +18865,7 @@ index 269ddf0..4c03f8e 100644
              this->vtcm_size          = (uint64_t)hw_vtcm_size;
              if (opt_vtcm_size > 0) {
                  if (opt_vtcm_size > hw_vtcm_size) {
-@@ -2465,7 +2527,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+@@ -2465,7 +2545,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
              this->n_threads          = (std::min)(8u, (uint32_t) HTP_OP_MAX_NTHREADS);
              const uint32_t max_n_hvx = (std::min)(this->n_threads - 1, (uint32_t) HTP_OP_MAX_NHVX);
              this->n_hvx              = opt_nhvx > 0 ? (uint32_t) (std::min)(opt_nhvx, (size_t) max_n_hvx) : (std::min)(4u, max_n_hvx);
@@ -18849,7 +18874,7 @@ index 269ddf0..4c03f8e 100644
              this->vtcm_size          = opt_vtcm_size > 0 ? opt_vtcm_size : 8 * 1024 * 1024;
          }
          GGML_ASSERT(this->n_hvx > 0 && this->vtcm_size >= 2 * HTP_VTCM_GUARD_SIZE);
-@@ -2541,7 +2603,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+@@ -2541,7 +2621,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
      this->op_batch = new ggml_hexagon_opbatch(this, opt_opbatch, this->max_vmem);
  
      // Start dspqueue/opbatch processing
@@ -18858,7 +18883,7 @@ index 269ddf0..4c03f8e 100644
                            (uint32_t) opt_power_mode);
      if (err != 0) {
          GGML_LOG_ERROR("ggml-hex: %s failed to start session: 0x%08x\n", this->c_name(), (unsigned) err);
-@@ -2572,7 +2634,11 @@ void ggml_hexagon_session::release() noexcept(true) {
+@@ -2572,7 +2652,11 @@ void ggml_hexagon_session::release() noexcept(true) {
          // Stop dspqueue/opbatch processing
          err = htp_iface_stop(this->handle);
          if (err != 0) {
@@ -18871,7 +18896,7 @@ index 269ddf0..4c03f8e 100644
          }
      }
  
-@@ -2783,7 +2849,7 @@ static void ggml_backend_hexagon_synchronize(ggml_backend_t backend) {
+@@ -2783,7 +2867,7 @@ static void ggml_backend_hexagon_synchronize(ggml_backend_t backend) {
  
      // Wait until all pending ops complete
      sess->flush_sync();
@@ -18880,7 +18905,7 @@ index 269ddf0..4c03f8e 100644
          GGML_ABORT("ggml-hex: %s synchronize failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
      }
  }
-@@ -3099,7 +3165,15 @@ static void ggml_hexagon_event_synchronize(ggml_backend_dev_t dev, ggml_hexagon_
+@@ -3099,7 +3183,15 @@ static void ggml_hexagon_event_synchronize(ggml_backend_dev_t dev, ggml_hexagon_
          hex_event->sess->flush_async();
      }
  
@@ -18896,7 +18921,7 @@ index 269ddf0..4c03f8e 100644
          if ((int32_t)(fence[0].load(std::memory_order_acquire) - hex_event->seq) >= 0) {
              uint32_t status = fence[1].load(std::memory_order_acquire);
              if (status > HTP_STATUS_OK) {
-@@ -3174,7 +3248,7 @@ static void ggml_backend_hexagon_get_tensor_async(ggml_backend_t backend, const
+@@ -3174,7 +3266,7 @@ static void ggml_backend_hexagon_get_tensor_async(ggml_backend_t backend, const
      HEX_VERBOSE("ggml-hex: %s get-tensor-async %s : data %p offset %zu size %zu usage %d\n",
                  sess->c_name(), tensor->name, data, offset, size, tensor->buffer ? (int) tensor->buffer->usage : -1);
      sess->flush_sync();
@@ -18905,7 +18930,7 @@ index 269ddf0..4c03f8e 100644
          GGML_ABORT("ggml-hex: %s get-tensor-async failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
      }
      ggml_backend_tensor_get(tensor, data, offset, size);
-@@ -3206,7 +3280,7 @@ static void ggml_backend_hexagon_get_tensor_2d_async(ggml_backend_t backend,
+@@ -3206,7 +3298,7 @@ static void ggml_backend_hexagon_get_tensor_2d_async(ggml_backend_t backend,
      HEX_VERBOSE("ggml-hex: %s get-tensor-2d-async %s : data %p offset %zu size %zu n_copies %zu stride_tensor %zu stride_data %zu usage %d\n",
                  sess->c_name(), tensor->name, data, offset, size, n_copies, stride_tensor, stride_data, tensor->buffer ? (int) tensor->buffer->usage : -1);
      sess->flush_sync();
@@ -18914,7 +18939,7 @@ index 269ddf0..4c03f8e 100644
          GGML_ABORT("ggml-hex: %s get-tensor-2d-async failed : dsp-error %s\n", sess->c_name(), status_to_str(sess->last_error));
      }
      ggml_backend_tensor_get_2d(tensor, data, offset, size, n_copies, stride_tensor, stride_data);
-@@ -3754,6 +3828,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3754,6 +3846,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      const char * str_opbatch  = getenv("GGML_HEXAGON_OPBATCH");
      const char * str_opqueue  = getenv("GGML_HEXAGON_OPQUEUE");
      const char * str_oppoll   = getenv("GGML_HEXAGON_OPPOLL");
@@ -18922,7 +18947,7 @@ index 269ddf0..4c03f8e 100644
      const char * str_opfusion = getenv("GGML_HEXAGON_OPFUSION");
      const char * str_oplower  = getenv("GGML_HEXAGON_OPLOWER");
      const char * str_rt_repack = getenv("GGML_HEXAGON_RT_REPACK");
-@@ -3764,7 +3839,10 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3764,7 +3857,10 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      const char * str_nhmx     = getenv("GGML_HEXAGON_NHMX");
      const char * str_vtcm_size = getenv("GGML_HEXAGON_VTCM_SIZE");
      const char * str_mm_select = getenv("GGML_HEXAGON_MM_SELECT");
@@ -18933,7 +18958,7 @@ index 269ddf0..4c03f8e 100644
      const char * str_fa_select = getenv("GGML_HEXAGON_FA_SELECT");
      const char * str_fa_split  = getenv("GGML_HEXAGON_FA_SPLIT");
      const char * str_li_select = getenv("GGML_HEXAGON_LI_SELECT");
-@@ -3790,7 +3868,12 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3790,7 +3886,12 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
              opt_arch = 73;
          } else {
              opt_arch = hw_arch;
@@ -18947,7 +18972,7 @@ index 269ddf0..4c03f8e 100644
                  GGML_LOG_WARN("ggml-hex: Hexagon arch v%d is under supported range, capping at v73\n", opt_arch);
                  opt_arch = 73;
              } else if (opt_arch > 85) {
-@@ -3822,6 +3905,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3822,6 +3923,7 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      opt_opqueue   = str_opqueue  ? strtoul(str_opqueue, NULL, 0)          : opt_opqueue;
      opt_optrace   = str_optrace  ? strtoul(str_optrace, NULL, 0)          : (opt_opbatch * HTP_TRACE_MAX_EVENTS + 131072);
      opt_oppoll    = str_oppoll   ? strtoul(str_oppoll,  NULL, 0)          : (htpdrv_has_read_noblock() ? 50 : 0);
@@ -18955,7 +18980,7 @@ index 269ddf0..4c03f8e 100644
      opt_opfusion  = str_opfusion ? atoi(str_opfusion)                     : opt_opfusion;
      opt_oplower   = str_oplower  ? (atoi(str_oplower) != 0 ? 1 : 0)       : opt_oplower;
      opt_rt_repack = str_rt_repack ? atoi(str_rt_repack)                   : opt_rt_repack;
-@@ -3839,7 +3923,13 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+@@ -3839,7 +3941,13 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
      opt_nhmx      = str_nhmx     ? atoi(str_nhmx)                         : opt_nhmx;
      opt_vtcm_size = str_vtcm_size ? parse_size(str_vtcm_size)                 : opt_vtcm_size;
      opt_mm_select = str_mm_select ? atoi(str_mm_select)                   : opt_mm_select;
@@ -19243,10 +19268,15 @@ index 28d0611..6834c93 100644
      desc->dst_comp       = 0;
      desc->order          = 0;
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-index a111fd7..4a3ab20 100644
+index a111fd7..6ca5ba8 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/hmx-mm-f16-kernels.h
-@@ -968,9 +968,234 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
+@@ -1,3 +1,4 @@
++#include <HAP_farf.h>
+ #include "hmx-utils.h"
+ #include "hmx-queue.h"
+ 
+@@ -968,9 +969,292 @@ static void core_dot_chunk_fp16_short(__fp16 *restrict output, const __fp16 *res
      }
  }
  
@@ -19373,6 +19403,62 @@ index a111fd7..4a3ab20 100644
 +    }
 +}
 +
++// Diagnostic (GGML_HEXAGON_HMX_KCHUNK=1): feed the v68 F16 HMX unit constant tiles and log the raw
++// result bits. All 32x32 elements are equal, so the answer (32*reps*x*y) does not depend on the tile
++// layout. Runs once per DSP session, under the HMX lock. scratch = 3 tiles of VTCM.
++// [0] = row count, then 7 words per row: reps x y o0 o1 o2 o3. Defined in main.c, read by the host.
++extern uint32_t htp_hmx_probe_buf[512];
++
++static __attribute__((noinline)) void hmx_v68_probe(void * scratch, const __fp16 * scales) {
++    static int done = 0;
++    if (done) { return; }
++    done = 1;
++    // reps, column scale, x, y, x2 (if nonzero: a second set of loads with x2, same accumulator)
++    static const uint16_t cases[][5] = {
++        // where is the clamp: scale the result down at the store
++        { 1,0x3c00,0x3c00,0x3c00,0}, { 1,0x1c00,0x3c00,0x3c00,0}, { 1,0x0c00,0x3c00,0x3c00,0},
++        {64,0x0c00,0x3c00,0x3c00,0}, { 1,0x0400,0x4c00,0x4c00,0},
++        // scale up at the store
++        { 1,0x5c00,0x1400,0x3c00,0},
++        // large inputs, small result
++        { 1,0x3c00,0x4c00,0x1400,0}, { 1,0x3c00,0x1400,0x4c00,0}, { 1,0x3c00,0x5c00,0x0400,0},
++        // accumulate then cancel: 0 if the accumulator is wide
++        { 1,0x3c00,0x3c00,0x3c00,0xbc00}, { 1,0x3c00,0x4c00,0x3c00,0xcc00}, {64,0x3c00,0x3c00,0x3c00,0xbc00},
++    };
++    volatile uint16_t * act = (volatile uint16_t *) scratch;
++    volatile uint16_t * wt  = act + HTP_MM_HMX_TILE_N_ELMS;
++    volatile uint16_t * out = wt + HTP_MM_HMX_TILE_N_ELMS;
++    volatile uint16_t * reg = (volatile uint16_t *) scales; // borrowed, restored below
++    uint16_t saved[128];
++    for (int i = 0; i < 128; i++) { saved[i] = reg[i]; }
++    for (size_t n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
++        const uint16_t * c = cases[n];
++        for (int i = 0; i < 64; i++) { reg[i] = c[1]; reg[64 + i] = 0; }
++        for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i++) { act[i] = c[2]; wt[i] = c[3]; out[i] = 0xdead; }
++        asm volatile("syncht" ::: "memory");
++        asm volatile(HMX_SET_BIAS("%0") :: "r"((unsigned int) reg) : "memory");
++        asm volatile(HMX_CLRACC_F16());
++        for (int pass = 0; pass < (c[4] ? 2 : 1); pass++) {
++            if (pass) {
++                for (size_t i = 0; i < HTP_MM_HMX_TILE_N_ELMS; i++) { act[i] = c[4]; }
++                asm volatile("syncht" ::: "memory");
++            }
++            for (uint32_t r = 0; r < c[0]; r++) {
++                asm volatile(HMX_LOAD_MPY_DEEP_F16("%1", "%2", "%0") : :
++                             "r"(2047u), "r"(act), "r"(wt) : "memory");
++            }
++        }
++        asm volatile(HMX_STORE_AFTER_F16("%0", "%1") : : "r"(out), "r"(0) : "memory");
++        asm volatile("syncht" ::: "memory");
++        uint32_t * row = &htp_hmx_probe_buf[1 + htp_hmx_probe_buf[0] * 7];
++        for (int i = 0; i < 5; i++) { row[i] = c[i]; }
++        row[5] = out[0]; row[6] = out[1023];
++        htp_hmx_probe_buf[0]++;
++    }
++    for (int i = 0; i < 128; i++) { reg[i] = saved[i]; }
++    asm volatile("syncht" ::: "memory");
++}
++
 +static void core_dot_chunk_fp16_ksplit(__fp16 *restrict output, const __fp16 *restrict activation,
 +                                const __fp16 *restrict weight, const __fp16 *restrict scales,
 +                                uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles,
@@ -19383,42 +19469,41 @@ index a111fd7..4a3ab20 100644
 +    const size_t dot_stride = (size_t) n_dot_tiles * HTP_MM_HMX_TILE_N_ELMS;
 +    const float unscale = hmx_pow2f((int) prescale);
 +
-+    if (prescale > 0 && prescale <= 15 && chunk_tiles >= n_dot_tiles) {
-+        // Single-chunk fast path: no epilogue. Build bias/scale register
-+        // image in scratch: 64 column scales of 2^prescale, 64 zero biases
-+        // (same 256-byte layout hmx_init_column_scales writes), so the
-+        // HMX store unscales in hardware.
-+        uint16_t * reg = (uint16_t *) ksplit_scratch;
-+        const uint16_t scale_bits = (uint16_t) ((15u + prescale) << 10);
-+        for (int i = 0; i < 64; ++i) { reg[i] = scale_bits; reg[64 + i] = 0; }
++    if (prescale > 0) {
 +        hmx_scale_f16_tiles((__fp16 *) activation, (size_t) n_row_tiles * dot_stride, -(int32_t) prescale);
-+        asm volatile(HMX_SET_BIAS("%0") :: "r"((unsigned int) reg));
++    }
++
++    // Default: one HMX accumulator over the whole (prescaled) K, fed by several loads of at most 32 tiles,
++    // then one store and one exponent-only unscale. An odd KCHUNK selects the older per-chunk fp32 summing.
++    if ((kchunk_elms & 1) == 0) {
++        const uint32_t step = chunk_tiles < 32 ? chunk_tiles : 32;
++        asm volatile(HMX_SET_BIAS("%0") :: "r"((unsigned int)scales) : "memory");
 +        for (uint32_t r = 0; r < n_row_tiles; ++r) {
 +            const __fp16 *row_base = activation + r * dot_stride;
 +            const __fp16 *col_base = weight;
 +            __fp16 *out_tile = output + r * n_col_tiles * HTP_MM_HMX_TILE_N_ELMS;
 +            for (size_t c = 0; c < n_col_tiles; ++c) {
 +                asm volatile(HMX_CLRACC_F16());
-+                for (uint32_t kt = 0; kt < n_dot_tiles; kt += 32) {
-+                    const uint32_t tiles = 32 < n_dot_tiles - kt ? 32 : n_dot_tiles - kt;
++                for (uint32_t kt = 0; kt < n_dot_tiles; kt += step) {
++                    const uint32_t tiles = step < n_dot_tiles - kt ? step : n_dot_tiles - kt;
 +                    const uint32_t range = 2048u * tiles - 1;
 +                    asm volatile(HMX_LOAD_MPY_DEEP_F16("%1", "%2", "%0") : :
 +                                 "r"(range),
 +                                 "r"(row_base + (size_t) kt * HTP_MM_HMX_TILE_N_ELMS),
-+                                 "r"(col_base + (size_t) kt * HTP_MM_HMX_TILE_N_ELMS));
++                                 "r"(col_base + (size_t) kt * HTP_MM_HMX_TILE_N_ELMS) : "memory");
 +                }
 +                asm volatile(HMX_STORE_AFTER_F16("%0", "%1") : : "r"(out_tile), "r"(0) : "memory");
 +                col_base += dot_stride;
 +                out_tile += HTP_MM_HMX_TILE_N_ELMS;
 +            }
 +        }
-+        hmx_scale_f16_tiles((__fp16 *) activation, (size_t) n_row_tiles * dot_stride, (int32_t) prescale);
-+        (void) scales;
++        if (prescale > 0) {
++            asm volatile("syncht" ::: "memory");
++            hmx_scale_f16_tiles(output, (size_t) n_row_tiles * n_col_tiles * HTP_MM_HMX_TILE_N_ELMS,
++                                (int32_t) prescale);
++            hmx_scale_f16_tiles((__fp16 *) activation, (size_t) n_row_tiles * dot_stride, (int32_t) prescale);
++        }
 +        return;
-+    }
-+
-+    if (prescale > 0) {
-+        hmx_scale_f16_tiles((__fp16 *) activation, (size_t) n_row_tiles * dot_stride, -(int32_t) prescale);
 +    }
 +
 +    asm volatile(HMX_SET_BIAS("%0") :: "r"((unsigned int)scales));
@@ -19468,6 +19553,9 @@ index a111fd7..4a3ab20 100644
 +                          uint32_t n_row_tiles, uint32_t n_col_tiles, uint32_t n_dot_tiles,
 +                          uint32_t kchunk_elms, uint32_t prescale, void * ksplit_scratch) {
 +#if defined(HTP_HAS_HMX) && __HEXAGON_ARCH__ < 73
++    if (kchunk_elms == 1 && ksplit_scratch != NULL) {
++        hmx_v68_probe(ksplit_scratch, scales);
++    }
 +    // Single-chunk shapes (prescale 0) are mathematically full-K; keep them
 +    // on the proven original path instead of K-split.
 +    if (kchunk_elms > 0 && ksplit_scratch != NULL &&
@@ -19981,10 +20069,27 @@ index 13cb862..9e689eb 100644
              }
  
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-index 2f5de99..e763ffb 100644
+index 2f5de99..45ff143 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/main.c
-@@ -449,6 +449,12 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -439,6 +439,16 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
+ 
+ #undef HTP_POWER_PROFILE_ENTRY
+ 
++uint32_t htp_hmx_probe_buf[512]; // v68 HMX probe results, see hmx-mm-f16-kernels.h
++
++AEEResult htp_iface_hmxprobe(remote_handle64 handle, uint32 * vals, int valsLen) {
++    (void) handle;
++    for (int i = 0; i < valsLen; i++) {
++        vals[i] = i < 512 ? htp_hmx_probe_buf[i] : 0;
++    }
++    return AEE_SUCCESS;
++}
++
+ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
+     struct htp_handle * h = (struct htp_handle *) handle;
+     if (!h) {
+@@ -449,6 +459,12 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
          FARF(ERROR, "invalid power-mode %u, falling back to burst", (unsigned) power_mode);
          power_mode = HTP_POWER_MODE_BURST;
      }
@@ -19997,7 +20102,7 @@ index 2f5de99..e763ffb 100644
      const struct htp_power_profile * pwr = &htp_power_profiles[power_mode];
      FARF(ALWAYS, "power-mode %u : dcvs-enable %d bus[%u,%u,%u] core[%u,%u,%u] sleep-disable %d hmx[%u,%u,%u]",
           (unsigned) power_mode, (int) pwr->dcvs_enable,
-@@ -571,6 +577,11 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -571,6 +587,11 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
      ctx->dsp_queue   = dsp_queue;
  
      err = vtcm_alloc(ctx, vtcm_size);
@@ -20009,7 +20114,7 @@ index 2f5de99..e763ffb 100644
      if (err != AEE_SUCCESS) {
          FARF(ERROR, "Unable to allocate VTCM");
          htp_iface_stop(handle);
-@@ -653,8 +664,8 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
+@@ -653,8 +674,8 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
          }
      }
  #else
@@ -20020,7 +20125,7 @@ index 2f5de99..e763ffb 100644
          HAP_power_request_t request;
          memset(&request, 0, sizeof(HAP_power_request_t));
          request.type         = HAP_power_set_HMX;
-@@ -821,7 +832,11 @@ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_
+@@ -821,7 +842,11 @@ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_
  
      *n_threads = n_threads_val;
      *n_hvx     = n_hvx_val;
@@ -20032,7 +20137,7 @@ index 2f5de99..e763ffb 100644
  
      *vtcm_size = vtcm_query_size();
  
-@@ -1473,6 +1488,24 @@ static void process_ops(struct htp_context * ctx) {
+@@ -1473,6 +1498,24 @@ static void process_ops(struct htp_context * ctx) {
  
      vtcm_acquire(ctx);
  
@@ -22185,3 +22290,30 @@ index 84387f8..a5374de 100644
              cur);
  
      } else if (proj_type == PROJECTOR_TYPE_IDEFICS3) {
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/htp_iface.idl b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/htp_iface.idl
+index 6e3390b..de01dc3 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/htp_iface.idl
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/htp_iface.idl
+@@ -18,6 +18,7 @@ interface htp_iface : remote_handle64 {
+     AEEResult profiler(in uint32 mode, in htp_iface_pmu_conf pmu);
+     AEEResult etm(in uint32 enable);
+     AEEResult hwinfo(rout uint32 n_threads, rout uint32 n_hvx, rout uint32 n_hmx, rout uint64 vtcm_size);
++    AEEResult hmxprobe(rout sequence<uint32> vals);
+ };
+ 
+ #endif /* HTP_IDL */
+diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/ssm-conv.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/ssm-conv.c
+index b41249a..47e8287 100644
+--- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/ssm-conv.c
++++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/ssm-conv.c
+@@ -2138,9 +2138,8 @@ int op_ssm_conv_f32(struct htp_ops_context * octx) {
+         .epilogue_fn        = epilogue_fn,
+     };
+ 
+-    FARF(HIGH, "ssm-conv-f32: (%ux%ux%ux%u) x (%ux%ux%ux%u) -> (%ux%ux%ux%u) : mode %s\n",
++    FARF(HIGH, "ssm-conv-f32: (%ux%ux%ux%u) -> (%ux%ux%ux%u) : mode %s\n",
+          src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3],
+-         src1->ne[0], src1->ne[1], src1->ne[2], src1->ne[3],
+          dst->ne[0], dst->ne[1], dst->ne[2], dst->ne[3],
+          kparams->n_t == 1 ? "decode" : "prefill");
+ 
