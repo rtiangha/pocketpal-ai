@@ -20163,7 +20163,7 @@ index 2f5de99..45ff143 100644
          struct htp_opbatch_req req;
          uint32_t r_size = sizeof(req);
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
-index 2efe391..e0149b9 100644
+index 2efe391..fa9e76d 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-hexagon/htp/matmul-hmx-f16.c
 @@ -1,6 +1,15 @@
@@ -20182,17 +20182,139 @@ index 2efe391..e0149b9 100644
  // --- F16 HMX Threaded Helpers ---
  
  static void hmx_f16_dequant_weight_worker(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
-@@ -788,7 +797,8 @@ static void hmx_f16_matmul_worker(const htp_thread_t * th, void * data) {
+@@ -18,6 +27,82 @@ static void hmx_f16_dequant_weight_worker(const htp_thread_t * th, unsigned int
+     htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_W_DEQUANT, i);
+ }
+ 
++// --- v68 prescale on HVX (replaces the scalar scaling in the HMX task) ---
++#if __HEXAGON_ARCH__ < 73
++// v68 HMX is only exact for |x| < 2, so activations are multiplied by 2^-s after HVX staging and HMX
++// results by 2^s before HVX output processing. Integer HVX ops on the f16 bits keep this exact for
++// normals and subnormals (rounding only where scaling down drops bits). s is 1..14.
++static inline HVX_Vector hmx_v68_f16_down(HVX_Vector v, int s) {
++    const HVX_Vector sign = Q6_V_vand_VV(v, Q6_Vh_vsplat_R(0x8000));
++    const HVX_Vector a    = Q6_V_vand_VV(v, Q6_Vh_vsplat_R(0x7fff));
++    const HVX_Vector e    = Q6_Vuh_vlsr_VuhR(a, 10);
++    const HVX_Vector vs   = Q6_Vh_vsplat_R(s);
++    const HVX_Vector one  = Q6_Vh_vsplat_R(1);
++    const HVX_VectorPred is_sub  = Q6_Q_vcmp_eq_VhVh(e, Q6_V_vzero());
++    const HVX_VectorPred stays   = Q6_Q_vcmp_gt_VhVh(e, vs);  // result is still normal
++    // otherwise shift the mantissa (with its implicit bit) into a subnormal, rounding to nearest
++    const HVX_Vector frac = Q6_V_vand_VV(a, Q6_Vh_vsplat_R(0x3ff));
++    const HVX_Vector mant = Q6_V_vmux_QVV(is_sub, frac, Q6_V_vor_VV(frac, Q6_Vh_vsplat_R(0x400)));
++    const HVX_Vector sh   = Q6_V_vmux_QVV(is_sub, vs, Q6_Vh_vadd_VhVh(Q6_Vh_vsub_VhVh(vs, e), one));
++    const HVX_Vector half = Q6_Vh_vasl_VhVh(one, Q6_Vh_vsub_VhVh(sh, one));
++    const HVX_Vector sub  = Q6_Vh_vlsr_VhVh(Q6_Vh_vadd_VhVh(mant, half), sh);
++    const HVX_Vector norm = Q6_Vh_vsub_VhVh(a, Q6_Vh_vsplat_R(s << 10));
++    return Q6_V_vor_VV(sign, Q6_V_vmux_QVV(stays, norm, sub));
++}
++
++static inline HVX_Vector hmx_v68_f16_up(HVX_Vector v, int s) {
++    const HVX_Vector sign = Q6_V_vand_VV(v, Q6_Vh_vsplat_R(0x8000));
++    const HVX_Vector a    = Q6_V_vand_VV(v, Q6_Vh_vsplat_R(0x7fff));
++    const HVX_Vector vs   = Q6_Vh_vsplat_R(s);
++    const HVX_VectorPred is_sub  = Q6_Q_vcmp_eq_VhVh(Q6_Vuh_vlsr_VuhR(a, 10), Q6_V_vzero());
++    const HVX_VectorPred is_zero = Q6_Q_vcmp_eq_VhVh(a, Q6_V_vzero());
++    const HVX_Vector norm = Q6_Vh_vadd_VhVh(a, Q6_Vh_vsplat_R(s << 10));
++    // subnormal input: k = shift that brings its top bit to the implicit-bit position
++    const HVX_Vector k     = Q6_Vh_vsub_VhVh(Q6_Vuh_vcl0_Vuh(a), Q6_Vh_vsplat_R(5));
++    const HVX_Vector kfrac = Q6_V_vand_VV(Q6_Vh_vasl_VhVh(a, k), Q6_Vh_vsplat_R(0x3ff));
++    const HVX_Vector kexp  = Q6_Vh_vasl_VhR(Q6_Vh_vadd_VhVh(Q6_Vh_vsub_VhVh(vs, k), Q6_Vh_vsplat_R(1)), 10);
++    const HVX_VectorPred still_sub = Q6_Q_vcmp_gt_VhVh(k, vs);
++    HVX_Vector sub = Q6_V_vmux_QVV(still_sub, Q6_Vh_vasl_VhVh(a, vs), Q6_V_vor_VV(kexp, kfrac));
++    sub = Q6_V_vmux_QVV(is_zero, Q6_V_vzero(), sub);
++    return Q6_V_vor_VV(sign, Q6_V_vmux_QVV(is_sub, sub, norm));
++}
++
++typedef struct {
++    HVX_Vector * data;
++    uint32_t     n_vecs;
++    int          shift; // > 0 scales up, < 0 scales down
++} hmx_v68_scale_state_t;
++
++static void hmx_v68_scale_worker(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
++    (void) th;
++    const hmx_v68_scale_state_t * st = (const hmx_v68_scale_state_t *) data;
++    const uint32_t first = (uint32_t) ((uint64_t) st->n_vecs * i / n);
++    const uint32_t last  = (uint32_t) ((uint64_t) st->n_vecs * (i + 1) / n);
++    for (uint32_t v = first; v < last; v++) {
++        st->data[v] = st->shift > 0 ? hmx_v68_f16_up(st->data[v], st->shift) : hmx_v68_f16_down(st->data[v], -st->shift);
++    }
++}
++#endif
++
++// Scale whole 32x32 f16 tiles in VTCM. direction -1: activations going in; +1: HMX results coming out.
++static void hmx_f16_v68_scale(struct htp_context * ctx, int n_hvx, const __fp16 * tiles,
++                              uint32_t n_rows, uint32_t n_cols, int direction) {
++#if __HEXAGON_ARCH__ < 73
++    const int s = (int) hex_smin(g_hmx_prescale, 14u);
++    if (s == 0 || n_rows == 0 || n_cols == 0) {
++        return;
++    }
++    hmx_v68_scale_state_t st = {
++        .data   = (HVX_Vector *) (uintptr_t) tiles,
++        .n_vecs = (uint32_t) ((size_t) hex_align_up(n_rows, 32) * hex_align_up(n_cols, 32) * sizeof(__fp16) / sizeof(HVX_Vector)),
++        .shift  = direction * s,
++    };
++    work_queue_run(ctx->hvx_queue, hmx_v68_scale_worker, &st, hex_smax(n_hvx, 1));
++#else
++    (void) ctx; (void) n_hvx; (void) tiles; (void) n_rows; (void) n_cols; (void) direction;
++#endif
++}
++
+ static void hmx_f16_transfer_output_row_worker(const htp_thread_t * th, unsigned int n, unsigned int i, void * data) {
+     output_transfer_task_state_t * st = (output_transfer_task_state_t *) data;
+     struct htp_thread_trace * tr = th->trace;
+@@ -523,6 +608,7 @@ static void hmx_f16_transfer_output(
+     if (p->n_rows <= 0 || p->dst_cols <= 0) {
+         return;
+     }
++    hmx_f16_v68_scale(octx->ctx, (int) octx->n_hvx, p->vtcm_src, (uint32_t) p->n_rows, (uint32_t) p->n_cols, +1);
+ 
+     const bool dst_aligned_nt = ((((uintptr_t) p->dst | ((size_t) p->dst_stride * p->dst_elem_size)) & 127u) == 0);
+     const hmx_fp16_output_col_chunk_fn_t col_chunk_fn =
+@@ -602,7 +688,7 @@ struct hmx_f16_act_params {
+     uint32_t                      act_elem_size;  // 4=F32 src1, 2=F16 src1
+ };
+ 
+-static void hmx_f16_transfer_act(const struct hmx_f16_act_params * params) {
++static void hmx_f16_transfer_act_unscaled(const struct hmx_f16_act_params * params) {
+     struct htp_context *          ctx                = params->ctx;
+     __fp16 *                      dst                = params->dst;
+     const dma_addr_t              act_dma_addr       = params->act_dma_addr;
+@@ -712,6 +798,13 @@ static void hmx_f16_transfer_act(const struct hmx_f16_act_params * params) {
+     work_queue_run(ctx->hvx_queue, htp_act_pipe_worker, &pipe, active_hvx);
+ }
+ 
++static void hmx_f16_transfer_act(const struct hmx_f16_act_params * params) {
++    hmx_f16_transfer_act_unscaled(params);
++    if (params->n_rows > 0) {
++        hmx_f16_v68_scale(params->ctx, params->n_hvx, params->dst, (uint32_t) params->n_rows, (uint32_t) params->k_block, -1);
++    }
++}
++
+ typedef struct {
+     __fp16 *                        dst;
+     dma_addr_t                      act_dma_addr;
+@@ -768,6 +861,7 @@ static void hmx_f16_transfer_act_gathered(
+     };
+ 
+     work_queue_run(octx->ctx->hvx_queue, hmx_f16_transfer_act_gathered_worker, &state, actual_hvx);
++    hmx_f16_v68_scale(octx->ctx, (int) octx->n_hvx, p->dst, (uint32_t) p->n_rows, (uint32_t) p->k_block, -1);
+ }
+ 
+ // --- Async F16 HMX Matmul Task ---
+@@ -788,7 +882,8 @@ static void hmx_f16_matmul_worker(const htp_thread_t * th, void * data) {
      FARF(HIGH, "hmx-mm-f16-task: n_row_tiles %u n_col_tiles %u n_dot_tiles %u",
           task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles);
      core_dot_chunk_fp16(task->output, task->activation, task->weight, task->scales,
 -                        task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles);
 +                        task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles,
-+                        g_hmx_kchunk, g_hmx_prescale, g_hmx_ksplit_scratch);
++                        g_hmx_kchunk, 0u /* scaled on HVX */, g_hmx_ksplit_scratch);
  }
  
  static inline void hmx_f16_matmul_task_init(
-@@ -1201,6 +1211,7 @@ int hmx_f16_mm_2d(
+@@ -1201,6 +1296,7 @@ int hmx_f16_mm_2d(
          struct htp_ops_context * octx,
          const struct htp_mm_kernel_params * kparams,
          const hmx_mm_2d_params_t * p) {
@@ -20200,7 +20322,7 @@ index 2efe391..e0149b9 100644
      struct htp_context * ctx = octx->ctx;
      struct htp_thread_trace * tr = &ctx->trace[0];
      htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
-@@ -1272,6 +1283,7 @@ int hmx_f16_mm_2d(
+@@ -1272,6 +1368,7 @@ int hmx_f16_mm_2d(
      }
  
      uint8_t * const base = (uint8_t *) ctx->vtcm_base;
@@ -20208,7 +20330,7 @@ index 2efe391..e0149b9 100644
      __fp16  * vtcm_weight_raw[2] = {
          VTCM_LAYOUT_PTR(__fp16, base, L.off_weight[0]),
          VTCM_LAYOUT_PTR_OPTIONAL(__fp16, base, L.off_weight[1], pipeline)
-@@ -1429,6 +1441,7 @@ int hmx_f16_mm_batched(
+@@ -1429,6 +1526,7 @@ int hmx_f16_mm_batched(
          struct htp_ops_context * octx,
          const struct htp_mm_kernel_params * kparams,
          const hmx_mm_batched_params_t * params) {
@@ -20216,7 +20338,7 @@ index 2efe391..e0149b9 100644
      struct htp_context * ctx = octx->ctx;
      const int                     m_chunk     = kparams->m_chunk;
      const int                     n_chunk     = kparams->n_chunk;
-@@ -1461,6 +1474,7 @@ int hmx_f16_mm_batched(
+@@ -1461,6 +1559,7 @@ int hmx_f16_mm_batched(
      }
  
      uint8_t * const base = (uint8_t *) ctx->vtcm_base;
@@ -20224,7 +20346,34 @@ index 2efe391..e0149b9 100644
      __fp16  * vtcm_weight   = VTCM_LAYOUT_PTR(__fp16, base, L.off_weight[0]);
      __fp16  * vtcm_f16_act  = VTCM_LAYOUT_PTR(__fp16, base, L.off_act);
      __fp16  * vtcm_output   = VTCM_LAYOUT_PTR(__fp16, base, L.off_dst[0]);
-@@ -1933,6 +1947,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_glu_2d_seq(hmx_f16_mm_nx_glu
+@@ -1801,6 +1900,8 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_glu_2d_pipe(hmx_f16_mm_nx_gl
+             if (chunk_dst_cols > 0) {
+                 const float * wsg_ep = (scale_in_epilogue && rt->vtcm_scale_gate) ? (rt->vtcm_scale_gate + (rt->gate_per_ch ? nc_prev : 0)) : NULL;
+                 const float * wsu_ep = (scale_in_epilogue && rt->vtcm_scale_up)   ? (rt->vtcm_scale_up   + (rt->up_per_ch   ? nc_prev : 0)) : NULL;
++                hmx_f16_v68_scale(octx->ctx, (int) octx->n_hvx, rt->vtcm_gate[prev], (uint32_t) (int) n_rows, (uint32_t) (int) n_cols_p, +1);
++                hmx_f16_v68_scale(octx->ctx, (int) octx->n_hvx, rt->vtcm_up[prev], (uint32_t) (int) n_rows, (uint32_t) (int) n_cols_p, +1);
+                 hmx_transfer_output_glu(
+                     octx, &rt->glu_state, rt->vtcm_res_out[prev], rt->vtcm_gate[prev], rt->vtcm_up[prev],
+                     wsg_ep, wsu_ep, (int) n_rows, (int) n_cols_p, chunk_dst_cols);
+@@ -1826,6 +1927,8 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_glu_2d_pipe(hmx_f16_mm_nx_gl
+             if (chunk_dst_cols > 0) {
+                 const float * wsg_ep = (scale_in_epilogue && rt->vtcm_scale_gate) ? (rt->vtcm_scale_gate + (rt->gate_per_ch ? nc_last : 0)) : NULL;
+                 const float * wsu_ep = (scale_in_epilogue && rt->vtcm_scale_up)   ? (rt->vtcm_scale_up   + (rt->up_per_ch   ? nc_last : 0)) : NULL;
++                hmx_f16_v68_scale(octx->ctx, (int) octx->n_hvx, rt->vtcm_gate[last], (uint32_t) (int) n_rows, (uint32_t) (int) n_cols_last, +1);
++                hmx_f16_v68_scale(octx->ctx, (int) octx->n_hvx, rt->vtcm_up[last], (uint32_t) (int) n_rows, (uint32_t) (int) n_cols_last, +1);
+                 hmx_transfer_output_glu(
+                     octx, &rt->glu_state, rt->vtcm_res_out[last], rt->vtcm_gate[last], rt->vtcm_up[last],
+                     wsg_ep, wsu_ep, (int) n_rows, (int) n_cols_last, chunk_dst_cols);
+@@ -1918,6 +2021,8 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_glu_2d_seq(hmx_f16_mm_nx_glu
+             if (chunk_dst_cols > 0) {
+                 const float * wsg_ep = (scale_in_epilogue && rt->vtcm_scale_gate) ? (rt->vtcm_scale_gate + (rt->gate_per_ch ? nc : 0)) : NULL;
+                 const float * wsu_ep = (scale_in_epilogue && rt->vtcm_scale_up)   ? (rt->vtcm_scale_up   + (rt->up_per_ch   ? nc : 0)) : NULL;
++                hmx_f16_v68_scale(octx->ctx, (int) octx->n_hvx, rt->vtcm_gate[0], (uint32_t) (int) n_rows, (uint32_t) (int) n_cols, +1);
++                hmx_f16_v68_scale(octx->ctx, (int) octx->n_hvx, rt->vtcm_up[0], (uint32_t) (int) n_rows, (uint32_t) (int) n_cols, +1);
+                 hmx_transfer_output_glu(
+                     octx, &rt->glu_state, rt->vtcm_res_out[0], rt->vtcm_gate[0], rt->vtcm_up[0],
+                     wsg_ep, wsu_ep, (int) n_rows, (int) n_cols, chunk_dst_cols);
+@@ -1933,6 +2038,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_glu_2d_seq(hmx_f16_mm_nx_glu
  }
  
  int hmx_f16_mm_nx_glu_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_params * kparams) {
@@ -20232,7 +20381,7 @@ index 2efe391..e0149b9 100644
      struct htp_context * ctx = octx->ctx;
      struct htp_thread_trace * tr = &ctx->trace[0];
      htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
-@@ -1995,6 +2010,7 @@ int hmx_f16_mm_nx_glu_2d(struct htp_ops_context * octx, const struct htp_mm_kern
+@@ -1995,6 +2101,7 @@ int hmx_f16_mm_nx_glu_2d(struct htp_ops_context * octx, const struct htp_mm_kern
      }
  
      uint8_t * const base = (uint8_t *) ctx->vtcm_base;
@@ -20240,7 +20389,7 @@ index 2efe391..e0149b9 100644
      void * vtcm_weight_raw[2] = {
          VTCM_LAYOUT_PTR(void, base, L.off_weight[0]),
          VTCM_LAYOUT_PTR_OPTIONAL(void, base, L.off_weight[1], pipeline)
-@@ -2529,6 +2545,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_2d_seq(hmx_f16_mm_nx_2d_rt_t
+@@ -2529,6 +2636,7 @@ static __attribute__((noinline)) void hmx_f16_mm_nx_2d_seq(hmx_f16_mm_nx_2d_rt_t
  }
  
  int hmx_f16_mm_nx_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_params * kparams) {
@@ -20248,7 +20397,7 @@ index 2efe391..e0149b9 100644
      struct htp_context * ctx = octx->ctx;
      struct htp_thread_trace * tr = &ctx->trace[0];
      htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
-@@ -2581,6 +2598,7 @@ int hmx_f16_mm_nx_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_p
+@@ -2581,6 +2689,7 @@ int hmx_f16_mm_nx_2d(struct htp_ops_context * octx, const struct htp_mm_kernel_p
      }
  
      uint8_t * const base = (uint8_t *) ctx->vtcm_base;
@@ -20256,7 +20405,7 @@ index 2efe391..e0149b9 100644
      __fp16  * vtcm_weight_raw[2] = {
          VTCM_LAYOUT_PTR(__fp16, base, L.off_weight[0]),
          VTCM_LAYOUT_PTR_OPTIONAL(__fp16, base, L.off_weight[1], pipeline)
-@@ -2681,6 +2699,7 @@ int hmx_f16_mm_id_2d(
+@@ -2681,6 +2790,7 @@ int hmx_f16_mm_id_2d(
          struct htp_ops_context * octx,
          const struct htp_mm_kernel_params * kparams,
          const hmx_mm_id_2d_params_t * p) {
@@ -20264,7 +20413,7 @@ index 2efe391..e0149b9 100644
      struct htp_context * ctx = octx->ctx;
      struct htp_thread_trace * tr = &ctx->trace[0];
      htp_trace_event_start(tr, HTP_TRACE_EVT_INIT, 0);
-@@ -2759,6 +2778,7 @@ int hmx_f16_mm_id_2d(
+@@ -2759,6 +2869,7 @@ int hmx_f16_mm_id_2d(
          (uint32_t) act_hvx, (uint32_t) aligned_tile_size, 0, vtcm_scale_bytes, 0, dst_elem_size, 0);
  
      uint8_t * const base   = (uint8_t *) ctx->vtcm_base;
