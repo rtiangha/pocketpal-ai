@@ -1105,3 +1105,125 @@ diff --git a/ggml-vulkan.cpp b/ggml-vulkan.cpp
                        (flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
                        (i + ctx->num_additional_fused_ops >= last_node) ||
                        (almost_ready && !ctx->almost_ready_fence_pending);
+diff --git a/ggml-vulkan.cpp b/ggml-vulkan.cpp
+index 5ad8cd9..fc6375e 100644
+--- a/ggml-vulkan.cpp
++++ b/ggml-vulkan.cpp
+@@ -8275,26 +8275,60 @@ static bool ggml_vk_prec_allows_f16acc(ggml_prec prec) {
+ // publishes GGML_VK_MODEL_LFM3=1/0 at load; read it fresh so model switches
+ // re-gate without a backend restart. GGML_VK_FORCE_F32ACC=1 forces f32
+ // accumulation for all models, =0 disables the gate for all.
+-static bool ggml_vk_lfm3_f32acc() {
++// Weight tensor of the mul_mat being recorded, for the per-tensor gate below.
++static thread_local const char * ggml_vk_cur_weight = nullptr;
++struct ggml_vk_weight_scope {
++    ggml_vk_weight_scope(const char * name) { ggml_vk_cur_weight = name; }
++    ~ggml_vk_weight_scope() { ggml_vk_cur_weight = nullptr; }
++};
++
++// true if name contains any entry of the comma-separated list
++static bool ggml_vk_name_in_list(const char * name, const char * list) {
++    const std::string all(list);
++    for (size_t a = 0; a < all.size();) {
++        size_t b = all.find(',', a);
++        if (b == std::string::npos) { b = all.size(); }
++        if (b > a && std::string(name).find(all.substr(a, b - a)) != std::string::npos) { return true; }
++        a = b + 1;
++    }
++    return false;
++}
++
++// weight == nullptr means flash attention.
++//   GGML_VK_FORCE_F32ACC=1/0   everything / nothing (overrides the rest)
++//   GGML_VK_F32_TENSORS=a,b    only mul_mats whose weight name contains a or b
++//   GGML_VK_LFM_FA_F32=0       leave flash attention in fp16 for LFM models
++//   none set                   everything when GGML_VK_MODEL_LFM3=1
++static bool ggml_vk_lfm3_f32acc(const char * weight) {
+     const char * force = getenv("GGML_VK_FORCE_F32ACC");
+-    const char * lfm3  = getenv("GGML_VK_MODEL_LFM3");
+-    const bool gated = force != nullptr ? strcmp(force, "0") != 0
+-                                        : (lfm3 != nullptr && strcmp(lfm3, "1") == 0);
++    if (force != nullptr) {
++        return strcmp(force, "0") != 0;
++    }
++    const char * lfm3   = getenv("GGML_VK_MODEL_LFM3");
++    const char * list   = getenv("GGML_VK_F32_TENSORS");
++    const bool   is_lfm = lfm3 != nullptr && strcmp(lfm3, "1") == 0;
+     static int last = -1;
+-    if ((int) gated != last) {
+-        last = (int) gated;
+-        GGML_LOG_INFO("ggml_vulkan: LFM3 f32 accumulation %s (GGML_VK_FORCE_F32ACC=%s, GGML_VK_MODEL_LFM3=%s)\n",
+-                      gated ? "on" : "off", force != nullptr ? force : "(unset)",
+-                      lfm3 != nullptr ? lfm3 : "(unset)");
+-        RNLLAMA_VK_ALOG(INFO, "LFM3 f32 accumulation %s", gated ? "on" : "off");
++    const int state = (is_lfm ? 1 : 0) + (list != nullptr ? 2 : 0);
++    if (state != last) {
++        last = state;
++        GGML_LOG_INFO("ggml_vulkan: LFM3 f32 accumulation %s (GGML_VK_F32_TENSORS=%s)\n",
++                      state ? "on" : "off", list != nullptr ? list : "(unset)");
++        RNLLAMA_VK_ALOG(INFO, "LFM3 f32 accumulation %s, tensors=%s", state ? "on" : "off", list != nullptr ? list : "(all)");
++    }
++    if (weight == nullptr) {
++        const char * fa = getenv("GGML_VK_LFM_FA_F32");
++        return is_lfm && !(fa != nullptr && strcmp(fa, "0") == 0);
++    }
++    if (list != nullptr) {
++        return ggml_vk_name_in_list(weight, list);
+     }
+-    return gated;
++    return is_lfm;
+ }
+ 
+ static bool ggml_vk_get_mul_mat_mat_f16acc(ggml_backend_vk_context * ctx, ggml_type src0_type, ggml_type src1_type, ggml_prec acc_prec) {
+     if (src0_type == GGML_TYPE_F32 || src0_type == GGML_TYPE_BF16) return false;
+     if (src1_type == GGML_TYPE_Q8_1 || src1_type == GGML_TYPE_F8_E4M3) return false;
+-    const bool prec_allows_f16 = ggml_vk_prec_allows_f16acc(acc_prec) && !ggml_vk_lfm3_f32acc();
++    const bool prec_allows_f16 = ggml_vk_prec_allows_f16acc(acc_prec) && !ggml_vk_lfm3_f32acc(ggml_vk_cur_weight != nullptr ? ggml_vk_cur_weight : "");
+     if (src0_type == GGML_TYPE_F16) {
+         return prec_allows_f16 && ctx->device->fp16 && !(ctx->device->coopmat_support && !ctx->device->coopmat_acc_f16_support);
+     }
+@@ -8802,6 +8836,7 @@ static void ggml_vk_mul_mat_scale(ggml_backend_vk_context * ctx, vk_context & su
+                                  const vk_subbuffer & activations = {}, uint32_t activation_stride = 0);
+ 
+ static bool ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst, bool split_m) {
++    const ggml_vk_weight_scope weight_scope(src0->name);
+     VK_LOG_DEBUG("ggml_vk_mul_mat_q_f16((" << src0 << ", name=" << src0->name << ", type=" << ggml_type_name(src0->type) << ", ne0=" << src0->ne[0] << ", ne1=" << src0->ne[1] << ", ne2=" << src0->ne[2] << ", ne3=" << src0->ne[3] << ", nb0=" << src0->nb[0] << ", nb1=" << src0->nb[1] << ", nb2=" << src0->nb[2] << ", nb3=" << src0->nb[3];
+     std::cerr << "), (" << src1 << ", name=" << src1->name << ", type=" << ggml_type_name(src1->type) << ", ne0=" << src1->ne[0] << ", ne1=" << src1->ne[1] << ", ne2=" << src1->ne[2] << ", ne3=" << src1->ne[3] << ", nb0=" << src1->nb[0] << ", nb1=" << src1->nb[1] << ", nb2=" << src1->nb[2] << ", nb3=" << src1->nb[3];
+     std::cerr << "), (" << dst << ", name=" << dst->name << ", type=" << ggml_type_name(dst->type) << ", ne0=" << dst->ne[0] << ", ne1=" << dst->ne[1] << ", ne2=" << dst->ne[2] << ", ne3=" << dst->ne[3] << ", nb0=" << dst->nb[0] << ", nb1=" << dst->nb[1] << ", nb2=" << dst->nb[2] << ", nb3=" << dst->nb[3];
+@@ -11938,7 +11973,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     uint32_t workgroups_y = (uint32_t)neq2;
+     uint32_t workgroups_z = (uint32_t)neq3;
+ 
+-    const bool f32acc = !ctx->device->fp16 || !ggml_vk_prec_allows_f16acc(ggml_prec_get_acc(dst)) || k->type == GGML_TYPE_BF16 || ggml_vk_lfm3_f32acc();
++    const bool f32acc = !ctx->device->fp16 || !ggml_vk_prec_allows_f16acc(ggml_prec_get_acc(dst)) || k->type == GGML_TYPE_BF16 || ggml_vk_lfm3_f32acc(nullptr);
+ 
+     // dequant K/V once into an f16 scratch, reordered KV layout so FA can read without a stride
+     auto is_dense_kv_cache = [](const ggml_tensor * t) {
+@@ -19540,7 +19575,17 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                                      submit_less_often_env[0] == '0' &&
+                                      submit_less_often_env[1] == '\0') &&
+                                    ctx->last_total_flops < 16'000'000'000ULL;
+-    if (submit_less_often) {
++    // last_total_flops describes the PREVIOUS graph (0 on the first), so a long prefill after a decode
++    // would go out unsplit and lose the device. Also require this graph to be decode-sized.
++    bool decode_sized = true;
++    for (int i = 0; i < cgraph->n_nodes; ++i) {
++        const ggml_tensor * node = cgraph->nodes[i];
++        if (node->op == GGML_OP_MUL_MAT && node->ne[1] > 8) {
++            decode_sized = false;
++            break;
++        }
++    }
++    if (submit_less_often && decode_sized) {
+         flops_per_submit = 0;
+     }
+ 
+@@ -19893,7 +19938,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+ 
+         // Signal the almost_ready fence when the graph is mostly complete (< 20% remaining)
+         bool almost_ready = (cgraph->n_nodes - i) < cgraph->n_nodes / 5;
+-        bool submit = (!submit_less_often && submitted_nodes >= ctx->device->max_nodes_per_submit) ||
++        bool submit = (!(submit_less_often && decode_sized) && submitted_nodes >= ctx->device->max_nodes_per_submit) ||
+                       (flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
+                       (i + ctx->num_additional_fused_ops >= last_node) ||
+                       (almost_ready && !ctx->almost_ready_fence_pending);

@@ -9,6 +9,7 @@
 #   CTX=512         context size per chunk (default 512; use CTX=1024 CHUNKS=4 for the sliding-window test; keep CTX x vocabulary small: the program holds CTX x vocab floats of logits, e.g. 1024 x 262144 x 4 bytes = 1 GB for Gemma)
 #   NGL=99          layers offloaded to the Hexagon (the LAST NGL layers; the output layer counts as one)
 #   OT=             tensors kept on the CPU in the Hexagon run, e.g. OT='ffn_down=CPU' (regex=buffer, comma separated)
+#   EXTRA_ARGS=     more llama-perplexity options for the offloaded run, e.g. EXTRA_ARGS=--no-op-offload
 #   UB=256          batch and micro-batch size (UB=512 with CTX=512: one micro-batch per chunk)
 #   FA=off          flash attention: off (default), on or auto
 #   KLD=1           also measure KL divergence of the Hexagon logits against the CPU's (more precise than
@@ -82,7 +83,7 @@ echo "== CPU: $NAME (chunks=$CHUNKS ctx=$CTX fa=$FA) =="
 if [ "$KLD" = "1" ]; then EXTRA_CPU="--kl-divergence-base $D/base.kld"; EXTRA_HEX="--kl-divergence --kl-divergence-base $D/base.kld"; else EXTRA_CPU=""; EXTRA_HEX=""; fi
 run "-ngl 0 -dev none" "$EXTRA_CPU" "" > "ppl-cpu-$NAME.log"
 echo "== $BACKEND: $NAME =="
-run "-ngl $NGL -dev $BACKEND ${OT:+-ot '$OT'}" "$EXTRA_HEX" "$ENVS" > "ppl-$DEVLOG-$NAME.log"
+run "-ngl $NGL -dev $BACKEND ${OT:+-ot '$OT'} ${EXTRA_ARGS:-}" "$EXTRA_HEX" "$ENVS" > "ppl-$DEVLOG-$NAME.log"
 
 echo
 echo "################ SUMMARY (paste this) ################"

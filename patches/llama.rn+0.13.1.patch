@@ -22002,10 +22002,18 @@ index aa7809f..d46b383 100644
  }
  
 diff --git a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
-index c09b10e..0c76c1c 100644
+index c09b10e..fc29d78 100644
 --- a/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
 +++ b/node_modules/llama.rn/vendor/llama.cpp/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
-@@ -11,6 +11,32 @@ static bool ggml_cl_dense_dp4a_default_on(const ggml_backend_opencl_context * ba
+@@ -2,6 +2,7 @@
+ #include "../ops.h"
+ 
+ #include <climits>
++#include <cstring>
+ 
+ #ifdef GGML_OPENCL_USE_ADRENO_KERNELS
+ // Default for the dense dp4a prefill GEMMs (q4_0, iq4_nl, q8_0, q4_K, q5_K): X2E and A8X.
+@@ -11,6 +12,44 @@ static bool ggml_cl_dense_dp4a_default_on(const ggml_backend_opencl_context * ba
      return backend_ctx->adreno_gen == ADRENO_GPU_GEN::X2E || backend_ctx->adreno_gen == ADRENO_GPU_GEN::A8X;
  }
  
@@ -22020,17 +22028,29 @@ index c09b10e..0c76c1c 100644
 +//   GGML_OPENCL_FORCE_Q4_0_DP4A=1  dp4a for all models
 +//   GGML_OPENCL_FORCE_Q4_0_DP4A=0  dp4a for no model (half8 GEMM)
 +//   unset                          dp4a only when GGML_OPENCL_MODEL_LFM3=1
-+static bool ggml_cl_dp4a_model_gate() {
++// GGML_OPENCL_DP4A_TENSORS=a,b narrows the gate to weights whose name contains a or b.
++static bool ggml_cl_name_in_list(const char * name, const char * list) {
++    for (const char * a = list; *a != '\0';) {
++        const size_t len = strcspn(a, ",");
++        for (const char * p = name; len > 0 && *p != '\0'; ++p) {
++            if (strncmp(p, a, len) == 0) { return true; }
++        }
++        a += len + (a[len] == ',' ? 1 : 0);
++    }
++    return false;
++}
++
++static bool ggml_cl_dp4a_model_gate(const char * weight) {
 +    const char * force = getenv("GGML_OPENCL_FORCE_Q4_0_DP4A");
 +    const char * lfm3  = getenv("GGML_OPENCL_MODEL_LFM3");
++    const char * list  = getenv("GGML_OPENCL_DP4A_TENSORS");
 +    const bool gate = force ? (atoi(force) != 0)
-+                            : (lfm3 != nullptr && atoi(lfm3) != 0);
++                    : list  ? ggml_cl_name_in_list(weight, list)
++                    : (lfm3 != nullptr && atoi(lfm3) != 0);
 +    static int last_gate = -1;
 +    if ((int) gate != last_gate) {
 +        last_gate = (int) gate;
-+        GGML_LOG_INFO("ggml_opencl: dense q4_0/q4_k dp4a %s (GGML_OPENCL_FORCE_Q4_0_DP4A=%s, GGML_OPENCL_MODEL_LFM3=%s)\n",
-+                      gate ? "on" : "off (half8 GEMM)",
-+                      force ? force : "unset", lfm3 ? lfm3 : "unset");
++        GGML_LOG_DEBUG("ggml_opencl: dense q4_0/q4_k dp4a %s for %s\n", gate ? "on" : "off (half8 GEMM)", weight);
 +    }
 +    return gate;
 +}
@@ -22038,7 +22058,7 @@ index c09b10e..0c76c1c 100644
  static bool ggml_cl_coopk_dp4a_enabled(const ggml_backend_opencl_context * backend_ctx) {
      static const char * const env = getenv("GGML_OPENCL_COOPK_DP4A");
      if (env && *env && atoi(env) == 0) {
-@@ -1105,7 +1131,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -1105,7 +1144,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_q3_k_q8_1_dp4a
@@ -22047,7 +22067,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_q3_k_q8_1_dp4a.cl.h"
-@@ -1155,7 +1181,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -1155,7 +1194,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
  #endif
  
      // gemm_noshuffle_q2_0_q8_1_dp4a
@@ -22056,7 +22076,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_q2_0_q8_1_dp4a.cl.h"
-@@ -1227,7 +1253,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -1227,7 +1266,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_iq2_s_q8_1_dp4a
@@ -22065,7 +22085,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq2_s_q8_1_dp4a.cl.h"
-@@ -1245,7 +1271,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -1245,7 +1284,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_iq2_xs_q8_1_dp4a
@@ -22074,7 +22094,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq2_xs_q8_1_dp4a.cl.h"
-@@ -1263,7 +1289,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -1263,7 +1302,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_iq2_xxs_q8_1_dp4a
@@ -22083,7 +22103,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq2_xxs_q8_1_dp4a.cl.h"
-@@ -1488,7 +1514,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -1488,7 +1527,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_iq1_s_q8_1_dp4a
@@ -22092,7 +22112,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq1_s_q8_1_dp4a.cl.h"
-@@ -1575,7 +1601,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -1575,7 +1614,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_iq1_m_q8_1_dp4a
@@ -22101,7 +22121,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq1_m_q8_1_dp4a.cl.h"
-@@ -1643,7 +1669,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -1643,7 +1682,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_iq3_s_q8_1_dp4a
@@ -22110,7 +22130,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq3_s_q8_1_dp4a.cl.h"
-@@ -1730,7 +1756,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -1730,7 +1769,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_iq3_xxs_q8_1_dp4a
@@ -22119,7 +22139,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq3_xxs_q8_1_dp4a.cl.h"
-@@ -1817,7 +1843,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -1817,7 +1856,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_iq4_xs_q8_1_dp4a
@@ -22128,7 +22148,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_iq4_xs_q8_1_dp4a.cl.h"
-@@ -2336,6 +2362,43 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -2336,6 +2375,43 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
          CL_CHECK((backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4 = clCreateKernel(prog, "kernel_gemm_noshuffle_q4_0_q8_1_dp4a_act_vload4", &err), err));
          CL_CHECK(clReleaseProgram(prog));
          GGML_LOG_CONT(".");
@@ -22172,7 +22192,7 @@ index c09b10e..0c76c1c 100644
      }
  
      // gemv_noshuffle_iq4_nl_f32
-@@ -2469,7 +2532,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -2469,7 +2545,7 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
      }
  
      // gemm_noshuffle_q4_k_q8_1_dp4a (dp4a dense prefill GEMM)
@@ -22181,7 +22201,7 @@ index c09b10e..0c76c1c 100644
  #ifdef GGML_OPENCL_EMBED_KERNELS
          const std::string kernel_src {
              #include "gemm_noshuffle_q4_k_q8_1_dp4a.cl.h"
-@@ -2482,12 +2545,21 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -2482,12 +2558,21 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
          if (const char * e = getenv("GGML_OPENCL_Q4K_DP4A_TS")) { tile_n = atoi(e); }
          GGML_ASSERT(tile_n >= 4 && tile_n <= 64 && tile_n % 4 == 0);
          backend_ctx->tile_n_dp4a_q4_k = tile_n;
@@ -22209,7 +22229,7 @@ index c09b10e..0c76c1c 100644
  
          // Compile a smaller N tile to avoid unused columns in small batches.
          int tile_n_narrow = MIN(tile_n, 16);
-@@ -2497,12 +2569,16 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
+@@ -2497,12 +2582,16 @@ void ggml_cl_load_kernels_mul_mat_adreno(ggml_backend_opencl_context * backend_c
              backend_ctx->max_n_dp4a_narrow_q4_k = atoi(e);
          }
          backend_ctx->tile_n_dp4a_narrow_q4_k = tile_n_narrow;
@@ -22232,7 +22252,7 @@ index c09b10e..0c76c1c 100644
          }
          GGML_LOG_CONT(".");
      }
-@@ -5945,9 +6021,12 @@ void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_tensor *
+@@ -5945,9 +6034,12 @@ void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_tensor *
          static const char * q4_0_dense_dp4a_env = getenv("GGML_OPENCL_Q4_0_DENSE_DP4A");
          bool q4_0_dense_dp4a_on = q4_0_dense_dp4a_env
              ? (atoi(q4_0_dense_dp4a_env) != 0)
@@ -22244,11 +22264,11 @@ index c09b10e..0c76c1c 100644
 +        // dot prod has to be available (or forced, in which case the kernel pointer below is only
 +        // set if the kernel actually built)
 +        q4_0_dense_dp4a_on = (backend_ctx->has_integer_dot || backend_ctx->force_q4_0_dp4a) && q4_0_dense_dp4a_on
-+            && ggml_cl_dp4a_model_gate();
++            && ggml_cl_dp4a_model_gate(src0->name);
  
          if (q4_0_dense_dp4a_on && backend_ctx->mul_mat.kernel_gemm_noshuffle_q4_0_q8_1_dp4a
                  && N > 8 && (K % 32 == 0) && (M % 64 == 0)) {
-@@ -6072,8 +6151,8 @@ void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_tensor *
+@@ -6072,8 +6164,8 @@ void ggml_cl_mul_mat_q4_0_f32_adreno(ggml_backend_t backend, const ggml_tensor *
          backend_ctx->enqueue_ndrange_kernel(kernel, 2, global_work_size_t, local_work_size_t, dst);
  
          // gemm
@@ -22258,7 +22278,7 @@ index c09b10e..0c76c1c 100644
  
          CL_CHECK(clSetKernelArg(kernel, 0, sizeof(cl_mem),   &extra0_q4_0->q));
          CL_CHECK(clSetKernelArg(kernel, 1, sizeof(cl_mem),   &extra0_q4_0->d));
-@@ -8630,14 +8709,17 @@ void ggml_cl_mul_mat_q4_K_f32_adreno(ggml_backend_t backend, const ggml_tensor *
+@@ -8630,14 +8722,17 @@ void ggml_cl_mul_mat_q4_K_f32_adreno(ggml_backend_t backend, const ggml_tensor *
              ? (atoi(q4k_dense_dp4a_env) != 0)
              : ggml_cl_dense_dp4a_default_on(backend_ctx);
  
@@ -22267,7 +22287,7 @@ index c09b10e..0c76c1c 100644
 +        // dp4 has to be available (khr, or qcom-native signed*unsigned)
 +        q4k_dense_dp4a_on = (backend_ctx->has_integer_dot || backend_ctx->force_q4_0_dp4a) &&
 +            (q4k_dense_dp4a_on || backend_ctx->force_q4_0_dp4a) &&
-+            ggml_cl_dp4a_model_gate();
++            ggml_cl_dp4a_model_gate(src0->name);
  
          // Min N for the dp4a prefill GEMM, default 9, i.e., ne1 > 8
          static const char * q4k_dp4a_minn_env = getenv("GGML_OPENCL_Q4K_DP4A_MINN");
