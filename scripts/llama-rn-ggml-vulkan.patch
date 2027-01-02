@@ -1109,7 +1109,7 @@ diff --git a/ggml-vulkan.cpp b/ggml-vulkan.cpp
 index 5ad8cd9..fc6375e 100644
 --- a/ggml-vulkan.cpp
 +++ b/ggml-vulkan.cpp
-@@ -8275,26 +8275,60 @@ static bool ggml_vk_prec_allows_f16acc(ggml_prec prec) {
+@@ -8275,26 +8275,61 @@ static bool ggml_vk_prec_allows_f16acc(ggml_prec prec) {
  // publishes GGML_VK_MODEL_LFM3=1/0 at load; read it fresh so model switches
  // re-gate without a backend restart. GGML_VK_FORCE_F32ACC=1 forces f32
  // accumulation for all models, =0 disables the gate for all.
@@ -1136,8 +1136,8 @@ index 5ad8cd9..fc6375e 100644
 +// weight == nullptr means flash attention.
 +//   GGML_VK_FORCE_F32ACC=1/0   everything / nothing (overrides the rest)
 +//   GGML_VK_F32_TENSORS=a,b    only mul_mats whose weight name contains a or b
-+//   GGML_VK_LFM_FA_F32=0       leave flash attention in fp16 for LFM models
-+//   none set                   everything when GGML_VK_MODEL_LFM3=1
++//   GGML_VK_LFM_FA_F32=1       also use f32 accumulation for LFM flash attention
++//   none set                   shortconv.out_proj, attn_output, ffn_down for LFM
 +static bool ggml_vk_lfm3_f32acc(const char * weight) {
      const char * force = getenv("GGML_VK_FORCE_F32ACC");
 -    const char * lfm3  = getenv("GGML_VK_MODEL_LFM3");
@@ -1156,22 +1156,23 @@ index 5ad8cd9..fc6375e 100644
 -                      gated ? "on" : "off", force != nullptr ? force : "(unset)",
 -                      lfm3 != nullptr ? lfm3 : "(unset)");
 -        RNLLAMA_VK_ALOG(INFO, "LFM3 f32 accumulation %s", gated ? "on" : "off");
++    if (list == nullptr && is_lfm) { list = "shortconv.out_proj,attn_output,ffn_down"; }
 +    const int state = (is_lfm ? 1 : 0) + (list != nullptr ? 2 : 0);
 +    if (state != last) {
 +        last = state;
 +        GGML_LOG_INFO("ggml_vulkan: LFM3 f32 accumulation %s (GGML_VK_F32_TENSORS=%s)\n",
 +                      state ? "on" : "off", list != nullptr ? list : "(unset)");
-+        RNLLAMA_VK_ALOG(INFO, "LFM3 f32 accumulation %s, tensors=%s", state ? "on" : "off", list != nullptr ? list : "(all)");
++        RNLLAMA_VK_ALOG(INFO, "LFM3 f32 accumulation %s, tensors=%s", state ? "on" : "off", list != nullptr ? list : "(none)");
 +    }
 +    if (weight == nullptr) {
 +        const char * fa = getenv("GGML_VK_LFM_FA_F32");
-+        return is_lfm && !(fa != nullptr && strcmp(fa, "0") == 0);
++        return is_lfm && fa != nullptr && strcmp(fa, "1") == 0;
 +    }
 +    if (list != nullptr) {
 +        return ggml_vk_name_in_list(weight, list);
      }
 -    return gated;
-+    return is_lfm;
++    return false;
  }
  
  static bool ggml_vk_get_mul_mat_mat_f16acc(ggml_backend_vk_context * ctx, ggml_type src0_type, ggml_type src1_type, ggml_prec acc_prec) {
@@ -1182,7 +1183,7 @@ index 5ad8cd9..fc6375e 100644
      if (src0_type == GGML_TYPE_F16) {
          return prec_allows_f16 && ctx->device->fp16 && !(ctx->device->coopmat_support && !ctx->device->coopmat_acc_f16_support);
      }
-@@ -8802,6 +8836,7 @@ static void ggml_vk_mul_mat_scale(ggml_backend_vk_context * ctx, vk_context & su
+@@ -8802,6 +8837,7 @@ static void ggml_vk_mul_mat_scale(ggml_backend_vk_context * ctx, vk_context & su
                                   const vk_subbuffer & activations = {}, uint32_t activation_stride = 0);
  
  static bool ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst, bool split_m) {
@@ -1190,7 +1191,7 @@ index 5ad8cd9..fc6375e 100644
      VK_LOG_DEBUG("ggml_vk_mul_mat_q_f16((" << src0 << ", name=" << src0->name << ", type=" << ggml_type_name(src0->type) << ", ne0=" << src0->ne[0] << ", ne1=" << src0->ne[1] << ", ne2=" << src0->ne[2] << ", ne3=" << src0->ne[3] << ", nb0=" << src0->nb[0] << ", nb1=" << src0->nb[1] << ", nb2=" << src0->nb[2] << ", nb3=" << src0->nb[3];
      std::cerr << "), (" << src1 << ", name=" << src1->name << ", type=" << ggml_type_name(src1->type) << ", ne0=" << src1->ne[0] << ", ne1=" << src1->ne[1] << ", ne2=" << src1->ne[2] << ", ne3=" << src1->ne[3] << ", nb0=" << src1->nb[0] << ", nb1=" << src1->nb[1] << ", nb2=" << src1->nb[2] << ", nb3=" << src1->nb[3];
      std::cerr << "), (" << dst << ", name=" << dst->name << ", type=" << ggml_type_name(dst->type) << ", ne0=" << dst->ne[0] << ", ne1=" << dst->ne[1] << ", ne2=" << dst->ne[2] << ", ne3=" << dst->ne[3] << ", nb0=" << dst->nb[0] << ", nb1=" << dst->nb[1] << ", nb2=" << dst->nb[2] << ", nb3=" << dst->nb[3];
-@@ -11938,7 +11973,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -11938,7 +11974,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      uint32_t workgroups_y = (uint32_t)neq2;
      uint32_t workgroups_z = (uint32_t)neq3;
  
@@ -1199,7 +1200,7 @@ index 5ad8cd9..fc6375e 100644
  
      // dequant K/V once into an f16 scratch, reordered KV layout so FA can read without a stride
      auto is_dense_kv_cache = [](const ggml_tensor * t) {
-@@ -19540,7 +19575,17 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -19540,7 +19576,17 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                                       submit_less_often_env[0] == '0' &&
                                       submit_less_often_env[1] == '\0') &&
                                     ctx->last_total_flops < 16'000'000'000ULL;
@@ -1218,7 +1219,7 @@ index 5ad8cd9..fc6375e 100644
          flops_per_submit = 0;
      }
  
-@@ -19893,7 +19938,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -19893,7 +19939,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
  
          // Signal the almost_ready fence when the graph is mostly complete (< 20% remaining)
          bool almost_ready = (cgraph->n_nodes - i) < cgraph->n_nodes / 5;
